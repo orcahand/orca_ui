@@ -14,7 +14,17 @@ import { CycleFields } from './CycleFields'
 import { JOG_STEPS_DEG, useJog } from './useJog'
 import { formatDeg, formatMa, useMotorLive } from './useMotorLive'
 
-export function MotorCard({ motor, connected }: { motor: BenchMotor; connected: boolean }) {
+// `role` shows the card as one half of the Load mode's pair: the motor under
+// test keeps its range and cycle fields, the load is readout, hold and jog.
+export function MotorCard({
+  motor,
+  connected,
+  role,
+}: {
+  motor: BenchMotor
+  connected: boolean
+  role?: 'dut' | 'load'
+}) {
   const setup = useBenchStore((s) => s.setup[motor.id])
   const patchMotor = useBenchStore((s) => s.patchMotor)
   const control = useAppStore((s) => s.control)
@@ -22,7 +32,7 @@ export function MotorCard({ motor, connected }: { motor: BenchMotor; connected: 
   const setError = useAppStore((s) => s.setError)
   const opActive = useOperationActive()
   const ours = useOperationStore(
-    (s) => s.operation?.kind === 'motor_cycle' && opActive,
+    (s) => (s.operation?.kind === 'motor_cycle' || s.operation?.kind === 'motor_load') && opActive,
   )
   const [step, setStep] = useState(JOG_STEPS_DEG[1])
   const [holdBusy, setHoldBusy] = useState(false)
@@ -105,16 +115,23 @@ export function MotorCard({ motor, connected }: { motor: BenchMotor; connected: 
   const span = a !== null && b !== null ? Math.abs(b - a) : null
 
   return (
-    <section className={`panel bench-motor ${setup?.included ? '' : 'excluded'}`}>
+    <section className={`panel bench-motor ${role || setup?.included ? '' : 'excluded'}`}>
       <div className="bench-motor-head">
-        <label className="bench-include" title="include this motor in the next run">
-          <input
-            type="checkbox"
-            checked={setup?.included ?? true}
-            onChange={(e) => patchMotor(motor.id, { included: e.target.checked })}
-          />
-          <h2>Motor {motor.number}</h2>
-        </label>
+        {role ? (
+          <h2>
+            Motor {motor.number}
+            <span className={`load-role-badge ${role}`}>{role === 'dut' ? 'under test' : 'load'}</span>
+          </h2>
+        ) : (
+          <label className="bench-include" title="include this motor in the next run">
+            <input
+              type="checkbox"
+              checked={setup?.included ?? true}
+              onChange={(e) => patchMotor(motor.id, { included: e.target.checked })}
+            />
+            <h2>Motor {motor.number}</h2>
+          </label>
+        )}
         <span className="bench-joint" title="the servo's id on the bus">ID {motor.id}</span>
         <span ref={faultRef} className="bench-fault" />
         <button
@@ -190,6 +207,7 @@ export function MotorCard({ motor, connected }: { motor: BenchMotor; connected: 
         {jogging && <span className="bench-jogging">jogging…</span>}
       </div>
 
+      {role !== 'load' && (
       <div className="bench-endpoints">
         {(['a', 'b'] as const).map((which) => (
           <div key={which} className="bench-endpoint">
@@ -217,12 +235,13 @@ export function MotorCard({ motor, connected }: { motor: BenchMotor; connected: 
         </div>
       </div>
 
-      {setup && (
+      )}
+
+      {setup && role !== 'load' && (
         <CycleFields
           value={setup}
           onChange={(patch) => patchMotor(motor.id, patch)}
           disabled={ours}
-          name={`motor-${motor.id}`}
         />
       )}
     </section>

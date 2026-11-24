@@ -178,7 +178,7 @@ export function CyclePanel({ connected }: { connected: boolean }) {
             Apply to all motors
           </button>
         </div>
-        <CycleFields value={settings} onChange={patchSettings} disabled={ours} name="defaults" />
+        <CycleFields value={settings} onChange={patchSettings} disabled={ours} />
       </div>
     </section>
   )

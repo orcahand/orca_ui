@@ -17,6 +17,8 @@ import type {
   ModelsInfo,
   OperationLogPayload,
   OperationSnapshot,
+  LoadHistory,
+  LoadSetupStored,
   ThermalHistory,
   ThermalSetupStored,
   PortInfo,
@@ -222,6 +224,14 @@ export const api = {
     post<{ targets: Record<string, number>; speed_deg_s: number }>('/api/fingers/targets', {
       targets,
       speed_deg_s: speedDegS ?? null,
+    }),
+  loadHistory: () => request<LoadHistory>('/api/load/history'),
+  loadSetup: () => request<LoadSetupStored>('/api/load/setup'),
+  saveLoadSetup: (body: Partial<LoadSetupStored>) =>
+    request<LoadSetupStored>('/api/load/setup', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     }),
   thermalHistory: () => request<ThermalHistory>('/api/thermal/history'),
   thermalSetup: () => request<ThermalSetupStored>('/api/thermal/setup'),

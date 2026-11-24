@@ -1,23 +1,20 @@
-// The cycle definition's inputs: speed, hold, count or nonstop, glide or
-// step, start end. One component for a motor card and for the defaults row,
+// The cycle definition's inputs: speed, hold, count or nonstop, the motion
+// profile (triangle, sine, trapezoid, S-curve, square), start end. One component for a motor card and for the defaults row,
 // so the two never drift apart.
 
-import type { CycleSettings } from './benchStore'
+import { CYCLE_MODES, type CycleMode, type CycleSettings } from './benchStore'
 
 export function CycleFields({
   value,
   onChange,
   disabled,
-  name,
 }: {
   value: CycleSettings
   onChange: (patch: Partial<CycleSettings>) => void
   disabled?: boolean
-  // Radio groups need a per-instance name or every card shares one.
-  name: string
 }) {
   const number = (
-    key: 'speedDegS' | 'holdS' | 'cycles',
+    key: 'speedDegS' | 'holdS' | 'cycles' | 'accelDegS2',
     text: string,
     min: number,
     integer = false,
@@ -28,8 +25,11 @@ export function CycleFields({
 
   return (
     <div className="bench-fields">
-      <label className="stress-field" title="shaft speed each leg glides at">
-        speed
+      <label
+        className="stress-field"
+        title={value.mode === 'glide' ? 'shaft speed each leg glides at' : 'top shaft speed of each leg'}
+      >
+        {value.mode === 'glide' || value.mode === 'step' ? 'speed' : 'peak'}
         <input
           type="number"
           min={1}
@@ -74,31 +74,38 @@ export function CycleFields({
         />
         ∞
       </label>
-      <span className="toolbar bench-mode">
-        <label className="toggle-label" title="stream positions at 50 Hz, like the hand's loop">
-          <input
-            type="radio"
-            name={`${name}-mode`}
-            checked={value.mode === 'glide'}
-            disabled={disabled}
-            onChange={() => onChange({ mode: 'glide' })}
-          />
-          glide
-        </label>
-        <label
-          className="toggle-label"
-          title="one command per leg — the motor runs the range at its own speed"
+      <label
+        className="stress-field bench-motion"
+        title={CYCLE_MODES.find((m) => m.mode === value.mode)?.hint}
+      >
+        motion
+        <select
+          value={value.mode}
+          disabled={disabled}
+          onChange={(e) => onChange({ mode: e.target.value as CycleMode })}
         >
+          {CYCLE_MODES.map((m) => (
+            <option key={m.mode} value={m.mode} title={m.hint}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {value.mode === 'trapezoid' && (
+        <label className="stress-field" title="acceleration and deceleration of each leg">
+          accel
           <input
-            type="radio"
-            name={`${name}-mode`}
-            checked={value.mode === 'step'}
+            type="number"
+            min={1}
+            max={100000}
+            step={100}
+            value={value.accelDegS2}
             disabled={disabled}
-            onChange={() => onChange({ mode: 'step' })}
+            onChange={(e) => number('accelDegS2', e.target.value, 1)}
           />
-          step
+          °/s²
         </label>
-      </span>
+      )}
       <label className="stress-field bench-check" title="begin each cycle at B instead of A">
         <input
           type="checkbox"

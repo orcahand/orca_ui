@@ -575,6 +575,143 @@ export interface ThermalHistory {
   currents: Record<string, (number | null)[]>
 }
 
+// ----- motor_load operation (orca_ui/hand/operations/load.py) ---------------
+// One motor (the DUT) cycles in position control while a coupled motor (the
+// load) pushes back in current control.
+
+export type LoadKind = 'constant' | 'profile'
+// open: the operator sets the load's current; closed: the DUT's torque (as
+// its current), and a PI loop sets the load's current to hold it.
+export type LoadControl = 'open' | 'closed'
+export type LoadWaveform = 'sine' | 'square' | 'ramp'
+export type LoadDirection = 'fixed' | 'oppose'
+export type LoadStopReason =
+  | 'cycles_done'
+  | 'dut_temp'
+  | 'load_temp'
+  | 'stall'
+  | 'tracking'
+  | 'drift'
+  | 'slip'
+  | 'stopped'
+  | 'estop'
+  | 'error'
+
+// One completed cycle (or, past the history cap, the mean of `stride` cycles).
+export interface LoadCycleRow {
+  cycle: number
+  t_s: number
+  dut_peak_ma: number | null
+  dut_mean_ma: number | null
+  dut_rms_ma: number | null
+  load_mean_ma: number | null
+  // Closed control: mean target and achieved DUT effort, mean |error|, and
+  // the share of samples with the load at its current limit.
+  target_ma: number | null
+  effort_ma: number | null
+  target_err_ma: number | null
+  saturated_pct: number | null
+  track_err_deg: number | null
+  end_err_deg: number | null
+  span_deg: number | null
+  shortfall_deg: number | null
+  hold_from_ma: number | null
+  hold_to_ma: number | null
+  cycle_s: number | null
+  dut_temp_c: number | null
+  load_temp_c: number | null
+}
+
+export interface LoadLive {
+  t?: number
+  phase?: number
+  dut_target_deg?: number | null
+  dut_position_deg?: number
+  dut_current_ma?: number
+  load_goal_ma?: number
+  // A load without current control is driven by PWM: its goal in % and
+  // its Present Load in % instead of the mA fields.
+  load_goal_pct?: number | null
+  load_present_pct?: number | null
+  dut_setpoint_ma?: number | null
+  dut_effort_ma?: number | null
+  saturated?: boolean
+  load_current_ma?: number
+  load_position_deg?: number
+}
+
+export interface LoadExtra {
+  elapsed_s: number
+  progress: number | null
+  cycle: number
+  cycles: number | null // null: nonstop
+  eta_s: number | null
+  cycles_per_min: number | null
+  dut_state: string
+  dut_id: number
+  load_id: number
+  control?: LoadControl
+  load_drive?: 'current' | 'pwm'
+  pwm_limit_pct?: number
+  sweep?: { from_ma: number; to_ma: number; steps: number; cycles: number; step: number; target_ma: number } | null
+  load_kind: LoadKind
+  direction: LoadDirection
+  waveform: LoadWaveform
+  peak_ma: number
+  ceiling_ma: number
+  dut_temp_c: number | null
+  load_temp_c: number | null
+  dut_temp_max_c: number | null
+  load_temp_max_c: number | null
+  dut_temp_limit_c: number
+  load_temp_limit_c: number
+  track_err_limit_deg: number
+  drift_pct: number
+  baseline: { dut_peak_ma: number | null; track_err_deg: number | null } | null
+  slip_check: boolean
+  stop_reason: LoadStopReason | null
+  stop_detail: string | null
+  live: LoadLive
+  last_cycle: LoadCycleRow | null
+  history_points: number
+  // The history's newest row: last_cycle, or a mean once the history thins.
+  history_last: LoadCycleRow | null
+  log: { on: boolean; file: string; files: string[]; rows: number }
+}
+
+export type LoadSummary = Omit<LoadCycleRow, 'cycle' | 't_s'>
+
+export interface LoadResult {
+  elapsed_s: number
+  cycles: number
+  stop_reason: LoadStopReason
+  stop_detail: string | null
+  first: LoadSummary | null
+  last: LoadSummary | null
+  dut_temp_max_c: number | null
+  load_temp_max_c: number | null
+  log_file: string | null
+  log_files: string[]
+  log_rows: number
+}
+
+// GET /api/load/history — one row per cycle, column-wise.
+export interface LoadHistory {
+  run_id: string | null
+  stride: number
+  rows: { [K in keyof LoadCycleRow]: (LoadCycleRow[K] | null)[] }
+}
+
+// GET/PUT /api/load/setup — kept beside the bench config. `slack` (read
+// only) says whether ORCA_UI_SLACK_WEBHOOK is set on the backend.
+export interface LoadSetupStored {
+  roles: Record<string, unknown> | null
+  coupling: Record<string, unknown> | null
+  dut: Record<string, unknown> | null
+  settings: Record<string, unknown> | null
+  slack?: boolean
+}
+
 // ----- bus_scan operation (orca_ui/hand/operations/scan.py) ------------------
 
 export interface BusScanMotor {

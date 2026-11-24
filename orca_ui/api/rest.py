@@ -341,6 +341,32 @@ def build_router(service: HandService, telemetry=None) -> APIRouter:
 
         return guard(save_setup, service.settings, body)
 
+    @router.get("/load/history")
+    def load_history():
+        """The current (or last) load run's per-cycle history, for a page
+        that opens mid-run or reloads."""
+        from orca_ui.hand.operations.load import MotorLoadOperation, _empty_history
+
+        operation = _manager().operation
+        if not isinstance(operation, MotorLoadOperation):
+            return _empty_history(None)
+        return operation.history()
+
+    @router.get("/load/setup")
+    def load_test_setup():
+        """The load page's remembered setup: which motor is under test and
+        which loads it, the coupling sense, the DUT's range and the settings.
+        ``slack`` says whether run reports can be posted."""
+        from orca_ui.hand.operations.load import load_setup
+
+        return load_setup(service.settings)
+
+    @router.put("/load/setup")
+    def load_test_setup_save(body: dict):
+        from orca_ui.hand.operations.load import save_setup
+
+        return guard(save_setup, service.settings, body)
+
     @router.get("/fingers/setup")
     def finger_setup():
         """The fingers page's remembered setup: joints (name, motor, the

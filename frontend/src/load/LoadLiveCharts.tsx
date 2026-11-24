@@ -1,0 +1,383 @@
+// The load bench's live view: both motors' current (with the load's goal),
+// their torque from the datasheet Kt, and the shaft positions, over a
+// window of 10, 30 or 120 s. Current and position are each motor's own
+// reading; on the torque chart the load is reflected onto the DUT's shaft
+// (coupling sense × ratio), so the two traces overlay and their gap is the
+// friction and inertia between them. In closed control a chart of the DUT's
+// torque target against what it achieves (both as effort: positive while it
+// pushes against the load) comes first.
+
+import { useEffect, useRef, useState } from 'react'
+import uPlot from 'uplot'
+import 'uplot/dist/uPlot.min.css'
+import type { LoadCycleRow, LoadLive } from '../api/types'
+import { motorLabel, useBenchStore } from '../bench/benchStore'
+import { benchHistory, windowColumns } from '../bench/useMotorLive'
+import { usePalette } from '../theme/themeStore'
+import { useLoadStore } from './loadStore'
+import { ktAt, MOTOR_SPECS, specOf, stallNmAt } from './motorSpecs'
+
+const WINDOWS = [10, 30, 120] as const
+const REDRAW_MS = 100
+const BIG = 260
+const SMALL = 110
+
+interface Line {
+  label: string
+  color: string
+  dash?: boolean
+}
+
+type Ring = { snapshot(): Float64Array } | undefined
+
+function scaled(ring: Ring, factor: number | null): Ring {
+  if (factor === null) return undefined
+  if (!ring) return undefined
+  return { snapshot: () => ring.snapshot().map((v) => v * factor) }
+}
+
+function LiveChart({
+  title,
+  unit,
+  digits,
+  lines,
+  source,
+  windowS,
+  height,
+  legend,
+}: {
+  title: string
+  unit: string
+  digits: number
+  lines: Line[]
+  // Looked up on every redraw: a motor's ring appears with its first sample.
+  source: () => Ring[]
+  windowS: number
+  height: number
+  legend?: React.ReactNode
+}) {
+  const palette = usePalette()
+  const host = useRef<HTMLDivElement>(null)
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+  const key = lines.map((l) => `${l.label}${l.color}${l.dash ? '-' : ''}`).join('|')
+
+  useEffect(() => {
+    const el = host.current
+    if (!el) return
+    const axis = {
+      stroke: palette.chart.axis,
+      grid: { stroke: palette.chart.grid, width: 1 },
+      ticks: { stroke: palette.chart.ticks },
+      font: `9px 'Space Mono'`,
+    }
+    const plot = new uPlot(
+      {
+        width: el.clientWidth || 480,
+        height,
+        padding: [6, 8, 0, 0],
+        cursor: { show: true, x: true, y: false },
+        legend: { show: false },
+        scales: { x: { time: false, range: [-windowS, 0] } },
+        axes: [
+          { ...axis, size: 22, values: (_u: uPlot, t: number[]) => t.map((v) => `${v.toFixed(0)}s`) },
+          { ...axis, size: 56, values: (_u: uPlot, t: number[]) => t.map((v) => `${v.toFixed(digits)}${unit}`) },
+        ],
+        series: [
+          {},
+          ...lines.map((l) => ({
+            label: l.label,
+            stroke: l.color,
+            width: l.dash ? 1 : 1.5,
+            dash: l.dash ? [4, 4] : undefined,
+            points: { show: false },
+            spanGaps: false,
+          })),
+        ],
+      },
+      [[], ...lines.map(() => [])],
+      el,
+    )
+    const interval = window.setInterval(() => {
+      const data = windowColumns(sourceRef.current(), windowS)
+      if (data) plot.setData(data as uPlot.AlignedData)
+    }, REDRAW_MS)
+    const resize = () => plot.setSize({ width: el.clientWidth, height })
+    window.addEventListener('resize', resize)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('resize', resize)
+      plot.destroy()
+    }
+    // `key` stands in for the lines' identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, palette, windowS, height, unit, digits])
+
+  return (
+    <div className="load-live-chart">
+      <div className="bench-chart-title">
+        {title}
+        <span className="load-trend-legend">
+          {lines.map((l) => (
+            <span key={l.label} style={{ color: l.color }}>
+              {l.dash ? '┄' : '━'} {l.label}
+            </span>
+          ))}
+          {legend}
+        </span>
+      </div>
+      <div ref={host} />
+    </div>
+  )
+}
+
+const nm = (v: number | null | undefined) =>
+  v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v.toFixed(3)} N·m`
+
+function ModelPick({ value, onChange }: { value: string; onChange: (model: string) => void }) {
+  return (
+    <select className="load-model" value={value} onChange={(e) => onChange(e.target.value)}>
+      {MOTOR_SPECS.map((s) => (
+        <option key={s.model} value={s.model}>
+          {s.model}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+export function LoadLiveCharts({
+  dutId,
+  loadId,
+  live,
+  last,
+  closed,
+  pwm,
+}: {
+  dutId: number
+  loadId: number
+  live: LoadLive | null
+  last: LoadCycleRow | null
+  closed: boolean
+  // The load has no current control and runs on PWM: its register reads
+  // Present Load (0.1 %), so its torque is that share of its stall torque.
+  pwm: boolean
+}) {
+  const palette = usePalette()
+  const motors = useBenchStore((s) => s.motors)
+  const scan = useBenchStore((s) => s.scan)
+  const settings = useLoadStore((s) => s.settings)
+  const patch = useLoadStore((s) => s.patchSettings)
+  const coupling = useLoadStore((s) => s.coupling)
+  const [windowS, setWindowS] = useState<number>(30)
+
+  // A bus scan names the motors' models: take them over when the table knows them.
+  useEffect(() => {
+    if (!scan) return
+    const named = (id: number) => specOf(scan.motors.find((m) => m.id === id)?.model_name)?.model
+    const dut = named(dutId)
+    const load = named(loadId)
+    const next: { dutModel?: string; loadModel?: string } = {}
+    if (dut && dut !== settings.dutModel) next.dutModel = dut
+    if (load && load !== settings.loadModel) next.loadModel = load
+    if (next.dutModel || next.loadModel) patch(next)
+  }, [scan, dutId, loadId, settings.dutModel, settings.loadModel, patch])
+
+  const dutSpec = specOf(settings.dutModel)
+  const loadSpec = specOf(settings.loadModel)
+  const ktDut = dutSpec ? ktAt(dutSpec, settings.supplyV) : null
+  const ktLoad = loadSpec ? ktAt(loadSpec, settings.supplyV) : null
+  // N·m per raw unit of the load's reading: mA, or 0.1 % of stall torque.
+  const loadNmPerUnit = pwm
+    ? loadSpec
+      ? stallNmAt(loadSpec, settings.supplyV) / 1000
+      : null
+    : ktLoad !== null
+      ? ktLoad / 1000
+      : null
+  // Load torque as felt on the DUT's shaft: opposite sign when the shafts
+  // turn the same way, times the ratio (load° per DUT°). Unknown coupling:
+  // the load's own frame.
+  const reflect = coupling.sense === null ? 1 : -coupling.sense * coupling.ratio
+
+  const dutKey = String(dutId)
+  const loadKey = String(loadId)
+  const dutColor = palette.accent
+  const loadColor = palette.purple
+  const dutName = `${motorLabel(motors, dutId)} (under test)`
+  const loadName = `${motorLabel(motors, loadId)} (load)`
+
+  const tauDut = ktDut !== null && live?.dut_current_ma != null ? (ktDut * live.dut_current_ma) / 1000 : null
+  const loadRaw = pwm ? (live?.load_present_pct != null ? live.load_present_pct * 10 : null) : live?.load_current_ma
+  const tauLoadOwn = loadNmPerUnit !== null && loadRaw != null ? loadNmPerUnit * loadRaw : null
+  const tauLoadOnDut = tauLoadOwn !== null ? tauLoadOwn * reflect : null
+  const tauPeak = ktDut !== null && last?.dut_peak_ma != null ? (ktDut * last.dut_peak_ma) / 1000 : null
+  const toNm = (ma: number | null | undefined) => (ktDut !== null && ma != null ? (ktDut * ma) / 1000 : null)
+
+  return (
+    <div className="load-live">
+      <div className="load-live-head">
+        {closed && (
+          <span className="load-torque-now load-dut" title="the DUT's torque target and what it achieves (filtered), now">
+            target <b>{nm(toNm(live?.dut_setpoint_ma))}</b> · achieved <b>{nm(toNm(live?.dut_effort_ma))}</b>
+            {live?.saturated && <span className="load-sat"> load at its current limit — target out of reach</span>}
+          </span>
+        )}
+        <span className="load-torque-now load-dut" title="Kt × current of the motor under test, now">
+          DUT <b>{nm(tauDut)}</b> now · <b>{nm(tauPeak)}</b> peak last cycle
+        </span>
+        <span
+          className="load-torque-now load-load"
+          title={pwm ? 'Present Load × stall torque: a rough estimate (no current sensing)' : 'Kt × current of the load motor, on its own shaft'}
+        >
+          load <b>{nm(tauLoadOwn === null ? null : Math.abs(tauLoadOwn))}</b> now
+        </span>
+        {coupling.sense !== null && tauDut !== null && tauLoadOnDut !== null && (
+          <span className="load-torque-now" title="DUT torque minus the load's torque on the DUT shaft: the friction and inertia between them, plus the error of both estimates">
+            difference <b>{nm(tauDut - tauLoadOnDut)}</b>
+          </span>
+        )}
+        <div className="header-spacer" />
+        <span className="load-window" role="group" aria-label="chart window">
+          {WINDOWS.map((w) => (
+            <button key={w} className={`btn btn-secondary ${windowS === w ? 'on' : ''}`} onClick={() => setWindowS(w)}>
+              {w}s
+            </button>
+          ))}
+        </span>
+      </div>
+
+      {closed && (
+        <LiveChart
+          title="DUT torque: target vs achieved"
+          unit=""
+          digits={2}
+          height={BIG}
+          windowS={windowS}
+          lines={[
+            { label: 'achieved N·m', color: dutColor },
+            { label: 'target N·m', color: palette.err, dash: true },
+          ]}
+          source={() => [
+            scaled(benchHistory.dutEffort, ktDut === null ? null : ktDut / 1000),
+            scaled(benchHistory.dutTarget, ktDut === null ? null : ktDut / 1000),
+          ]}
+        />
+      )}
+
+      <LiveChart
+        title="current"
+        unit=""
+        digits={0}
+        height={BIG}
+        windowS={windowS}
+        lines={
+          pwm
+            ? [{ label: `${dutName} mA`, color: dutColor }]
+            : [
+                { label: `${dutName} mA`, color: dutColor },
+                { label: `${loadName} mA`, color: loadColor },
+                { label: 'load goal', color: loadColor, dash: true },
+              ]
+        }
+        source={() =>
+          pwm
+            ? [benchHistory.currents.get(dutKey)]
+            : [benchHistory.currents.get(dutKey), benchHistory.currents.get(loadKey), benchHistory.loadGoal]
+        }
+      />
+
+      {pwm && (
+        <LiveChart
+          title="load motor on PWM (no current control)"
+          unit="%"
+          digits={0}
+          height={SMALL + 40}
+          windowS={windowS}
+          lines={[
+            { label: 'Goal PWM %', color: loadColor, dash: true },
+            { label: 'Present Load %', color: loadColor },
+          ]}
+          source={() => [benchHistory.loadGoal, scaled(benchHistory.currents.get(loadKey), 0.1)]}
+        />
+      )}
+
+      <LiveChart
+        title="torque"
+        unit=""
+        digits={2}
+        height={BIG}
+        windowS={windowS}
+        lines={[
+          { label: `${dutName} N·m`, color: dutColor },
+          {
+            label:
+              (coupling.sense === null ? `${loadName} N·m (own shaft: coupling not checked)` : `${loadName} N·m on the DUT shaft`) +
+              (pwm ? ' ≈ from Present Load' : ''),
+            color: loadColor,
+          },
+        ]}
+        source={() => [
+          scaled(benchHistory.currents.get(dutKey), ktDut === null ? null : ktDut / 1000),
+          scaled(benchHistory.currents.get(loadKey), loadNmPerUnit === null ? null : loadNmPerUnit * reflect),
+        ]}
+      />
+      <div className="load-kt">
+        torque = Kt × current, Kt from the datasheet stall figures at
+        <label>
+          <input
+            type="number"
+            min={3}
+            max={14.8}
+            step={0.1}
+            value={settings.supplyV}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value)
+              if (Number.isFinite(v) && v >= 3 && v <= 14.8) patch({ supplyV: v })
+            }}
+          />
+          V:
+        </label>
+        <span className="load-dut">
+          DUT <ModelPick value={settings.dutModel} onChange={(m) => patch({ dutModel: m })} />{' '}
+          {ktDut === null ? '—' : `${ktDut.toFixed(3)} N·m/A`}
+          {dutSpec && (
+            <a href={dutSpec.url} target="_blank" rel="noreferrer">
+              datasheet
+            </a>
+          )}
+        </span>
+        <span className="load-load">
+          load <ModelPick value={settings.loadModel} onChange={(m) => patch({ loadModel: m })} />{' '}
+          {loadSpec?.noCurrentControl
+            ? `no current sensing: Present Load × ${stallNmAt(loadSpec, settings.supplyV).toFixed(2)} N·m stall`
+            : ktLoad === null
+              ? '—'
+              : `${ktLoad.toFixed(3)} N·m/A`}
+          {loadSpec && (
+            <a href={loadSpec.url} target="_blank" rel="noreferrer">
+              datasheet
+            </a>
+          )}
+        </span>
+        <small>
+          A linear fit through the stall point, so it reads high at low current; the XC330 measures its current at the
+          supply input.
+        </small>
+      </div>
+
+      <LiveChart
+        title="shaft position"
+        unit="°"
+        digits={0}
+        height={SMALL}
+        windowS={windowS}
+        lines={[
+          { label: dutName, color: dutColor },
+          { label: loadName, color: loadColor },
+        ]}
+        source={() => [benchHistory.positions.get(dutKey), benchHistory.positions.get(loadKey)]}
+      />
+    </div>
+  )
+}

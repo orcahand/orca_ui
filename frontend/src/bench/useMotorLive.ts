@@ -1,6 +1,7 @@
 // Live per-motor readouts at display rate, without React re-rendering on
 // every 10 Hz sample: components register a callback that mutates DOM refs.
-// Also keeps the short history the bench chart draws from.
+// Also keeps the short history the bench charts draw from, plus the Load
+// mode's goal current sampled in lockstep.
 
 import { useEffect, useRef } from 'react'
 import type { LatestFrames } from '../state/streamStore'
@@ -8,12 +9,28 @@ import { subscribeFrames } from '../state/streamStore'
 import { RingBuffer } from '../state/ringBuffer'
 
 export const HISTORY_S = 30
-const HISTORY_CAPACITY = 1024
+// motors.state arrives at 10 Hz: room for the longest chart window (120 s).
+const HISTORY_CAPACITY = 2048
 
 export const benchHistory = {
   time: new RingBuffer(HISTORY_CAPACITY, Float64Array), // epoch seconds
   positions: new Map<string, RingBuffer>(),
   currents: new Map<string, RingBuffer>(),
+  // What a load run publishes, sampled in lockstep: the load's Goal
+  // Current, and in closed control the DUT's target and achieved effort.
+  loadGoal: new RingBuffer(HISTORY_CAPACITY),
+  dutTarget: new RingBuffer(HISTORY_CAPACITY),
+  dutEffort: new RingBuffer(HISTORY_CAPACITY),
+}
+
+const liveLoad = { goal: NaN, target: NaN, effort: NaN }
+const num = (v: number | null | undefined) => (v === null || v === undefined ? NaN : v)
+
+/** What the next samples record; NaN where no load run publishes it. */
+export function setLiveLoad(live: { goal?: number | null; target?: number | null; effort?: number | null } | null): void {
+  liveLoad.goal = num(live?.goal)
+  liveLoad.target = num(live?.target)
+  liveLoad.effort = num(live?.effort)
 }
 
 function ring(map: Map<string, RingBuffer>, id: string): RingBuffer {
@@ -38,6 +55,9 @@ function installRecorder(): void {
     if (!t || t === lastRecorded) return
     lastRecorded = t
     benchHistory.time.push(t / 1000)
+    benchHistory.loadGoal.push(liveLoad.goal)
+    benchHistory.dutTarget.push(liveLoad.target)
+    benchHistory.dutEffort.push(liveLoad.effort)
     const ids = new Set([
       ...benchHistory.positions.keys(),
       ...Object.keys(frames.motors.positions),
@@ -47,6 +67,36 @@ function installRecorder(): void {
       ring(benchHistory.currents, id).push(frames.motors.currents[id] ?? NaN)
     }
   })
+}
+
+/** The last `windowS` seconds of the given rings, aligned on the shared
+ *  time ring and anchored to the wall clock (so the trace scrolls instead of
+ *  shimmering with sample jitter): [x, ...one column per ring]. */
+export function windowColumns(
+  rings: ({ snapshot(): Float64Array } | undefined)[],
+  windowS: number = HISTORY_S,
+): (number | null)[][] | null {
+  const time = benchHistory.time.snapshot()
+  if (time.length < 2) return null
+  const nowS = Date.now() / 1000
+  let first = 0
+  while (first < time.length && time[first] - nowS < -windowS) first += 1
+  const xs: number[] = []
+  for (let i = first; i < time.length; i++) xs.push(time[i] - nowS)
+  const data: (number | null)[][] = [xs]
+  for (const ring of rings) {
+    const values = ring ? ring.snapshot() : new Float64Array(0)
+    // Rings are pushed in lockstep with time; a motor that joined late
+    // is shorter at the front.
+    const offset = values.length - time.length
+    const column: (number | null)[] = []
+    for (let i = first; i < time.length; i++) {
+      const v = values[i + offset]
+      column.push(v === undefined || Number.isNaN(v) ? null : v)
+    }
+    data.push(column)
+  }
+  return data
 }
 
 export function useMotorLive(callback: (frames: LatestFrames) => void): void {

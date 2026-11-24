@@ -1,0 +1,354 @@
+/* Load mode: role pickers, the two motor cards side by side, then setup | run. */
+
+.load-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.load-roles-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.load-roles-pick .load-role-badge {
+  margin-left: 0;
+}
+
+.load-roles-pick select {
+  min-width: 180px;
+}
+
+.load-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.load-cards > .panel {
+  margin-bottom: 0;
+}
+
+.load-main {
+  grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr);
+}
+
+.load-role-badge {
+  margin-left: 8px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: normal;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  vertical-align: middle;
+  border: 1px solid currentColor;
+}
+
+.load-role-badge.dut,
+.load-dut {
+  color: var(--accent);
+}
+
+.load-role-badge.load,
+.load-load {
+  color: var(--purple);
+}
+
+.load-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.load-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.load-group-title {
+  font-size: 10px;
+  color: var(--dimmer);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.load-field {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 96px minmax(60px, auto);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.load-field input,
+.load-field select {
+  width: 100%;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.load-field select {
+  grid-column: span 2;
+}
+
+.load-field small {
+  color: var(--dimmer);
+}
+
+.load-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.load-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--dim);
+  border: 1px solid var(--panel-border-strong);
+  cursor: pointer;
+}
+
+.load-option.on {
+  color: var(--text-bright);
+  background: rgb(var(--accent-rgb) / 0.12);
+}
+
+.load-option input {
+  margin: 0;
+}
+
+.load-coupling {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.load-coupling .ok {
+  color: var(--ok);
+}
+
+.load-coupling .warn {
+  color: var(--warn);
+}
+
+.load-preview {
+  max-width: 100%;
+  background: var(--panel-strong);
+  border: 1px solid var(--panel-border);
+}
+
+.load-preview .trace {
+  fill: none;
+  stroke: var(--purple);
+  stroke-width: 1.5;
+}
+
+.load-preview .zero {
+  stroke: var(--panel-border-strong);
+  stroke-width: 1;
+}
+
+.load-preview .ceiling {
+  stroke: var(--err);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+
+.load-preview .label {
+  fill: var(--dimmer);
+  font-size: 8px;
+}
+
+.load-peak {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.load-peak.err {
+  color: var(--err);
+}
+
+.load-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Live current / torque / position --- */
+
+.load-live {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.load-live-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.load-torque-now b {
+  font-weight: normal;
+  color: var(--text-bright);
+}
+
+.load-window {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.load-window .btn {
+  padding: 2px 8px;
+  font-size: 10px;
+}
+
+.load-window .btn.on {
+  color: var(--text-bright);
+  background: rgb(var(--accent-rgb) / 0.12);
+}
+
+.load-live-chart {
+  min-width: 0;
+}
+
+.load-kt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 10px;
+  color: var(--dimmer);
+}
+
+.load-kt input {
+  width: 52px;
+  margin: 0 4px;
+}
+
+.load-kt a {
+  margin-left: 6px;
+  color: inherit;
+}
+
+.load-kt small {
+  flex-basis: 100%;
+}
+
+.load-model {
+  font-size: 10px;
+}
+
+.load-trends {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+
+.load-trend {
+  min-width: 0;
+}
+
+.load-trend-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-left: 10px;
+  text-transform: none;
+}
+
+.bench-run-state.ok {
+  color: var(--ok);
+}
+
+.bench-run-state.warn {
+  color: var(--warn);
+}
+
+.bench-run-state.err {
+  color: var(--err);
+}
+
+@media (max-width: 760px) {
+  .load-cards,
+  .load-trends {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* --- Closed-loop torque control --- */
+
+.load-sat {
+  color: var(--warn);
+}
+
+.load-unit {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.load-unit .btn {
+  padding: 2px 8px;
+  font-size: 10px;
+}
+
+.load-unit .btn.on {
+  color: var(--text-bright);
+  background: rgb(var(--accent-rgb) / 0.12);
+}
+
+.load-field.load-check {
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.load-field.load-check input {
+  width: auto;
+  margin: 0;
+}
+
+.load-tuning summary {
+  font-size: 10px;
+  color: var(--dimmer);
+  cursor: pointer;
+}
+
+.load-tuning[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.load-tuning small {
+  font-size: 10px;
+  color: var(--dimmer);
+}
+
+.load-warn {
+  color: var(--warn);
+}

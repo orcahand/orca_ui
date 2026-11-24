@@ -1,10 +1,12 @@
 // The motor testbench page: a few motors on a bus, no hand around them.
-// Three modes, switched in the header: *cycle* — hold them (torque), jog
+// Four modes, switched in the header: *cycle* — hold them (torque), jog
 // them to tension a tendon, capture each motor's range by moving it by hand,
 // then cycle the range and watch the numbers — *thermal* — clamp the shafts,
 // drive a current waveform into the motors and record their temperature —
 // and *fingers* — mount a hand: tendons onto motors, the coupling between
-// tendons and joints, each joint's range, then drive the joints. Same backend, same
+// tendons and joints, each joint's range, then drive the joints — and *load*
+// — one motor cycles against a second one that loads it, for hours, with
+// the wear tracked per cycle. Same backend, same
 // gates, same e-stop as the console — just the controls a bench needs, on
 // one screen.
 
@@ -14,6 +16,10 @@ import { startStreamClient, subscribeTopic } from '../api/streamClient'
 import { TOPICS, type HandState } from '../api/types'
 import { ErrorBanner } from '../components/common/ErrorBanner'
 import { FingerWorkflow } from '../fingers/FingerWorkflow'
+import { LoadRoles } from '../load/LoadRoles'
+import { LoadRun } from '../load/LoadRun'
+import { LoadSetup } from '../load/LoadSetup'
+import { useLoadStore } from '../load/loadStore'
 import { useFingerStore } from '../fingers/fingerStore'
 import { EStopButton } from '../components/header/EStopButton'
 import { ThemeToggle } from '../components/header/ThemeToggle'
@@ -67,6 +73,12 @@ const MODES: { mode: BenchMode; label: string; title: string; kind: string }[] =
     kind: 'motor_thermal',
   },
   {
+    mode: 'load',
+    label: 'Load',
+    title: 'load test: one motor cycles against a second one that loads it, with wear tracked per cycle',
+    kind: 'motor_load',
+  },
+  {
     mode: 'fingers',
     label: 'Fingers',
     title: 'fingers on the motors: name the joints, capture their ends, drive them from sliders',
@@ -87,9 +99,13 @@ export function BenchApp() {
   const setMode = useBenchStore((s) => s.setMode)
   const adoptThermal = useThermalStore((s) => s.adopt)
   const adoptFingers = useFingerStore((s) => s.adopt)
+  const adoptLoad = useLoadStore((s) => s.adopt)
+  const loadRoles = useLoadStore((s) => s.roles)
   const thermalFree = useThermalStore((s) => s.settings.load === 'free')
   const setError = useAppStore((s) => s.setError)
   const [quitting, setQuitting] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
+  const torqueOn = useAppStore((s) => s.status?.torque_enabled ?? false)
   const runningKind = useOperationStore((s) =>
     s.operation && s.operation.state !== 'done' && s.operation.state !== 'error'
       ? s.operation.kind
@@ -111,8 +127,9 @@ export function BenchApp() {
     if (model) {
       adoptThermal(model, motors)
       adoptFingers(model, motors)
+      void adoptLoad(model, motors)
     }
-  }, [model, motors, adoptThermal, adoptFingers])
+  }, [model, motors, adoptThermal, adoptFingers, adoptLoad])
 
   // A run in progress decides the mode: opening the page mid-run lands on
   // the panels that show it.
@@ -120,6 +137,7 @@ export function BenchApp() {
     if (runningKind === 'motor_thermal') setMode('thermal')
     else if (runningKind === 'motor_cycle') setMode('cycle')
     else if (runningKind === 'finger_control') setMode('fingers')
+    else if (runningKind === 'motor_load') setMode('load')
   }, [runningKind, setMode])
 
   // The console stops reading the motors once torque is on (commands and
@@ -135,6 +153,19 @@ export function BenchApp() {
   const state: HandState = !wsConnected ? 'disconnected' : (status?.state ?? 'detecting')
   const port = status?.ports?.motor ?? null
   const connected = wsConnected && (state === 'connected' || state === 'degraded')
+
+  const reconnect = () => {
+    if (torqueOn && !window.confirm('Reconnect? The session is dropped and redialled; the motors are released.')) return
+    setReconnecting(true)
+    api
+      .reconnect()
+      .then((r) => {
+        useAppStore.getState().setStatus(r.status)
+        setError(null)
+      })
+      .catch((error) => setError(String((error as Error).message ?? error)))
+      .finally(() => setReconnecting(false))
+  }
 
   return (
     <div className="container bench">
@@ -166,6 +197,20 @@ export function BenchApp() {
           >
             {wsConnected ? STATE_LABEL[state] ?? state : 'Backend offline'}
           </span>
+          <button
+            className="btn btn-secondary bench-reconnect"
+            disabled={!wsConnected || reconnecting || runningKind !== null}
+            title={
+              !wsConnected
+                ? 'the backend is offline — start orca-bench again'
+                : runningKind !== null
+                  ? 'a run is in progress — stop it first'
+                  : 'drop the motor session and connect again (after a power cycle, a replug or a stuck bus)'
+            }
+            onClick={reconnect}
+          >
+            {reconnecting || state === 'reconnecting' || state === 'connecting' ? '⟳ connecting…' : '⟳ Reconnect'}
+          </button>
           {status?.model && (
             <span className="capability-badge" title={port ?? 'motor port not resolved'}>
               {status.model}
@@ -212,14 +257,36 @@ export function BenchApp() {
                 : 'all held — clamp the shafts, set the waveform, Start'
               : mode === 'fingers'
                 ? 'all held — in Control, Engage to drive the joints'
+                : mode === 'load'
+                  ? 'all held — check the coupling, set A and B, Start'
                 : 'all held — jog to tension, Start to cycle'
           }
         />
       </div>
       <BusPanel connected={connected} />
-      <TowerPanel connected={connected} />
+      {mode !== 'load' && <TowerPanel connected={connected} />}
       {mode === 'fingers' ? (
         <FingerWorkflow connected={connected} />
+      ) : mode === 'load' ? (
+        <>
+          <LoadRoles />
+          <div className="load-cards">
+            {(['dut', 'load'] as const).map((role) => {
+              const motor = motors.find((m) => m.id === loadRoles[role])
+              return motor ? (
+                <MotorCard key={role} motor={motor} connected={connected} role={role} />
+              ) : (
+                <section key={role} className="panel panel-empty">
+                  {role === 'dut' ? 'Pick the motor under test above.' : 'Pick the load motor above.'}
+                </section>
+              )
+            })}
+          </div>
+          <div className="bench-main load-main">
+            <LoadSetup connected={connected} />
+            <LoadRun />
+          </div>
+        </>
       ) : mode === 'thermal' ? (
         <>
           <ThermalMotors connected={connected} />

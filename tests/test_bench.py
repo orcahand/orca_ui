@@ -305,3 +305,42 @@ def test_finger_control_clamps_to_the_captured_range_behind_the_torque_gate(benc
     assert control["direct_motor_mode"] is False
     assert control["control_source"] == "manual"
     assert control["held_motors"] == [1, 2]
+
+
+def test_load_test_drives_the_load_in_current_control_behind_its_gates(bench):
+    """The load motor runs in raw current control: nothing without torque on
+    both motors, never above the ceiling, and back in its configured mode at
+    0 mA with the ceiling restored when the run ends."""
+    start = lambda **p: bench.post("/api/operation/motor_load/start",  # noqa: E731
+                                   json={"params": p})
+    dut = {"id": 1, "from_deg": 0.0, "to_deg": 30.0, "speed_deg_s": 2000.0,
+           "hold_s": 0.0, "cycles": 3}
+    assert start(dut=dut, load_id=2, load_ma=50).status_code == 409
+    for motor in (1, 2):
+        assert bench.post(f"/api/motors/{motor}/torque", json={"enabled": True}).status_code == 200
+    ceiling = bench.get("/api/hand/info").json()["control"]["max_current"]
+    assert start(dut=dut, load_id=1, load_ma=50).status_code == 400
+    assert start(dut=dut, load_id=2, load_ma=ceiling + 1).status_code == 400
+    assert start(dut=dut, load_id=2, load_kind="profile", offset_ma=ceiling,
+                 amplitude_ma=1).status_code == 400
+
+    response = start(dut=dut, load_id=2, load_kind="profile", waveform="sine",
+                     amplitude_ma=60, offset_ma=20, direction="oppose", log=True)
+    assert response.status_code == 200, response.text
+    final = _wait_for(lambda: _operation(bench)["state"] in ("done", "error")
+                      and _operation(bench), timeout=20)
+    assert final["state"] == "done", final
+    assert final["result"]["stop_reason"] == "cycles_done" and final["result"]["cycles"] == 3
+    assert final["result"]["log_rows"] > 0
+    extra = final["extra"]
+    for key in ("cycle", "dut_temp_c", "load_temp_c", "stop_reason", "live",
+                "last_cycle", "history_points", "ceiling_ma", "log"):
+        assert key in extra, key
+    history = bench.get("/api/load/history").json()
+    assert history["run_id"] == final["run_id"] and history["rows"]["cycle"] == [1, 2, 3]
+
+    hand = bench.app.state.service.session.hand
+    assert hand.get_motor_current(as_dict=True)[2] == ceiling
+    assert hand.motor_client._operating_mode[2] != 0
+    assert bench.get("/api/hand/info").json()["control"]["direct_motor_mode"] is False
+    assert bench.get("/api/status").json()["torque_enabled"] is True

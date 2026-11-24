@@ -308,6 +308,7 @@ def build_settings(argv=None) -> UiSettings:
         library_dir=args.library_dir,
         # No hand, no glove: the teleop subsystem has nothing to drive here.
         teleop_enabled=False,
+        slack_webhook_url=os.environ.get("ORCA_UI_SLACK_WEBHOOK") or None,
     )
 
 
@@ -316,6 +317,7 @@ def main(argv=None) -> None:
 
     settings = build_settings(argv)
     mode = "MOCK — simulated bench" if settings.mock else "hardware"
+    mode += ", Slack reports on" if settings.slack_webhook_url else ", Slack off"
     run_server(settings, product=BENCH_PRODUCT, mode=mode)
 
 

@@ -7,14 +7,24 @@
 import { create } from 'zustand'
 import type { BusScanResult, HandInfo } from '../api/types'
 
-export type CycleMode = 'glide' | 'step'
+// How each leg travels: glide = triangle (constant speed), step = square
+// (the endpoint alone); the others stream a smooth leg peaking at the speed.
+export type CycleMode = 'glide' | 'sine' | 'trapezoid' | 'scurve' | 'step'
+
+export const CYCLE_MODES: { mode: CycleMode; label: string; hint: string }[] = [
+  { mode: 'glide', label: 'triangle', hint: 'constant speed, streamed at 50 Hz like the hand' },
+  { mode: 'sine', label: 'sine', hint: 'each leg a half cosine; peak speed = speed' },
+  { mode: 'trapezoid', label: 'trapezoid', hint: 'ramp up at the acceleration, cruise at the speed, ramp down' },
+  { mode: 'scurve', label: 'S-curve', hint: 'minimum jerk; peak speed = speed' },
+  { mode: 'step', label: 'square', hint: 'one command per leg: the motor runs the range at its own speed' },
+]
 // What the page is for right now: cycling tendons, heating clamped
 // motors, or driving fingers mounted on them.
-export type BenchMode = 'cycle' | 'thermal' | 'fingers'
+export type BenchMode = 'cycle' | 'thermal' | 'fingers' | 'load'
 const MODE_KEY = 'orca-ui.bench.mode'
 
 function isBenchMode(value: unknown): value is BenchMode {
-  return value === 'cycle' || value === 'thermal' || value === 'fingers'
+  return value === 'cycle' || value === 'thermal' || value === 'fingers' || value === 'load'
 }
 export type EndName = 'a' | 'b'
 
@@ -24,6 +34,7 @@ export interface CycleSettings {
   cycles: number
   loop: boolean
   mode: CycleMode
+  accelDegS2: number
   startAt: EndName
 }
 
@@ -39,6 +50,7 @@ export const DEFAULT_SETTINGS: CycleSettings = {
   cycles: 100,
   loop: false,
   mode: 'glide',
+  accelDegS2: 900,
   startAt: 'a',
 }
 
@@ -279,6 +291,7 @@ export interface MotorCycleParams {
   cycles: number
   loop: boolean
   mode: CycleMode
+  accel_deg_s2: number
   start_at: 'from' | 'to'
 }
 
@@ -299,6 +312,7 @@ export function runnableMotors(
       cycles: setup.cycles,
       loop: setup.loop,
       mode: setup.mode,
+      accel_deg_s2: setup.accelDegS2,
       start_at: setup.startAt === 'b' ? 'to' : 'from',
     }))
 }

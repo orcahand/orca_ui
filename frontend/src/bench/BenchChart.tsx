@@ -8,7 +8,7 @@ import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import { usePalette } from '../theme/themeStore'
 import { useBenchStore } from './benchStore'
-import { benchHistory, HISTORY_S } from './useMotorLive'
+import { benchHistory, HISTORY_S, windowColumns } from './useMotorLive'
 
 const REDRAW_MS = 100
 
@@ -104,31 +104,9 @@ export function MotorStripChart({
 }
 
 function feed(plots: uPlot[], sources: Map<string, { snapshot(): Float64Array }>[], ids: string[]): void {
-  const time = benchHistory.time.snapshot()
-  if (time.length < 2) return
-  const nowS = Date.now() / 1000
-  // Anchor to the wall clock, not the newest sample, so the trace scrolls
-  // instead of shimmering with sample jitter.
-  let first = 0
-  while (first < time.length && time[first] - nowS < -HISTORY_S) first += 1
-  const xs: number[] = []
-  for (let i = first; i < time.length; i++) xs.push(time[i] - nowS)
   plots.forEach((plot, p) => {
-    const data: (number | null)[][] = [xs]
-    for (const id of ids) {
-      const ring = sources[p].get(id)
-      const values = ring ? ring.snapshot() : new Float64Array(0)
-      // Rings are pushed in lockstep with time; a motor that joined late
-      // is shorter at the front.
-      const offset = values.length - time.length
-      const column: (number | null)[] = []
-      for (let i = first; i < time.length; i++) {
-        const v = values[i + offset]
-        column.push(v === undefined || Number.isNaN(v) ? null : v)
-      }
-      data.push(column)
-    }
-    plot.setData(data as uPlot.AlignedData)
+    const data = windowColumns(ids.map((id) => sources[p].get(id)))
+    if (data) plot.setData(data as uPlot.AlignedData)
   })
 }
 

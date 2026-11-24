@@ -45,6 +45,8 @@ class UiSettings:
     # Pose/trajectory library root; None -> ~/.orca_ui/library. Recordings and
     # user poses live under <root>/<model_name>/.
     library_dir: str | None = None
+    # Slack Incoming Webhook for bench run reports ($ORCA_UI_SLACK_WEBHOOK).
+    slack_webhook_url: str | None = None
 
     # Browser-facing stream rates (Hz). Producers run at hardware rates; the
     # broadcaster decimates to these. Tunable for slow machines / debugging.

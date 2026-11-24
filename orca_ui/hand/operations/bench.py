@@ -5,15 +5,17 @@ service — and each on its own terms.
 Every motor carries its own definition: endpoints A and B in *motor-shaft
 degrees* (absolute positions the operator captured, so the range is whatever
 the bench actually allows), a speed, a dwell at each end, a cycle count or
-nonstop, ``glide`` or ``step``, and which end it starts from. The motors are
+nonstop, a motion profile, and which end it starts from. The motors are
 not synchronized: one can run slow with long holds while its neighbour runs
 fast and nonstop. One scheduler ticks them all at the frame rate the hand's
 loop writes at, and every tick's commands go out in a single bus write.
 
-``glide`` streams interpolated positions, so the servo sees the kind of
-command stream it sees in a hand; ``step`` sends the endpoint alone and the
-motor runs the whole range at its own speed — the harshest treatment the
-bench has.
+The motion profile shapes each leg. ``glide`` (a triangle wave) streams
+positions at a constant speed, so the servo sees the kind of command stream
+it sees in a hand; ``sine``, ``trapezoid`` (ramps at a set acceleration) and
+``scurve`` (minimum jerk) stream smooth legs whose top speed is the speed
+set; ``step`` (a square wave) sends the endpoint alone and the motor runs
+the whole range at its own speed — the harshest treatment the bench has.
 
 Each leg ends with a settle: wait until the motor arrives (or stops
 approaching), dwell, and record where it sat and how much current it needed
@@ -80,7 +82,13 @@ MIN_TRAVEL_DEG = 1.0
 MAX_SPAN_DEG = 1800.0
 # A calibrated motor's endpoints may sit on its hardstops, not past them.
 CALIBRATED_SLACK_DEG = 1.0
-MODES = ("glide", "step")
+MODES = ("glide", "sine", "trapezoid", "scurve", "step")
+# Streamed legs whose shape is a function of time (``glide`` is a ramp
+# advanced tick by tick, ``step`` one write).
+SHAPED_MODES = ("sine", "trapezoid", "scurve")
+DEFAULT_ACCEL_DEG_S2 = 900.0
+MIN_ACCEL_DEG_S2 = 1.0
+MAX_ACCEL_DEG_S2 = 100_000.0
 RATE_WINDOW = 10            # cycles averaged for the rate / ETA
 
 END_A = "from"
@@ -208,6 +216,48 @@ def check_shaft_range(motor_id: int, lo: float, hi: float, limits: dict,
                                "inside that travel")
 
 
+def leg_duration(mode: str, distance: float, speed: float, accel: float) -> float:
+    """Seconds a shaped leg of ``distance`` degrees takes at top ``speed``."""
+    d = abs(distance)
+    if d <= 0:
+        return 0.0
+    if mode == "sine":
+        return math.pi * d / (2 * speed)
+    if mode == "scurve":
+        return 1.875 * d / speed
+    if mode == "trapezoid":
+        if d >= speed * speed / accel:
+            return d / speed + speed / accel
+        return 2 * math.sqrt(d / accel)
+    return d / speed
+
+
+def leg_fraction(mode: str, t: float, duration: float, distance: float,
+                 speed: float, accel: float) -> float:
+    """How far along a shaped leg (0..1) the command is ``t`` s after it began."""
+    if duration <= 0 or t >= duration:
+        return 1.0
+    if t <= 0:
+        return 0.0
+    tau = t / duration
+    if mode == "sine":
+        return (1 - math.cos(math.pi * tau)) / 2
+    if mode == "scurve":
+        return tau ** 3 * (10 - 15 * tau + 6 * tau * tau)
+    if mode == "trapezoid":
+        d = abs(distance)
+        top = min(speed, math.sqrt(accel * d))
+        ramp = top / accel
+        if t < ramp:
+            x = 0.5 * accel * t * t
+        elif t <= duration - ramp:
+            x = 0.5 * accel * ramp * ramp + top * (t - ramp)
+        else:
+            x = d - 0.5 * accel * (duration - t) ** 2
+        return min(1.0, max(0.0, x / d))
+    return tau
+
+
 class _MotorRun:
     """One motor's definition, its state machine and its statistics."""
 
@@ -219,6 +269,7 @@ class _MotorRun:
         self.loop = bool(spec["loop"])
         self.cycles_target = int(spec["cycles"])
         self.mode = spec["mode"]
+        self.accel = float(spec.get("accel_deg_s2", DEFAULT_ACCEL_DEG_S2))
         self.start_end = spec["start_at"]
         self.other_end = END_B if self.start_end == END_A else END_A
 
@@ -228,6 +279,10 @@ class _MotorRun:
         self.target_end = self.start_end
         self.cmd: float | None = None     # last commanded position (deg)
         self.pending_step = False         # step mode: endpoint not yet written
+        self.leg_from = 0.0               # shaped modes: where the leg began
+        self.leg_t0 = 0.0
+        self.leg_s = 0.0
+        self.last_tick: float | None = None
         self.settle_deadline = 0.0
         self.settle_prev: float | None = None
         self.still = 0
@@ -274,6 +329,12 @@ class _MotorRun:
     def _start_leg(self, now: float) -> None:
         self.state = MOVING
         self.pending_step = self.mode == "step"
+        if self.cmd is not None:
+            self.leg_from = self.cmd
+            self.leg_t0 = now
+            self.leg_s = leg_duration(self.mode, self.target - self.cmd,
+                                      self.speed, self.accel)
+            self.last_tick = now
         if self.cmd is not None and abs(self.cmd - self.target) < 1e-9:
             self._enter_settling(now)
 
@@ -286,6 +347,20 @@ class _MotorRun:
             self.cmd = self.target
             self.pending_step = False
             self._enter_settling(now)
+            return True
+        if self.mode in SHAPED_MODES:
+            # A pause stops the leg's clock: no jump to the end on resume.
+            gap = now - self.last_tick if self.last_tick is not None else dt
+            if gap > 5 * dt:
+                self.leg_t0 += gap - dt
+            self.last_tick = now
+            distance = self.target - self.leg_from
+            f = leg_fraction(self.mode, now - self.leg_t0, self.leg_s, distance,
+                             self.speed, self.accel)
+            self.cmd = self.leg_from + distance * f
+            if f >= 1.0:
+                self.cmd = self.target
+                self._enter_settling(now)
             return True
         remaining = self.target - self.cmd
         step = self.speed * dt
@@ -393,6 +468,7 @@ class _MotorRun:
             "speed_deg_s": self.speed,
             "hold_s": self.hold_s,
             "mode": self.mode,
+            "accel_deg_s2": self.accel,
             "loop": self.loop,
             "cycles": None if self.loop else self.cycles_target,
             "cycle": self.completed,
@@ -515,6 +591,13 @@ class MotorCycleOperation(Operation):
         mode = str(entry.get("mode", "glide"))
         if mode not in MODES:
             raise ServiceError(who + f"mode must be one of {MODES}")
+        try:
+            accel = _finite(entry.get("accel_deg_s2", DEFAULT_ACCEL_DEG_S2))
+        except ValueError:
+            raise ServiceError(who + "accel_deg_s2 must be a number")
+        if not MIN_ACCEL_DEG_S2 <= accel <= MAX_ACCEL_DEG_S2:
+            raise ServiceError(
+                who + f"accel_deg_s2 must be {MIN_ACCEL_DEG_S2:g}..{MAX_ACCEL_DEG_S2:g}")
         start_at = str(entry.get("start_at", END_A))
         if start_at not in ENDS:
             raise ServiceError(who + f"start_at must be one of {ENDS}")
@@ -527,6 +610,7 @@ class MotorCycleOperation(Operation):
             "cycles": MAX_CYCLES if loop else cycles,
             "loop": loop,
             "mode": mode,
+            "accel_deg_s2": accel,
             "start_at": start_at,
         }
 
@@ -752,7 +836,9 @@ class MotorCycleOperation(Operation):
             count = "nonstop" if r.loop else f"{r.cycles_target} cycle(s)"
             ctx.log(f"  motor {r.id}: {r.ends[END_A]:.1f}° ↔ {r.ends[END_B]:.1f}° "
                     f"({r.span_deg:.1f}°), {count} at {r.speed:g}°/s, hold "
-                    f"{r.hold_s:g} s, {r.mode}, from {'A' if r.start_end == END_A else 'B'}")
+                    f"{r.hold_s:g} s, {r.mode}"
+                    + (f" {r.accel:g}°/s²" if r.mode == "trapezoid" else "")
+                    + f", from {'A' if r.start_end == END_A else 'B'}")
 
     @staticmethod
     def _progress_line(run: _MotorRun, now: float) -> str:
