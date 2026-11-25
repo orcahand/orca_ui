@@ -14,8 +14,9 @@ import { CycleFields } from './CycleFields'
 import { JOG_STEPS_DEG, useJog } from './useJog'
 import { formatDeg, formatMa, useMotorLive } from './useMotorLive'
 
-// `role` shows the card as one half of the Load mode's pair: the motor under
-// test keeps its range and cycle fields, the load is readout, hold and jog.
+// `role` shows the card in the Load mode: the motor under test keeps its
+// range and cycle fields, the load is readout, hold and jog, and a motor run
+// free (no-load drag) keeps its range only.
 export function MotorCard({
   motor,
   connected,
@@ -23,7 +24,7 @@ export function MotorCard({
 }: {
   motor: BenchMotor
   connected: boolean
-  role?: 'dut' | 'load'
+  role?: 'dut' | 'load' | 'free'
 }) {
   const setup = useBenchStore((s) => s.setup[motor.id])
   const patchMotor = useBenchStore((s) => s.patchMotor)
@@ -32,7 +33,9 @@ export function MotorCard({
   const setError = useAppStore((s) => s.setError)
   const opActive = useOperationActive()
   const ours = useOperationStore(
-    (s) => (s.operation?.kind === 'motor_cycle' || s.operation?.kind === 'motor_load') && opActive,
+    (s) =>
+      (s.operation?.kind === 'motor_cycle' || s.operation?.kind === 'motor_load' || s.operation?.kind === 'motor_noload') &&
+      opActive,
   )
   const [step, setStep] = useState(JOG_STEPS_DEG[1])
   const [holdBusy, setHoldBusy] = useState(false)
@@ -120,7 +123,7 @@ export function MotorCard({
         {role ? (
           <h2>
             Motor {motor.number}
-            <span className={`load-role-badge ${role}`}>{role === 'dut' ? 'under test' : 'load'}</span>
+            <span className={`load-role-badge ${role}`}>{role === 'dut' ? 'moves' : role === 'load' ? 'pulls' : 'no load'}</span>
           </h2>
         ) : (
           <label className="bench-include" title="include this motor in the next run">
@@ -237,7 +240,7 @@ export function MotorCard({
 
       )}
 
-      {setup && role !== 'load' && (
+      {setup && (role === undefined || role === 'dut') && (
         <CycleFields
           value={setup}
           onChange={(patch) => patchMotor(motor.id, patch)}

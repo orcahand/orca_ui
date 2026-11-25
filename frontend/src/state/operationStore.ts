@@ -25,6 +25,8 @@ const OPERATION_LABELS: Record<string, string> = {
   stress_test: 'stress test',
   motor_cycle: 'motor cycle',
   motor_thermal: 'thermal test',
+  motor_load: 'load test',
+  motor_noload: 'no-load run',
   pair_discovery: 'pair discovery',
   finger_control: 'finger control',
   bus_scan: 'bus scan',

@@ -19,7 +19,7 @@ import {
 } from '../state/operationStore'
 import { useBenchStore } from './benchStore'
 
-const BENCH_BAUD = 1_000_000
+export const BENCH_BAUD = 1_000_000
 const ID_BASE = 30
 
 interface Row {

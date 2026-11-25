@@ -323,9 +323,14 @@ def test_load_test_drives_the_load_in_current_control_behind_its_gates(bench):
     assert start(dut=dut, load_id=2, load_ma=ceiling + 1).status_code == 400
     assert start(dut=dut, load_id=2, load_kind="profile", offset_ma=ceiling,
                  amplitude_ma=1).status_code == 400
+    # A load past twice the tendon's pretension would slacken the loop.
+    tendon = {"dut_spool_mm": 10, "load_spool_mm": 10, "dut_nm_per_ma": 0.001,
+              "load_nm_per_unit": 0.001, "pretension_n": 2}
+    assert start(dut=dut, load_id=2, load_ma=50, tendon=tendon).status_code == 400
 
     response = start(dut=dut, load_id=2, load_kind="profile", waveform="sine",
-                     amplitude_ma=60, offset_ma=20, direction="oppose", log=True)
+                     amplitude_ma=60, offset_ma=20, direction="oppose", log=True,
+                     tendon={**tendon, "pretension_n": 20})
     assert response.status_code == 200, response.text
     final = _wait_for(lambda: _operation(bench)["state"] in ("done", "error")
                       and _operation(bench), timeout=20)
@@ -338,6 +343,7 @@ def test_load_test_drives_the_load_in_current_control_behind_its_gates(bench):
         assert key in extra, key
     history = bench.get("/api/load/history").json()
     assert history["run_id"] == final["run_id"] and history["rows"]["cycle"] == [1, 2, 3]
+    assert all(t is not None for t in history["rows"]["t_dut_n"] + history["rows"]["friction_ab_n"])
 
     hand = bench.app.state.service.session.hand
     assert hand.get_motor_current(as_dict=True)[2] == ceiling

@@ -19,6 +19,8 @@ import { FingerWorkflow } from '../fingers/FingerWorkflow'
 import { LoadRoles } from '../load/LoadRoles'
 import { LoadRun } from '../load/LoadRun'
 import { LoadSetup } from '../load/LoadSetup'
+import { LoadPlan } from '../load/LoadPlan'
+import { NoLoadPanel } from '../load/NoLoadPanel'
 import { useLoadStore } from '../load/loadStore'
 import { useFingerStore } from '../fingers/fingerStore'
 import { EStopButton } from '../components/header/EStopButton'
@@ -137,7 +139,7 @@ export function BenchApp() {
     if (runningKind === 'motor_thermal') setMode('thermal')
     else if (runningKind === 'motor_cycle') setMode('cycle')
     else if (runningKind === 'finger_control') setMode('fingers')
-    else if (runningKind === 'motor_load') setMode('load')
+    else if (runningKind === 'motor_load' || runningKind === 'motor_noload') setMode('load')
   }, [runningKind, setMode])
 
   // The console stops reading the motors once torque is on (commands and
@@ -258,7 +260,7 @@ export function BenchApp() {
               : mode === 'fingers'
                 ? 'all held — in Control, Engage to drive the joints'
                 : mode === 'load'
-                  ? 'all held — check the coupling, set A and B, Start'
+                  ? 'all held — set A and B on the moving motor, then Start'
                 : 'all held — jog to tension, Start to cycle'
           }
         />
@@ -270,6 +272,7 @@ export function BenchApp() {
       ) : mode === 'load' ? (
         <>
           <LoadRoles />
+          <LoadPlan connected={connected} />
           <div className="load-cards">
             {(['dut', 'load'] as const).map((role) => {
               const motor = motors.find((m) => m.id === loadRoles[role])
@@ -277,7 +280,7 @@ export function BenchApp() {
                 <MotorCard key={role} motor={motor} connected={connected} role={role} />
               ) : (
                 <section key={role} className="panel panel-empty">
-                  {role === 'dut' ? 'Pick the motor under test above.' : 'Pick the load motor above.'}
+                  {role === 'dut' ? 'Pick the moving motor above.' : 'Pick the pulling motor above.'}
                 </section>
               )
             })}
@@ -286,6 +289,7 @@ export function BenchApp() {
             <LoadSetup connected={connected} />
             <LoadRun />
           </div>
+          <NoLoadPanel connected={connected} />
         </>
       ) : mode === 'thermal' ? (
         <>

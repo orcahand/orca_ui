@@ -7,8 +7,8 @@ import { isOperationActive, useOperationStore } from '../state/operationStore'
 import { type LoadRoles as Roles, useLoadStore } from './loadStore'
 
 const ROLES: { key: keyof Roles; label: string }[] = [
-  { key: 'dut', label: 'Under test' },
-  { key: 'load', label: 'Load' },
+  { key: 'dut', label: 'Moves (under test)' },
+  { key: 'load', label: 'Pulls (load)' },
 ]
 
 export function LoadRoles() {

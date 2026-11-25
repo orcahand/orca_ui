@@ -64,6 +64,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
     from orca_ui.hand.operations.stress import StressTestOperation
     from orca_ui.hand.operations.pairs import PairDiscoveryOperation
     from orca_ui.hand.operations.load import MotorLoadOperation
+    from orca_ui.hand.operations.noload import MotorNoLoadOperation
     from orca_ui.hand.operations.thermal import ThermalTestOperation
     manager.register(ReplayOperation)
     manager.register(DemoOperation)
@@ -72,6 +73,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
     manager.register(MotorCycleOperation)
     manager.register(ThermalTestOperation)
     manager.register(MotorLoadOperation)
+    manager.register(MotorNoLoadOperation)
     manager.register(PairDiscoveryOperation)
     manager.register(FingerControlOperation)
     return manager

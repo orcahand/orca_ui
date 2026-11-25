@@ -23,8 +23,9 @@ export interface LoadSettings {
   // closed: loadMa / offsetMa / amplitudeMa are the DUT's target current
   // (its torque); open: the load's own Goal Current.
   control: LoadControl
-  // How targets are typed; always stored in mA.
-  targetUnit: 'nm' | 'ma'
+  // How targets are typed and torques shown; always stored in mA. N is the
+  // tendon tension: torque over the spool radius.
+  targetUnit: TargetUnit
   sweep: boolean
   sweepFromMa: number
   sweepToMa: number
@@ -55,7 +56,48 @@ export interface LoadSettings {
   dutModel: string
   loadModel: string
   supplyV: number
+  // Tendon bench: spool radii, and the loop's pretension (0: not known).
+  dutSpoolMm: number
+  loadSpoolMm: number
+  pretensionN: number
+  // Friction a pull-along run measured, per leg: what moving the tendon
+  // costs before any load is added.
+  frictionBaseline: FrictionBaseline | null
+  // Saved no-load runs by datasheet model: what a motor and its gearbox take
+  // to turn, subtracted from the load test's friction.
+  internalDrag: Record<string, InternalDrag>
+  // No-load run: the motor spun free, its model (for Kt), the speeds (°/s)
+  // and strokes per speed.
+  noLoadMotor: number | null
+  noLoadModel: string
+  noLoadSpeeds: number[]
+  noLoadStrokes: number
+  noLoadAccel: number
 }
+
+export interface FrictionBaseline {
+  abN: number | null
+  baN: number | null
+  cycles: number
+  at: string
+}
+
+export interface DragLine {
+  coulomb: number // mN·m
+  viscous: number // mN·m per °/s
+}
+
+export interface InternalDrag {
+  // Per direction of the shaft: up is toward higher degrees.
+  up: DragLine
+  down: DragLine
+  motorId: number
+  speeds: number[]
+  at: string
+}
+
+export type TargetUnit = 'n' | 'nm' | 'ma'
+export type Side = 'dut' | 'load'
 
 export interface LoadRoles {
   dut: number | null
@@ -72,14 +114,14 @@ export interface LoadCoupling {
 
 export const DEFAULT_SETTINGS: LoadSettings = {
   control: 'closed',
-  targetUnit: 'nm',
+  targetUnit: 'n',
   sweep: false,
   sweepFromMa: 50,
   sweepToMa: 250,
   sweepSteps: 5,
   sweepCycles: 50,
-  kp: 0.2,
-  ki: 3,
+  kp: 0.05,
+  ki: 1.5,
   pwmLimitPct: 30,
   loadKind: 'constant',
   direction: 'oppose',
@@ -101,6 +143,16 @@ export const DEFAULT_SETTINGS: LoadSettings = {
   dutModel: DEFAULT_DUT_MODEL,
   loadModel: DEFAULT_LOAD_MODEL,
   supplyV: DEFAULT_SUPPLY_V,
+  dutSpoolMm: 10,
+  loadSpoolMm: 10,
+  pretensionN: 0,
+  frictionBaseline: null,
+  internalDrag: {},
+  noLoadMotor: null,
+  noLoadModel: DEFAULT_DUT_MODEL,
+  noLoadSpeeds: [30, 60, 120, 240],
+  noLoadStrokes: 6,
+  noLoadAccel: 1500,
 }
 
 const DEFAULT_COUPLING: LoadCoupling = { sense: null, ratio: 1, checkedAt: null }
@@ -248,6 +300,14 @@ export interface LoadRunParams {
   log_hz: number
   log_part_mb: number
   slack: boolean
+  tendon: {
+    dut_spool_mm: number
+    load_spool_mm: number
+    dut_nm_per_ma: number
+    load_nm_per_unit: number
+    pretension_n: number
+    internal: Record<Side, { up: [number, number]; down: [number, number] } | null>
+  } | null
 }
 
 export function runParams(
@@ -299,7 +359,99 @@ export function runParams(
     log_hz: s.logHz,
     log_part_mb: s.logPartMb,
     slack: s.slack && slackConfigured,
+    tendon: tendonParams(s),
   }
+}
+
+function tendonParams(s: LoadSettings): LoadRunParams['tendon'] {
+  const dut = nmPerUnit(s, 'dut')
+  const load = nmPerUnit(s, 'load')
+  if (dut === null || load === null) return null
+  return {
+    dut_spool_mm: s.dutSpoolMm,
+    load_spool_mm: s.loadSpoolMm,
+    dut_nm_per_ma: dut,
+    load_nm_per_unit: load,
+    pretension_n: s.pretensionN,
+    internal: { dut: dragParam(internalOf(s, 'dut')), load: dragParam(internalOf(s, 'load')) },
+  }
+}
+
+/** The saved no-load drag of a side's model, or null when none was run. */
+export function internalOf(s: LoadSettings, side: Side): InternalDrag | null {
+  return s.internalDrag[side === 'dut' ? s.dutModel : s.loadModel] ?? null
+}
+
+function dragParam(d: InternalDrag | null): { up: [number, number]; down: [number, number] } | null {
+  if (!d) return null
+  const line = (l: DragLine): [number, number] => [l.coulomb / 1000, l.viscous / 1000]
+  return { up: line(d.up), down: line(d.down) }
+}
+
+/** N·m per unit of a motor's reading: per mA, or for a load without
+ *  current control per 0.1 % of Present Load (a share of its stall torque). */
+export function nmPerUnit(s: LoadSettings, side: Side): number | null {
+  const spec = specOf(side === 'dut' ? s.dutModel : s.loadModel)
+  if (!spec) return null
+  return side === 'load' && spec.noCurrentControl ? stallNmAt(spec, s.supplyV) / 1000 : ktAt(spec, s.supplyV) / 1000
+}
+
+/** Tendon tension per unit of a motor's reading: its torque over its spool radius. */
+export function newtonsPerUnit(s: LoadSettings, side: Side): number | null {
+  const nm = nmPerUnit(s, side)
+  const mm = side === 'dut' ? s.dutSpoolMm : s.loadSpoolMm
+  return nm === null || mm <= 0 ? null : (nm * 1000) / mm
+}
+
+/** How torques on a motor's shaft are shown: N on its tendon, or N·m. */
+export function forceUnit(s: LoadSettings, side: Side): { unit: string; perNm: number; digits: number } {
+  const mm = side === 'dut' ? s.dutSpoolMm : s.loadSpoolMm
+  return s.targetUnit === 'n' && mm > 0 ? { unit: 'N', perNm: 1000 / mm, digits: 1 } : { unit: 'N·m', perNm: 1, digits: 3 }
+}
+
+export const UNITS: Record<TargetUnit, { label: string; step: number; digits: number }> = {
+  n: { label: 'N', step: 0.5, digits: 1 },
+  nm: { label: 'N·m', step: 0.01, digits: 3 },
+  ma: { label: 'mA', step: 5, digits: 0 },
+}
+
+/** Per mA of a side's current, in a unit; null when its model is unknown. */
+export function perMa(s: LoadSettings, side: Side, unit: TargetUnit): number | null {
+  if (unit === 'ma') return 1
+  return unit === 'n' ? newtonsPerUnit(s, side) : nmPerUnit(s, side)
+}
+
+/** The side whose value the operator sets: the DUT's (closed) or the load's (open). */
+export function setSide(s: LoadSettings): Side {
+  return s.control === 'open' ? 'load' : 'dut'
+}
+
+/** A current of the set side, written in the operator's unit. */
+export function formatAmount(s: LoadSettings, ma: number, signed = false): string {
+  const side = setSide(s)
+  const factor = perMa(s, side, s.targetUnit)
+  const unit = factor === null ? 'ma' : s.targetUnit
+  const v = ma * (factor ?? 1)
+  const text = v.toFixed(UNITS[unit].digits)
+  return `${signed && v > 0 ? '+' : ''}${text} ${UNITS[unit].label}`
+}
+
+export type LoadShape = 'constant' | 'profile' | 'sweep'
+
+export function shapeOf(s: LoadSettings): LoadShape {
+  return sweepOn(s) ? 'sweep' : s.loadKind
+}
+
+export function shapePatch(shape: LoadShape): Partial<LoadSettings> {
+  if (shape === 'sweep') return { loadKind: 'constant', sweep: true }
+  return { loadKind: shape, sweep: false }
+}
+
+/** The tension the set load peaks at, on the side it is set for. */
+export function peakTensionN(s: LoadSettings): number | null {
+  if (s.control === 'drag') return null
+  const perMa = newtonsPerUnit(s, setSide(s))
+  return perMa === null ? null : peakMa(s) * perMa
 }
 
 export function sweepOn(s: LoadSettings): boolean {
@@ -334,6 +486,7 @@ export function pwmGains(s: LoadSettings, ratio: number): { ff_pwm: number; ff_s
 
 /** What the ceiling has to allow. */
 export function peakMa(s: LoadSettings): number {
+  if (s.control === 'drag') return 0
   if (sweepOn(s)) return Math.max(Math.abs(s.sweepFromMa), Math.abs(s.sweepToMa))
   return s.loadKind === 'constant' ? Math.abs(s.loadMa) : Math.abs(s.offsetMa) + s.amplitudeMa
 }

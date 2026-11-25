@@ -20,6 +20,8 @@ const COLUMNS: Column[] = [
   'target_ma', 'effort_ma', 'target_err_ma', 'saturated_pct',
   'track_err_deg', 'end_err_deg', 'span_deg', 'shortfall_deg', 'hold_from_ma',
   'hold_to_ma', 'cycle_s', 'dut_temp_c', 'load_temp_c',
+  't_dut_n', 't_load_n', 'friction_ab_n', 'friction_ba_n', 'eta_ab', 'eta_ba',
+  'internal_ab_n', 'internal_ba_n', 'bowden_ab_n', 'bowden_ba_n',
 ]
 
 function emptyRows(): Record<Column, (number | null)[]> {

@@ -5,7 +5,9 @@
 // (coupling sense × ratio), so the two traces overlay and their gap is the
 // friction and inertia between them. In closed control a chart of the DUT's
 // torque target against what it achieves (both as effort: positive while it
-// pushes against the load) comes first.
+// pushes against the load) comes first. With N picked as the unit, torques
+// are shown as tendon tension (torque / spool radius), and the head shows the
+// tension at each spool and the loop's efficiency between them.
 
 import { useEffect, useRef, useState } from 'react'
 import uPlot from 'uplot'
@@ -14,7 +16,7 @@ import type { LoadCycleRow, LoadLive } from '../api/types'
 import { motorLabel, useBenchStore } from '../bench/benchStore'
 import { benchHistory, windowColumns } from '../bench/useMotorLive'
 import { usePalette } from '../theme/themeStore'
-import { useLoadStore } from './loadStore'
+import { forceUnit, useLoadStore } from './loadStore'
 import { ktAt, MOTOR_SPECS, specOf, stallNmAt } from './motorSpecs'
 
 const WINDOWS = [10, 30, 120] as const
@@ -131,8 +133,20 @@ function LiveChart({
   )
 }
 
-const nm = (v: number | null | undefined) =>
-  v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v.toFixed(3)} N·m`
+type Force = ReturnType<typeof forceUnit>
+
+/** A torque in N·m, shown in the side's unit: N on its tendon, or N·m. */
+const show = (v: number | null | undefined, f: Force) =>
+  v === null || v === undefined || !Number.isFinite(v) ? '—' : `${(v * f.perNm).toFixed(f.digits)} ${f.unit}`
+
+/** The loop's efficiency now: tension arriving at the driven spool over the
+ *  tension at the driving one (both positive while the DUT drives). */
+function efficiency(dut: number | null | undefined, load: number | null | undefined): number | null {
+  if (dut == null || load == null) return null
+  if (dut > 0.5 && load > 0) return load / dut
+  if (dut < -0.5 && load < 0) return dut / load
+  return null
+}
 
 function ModelPick({ value, onChange }: { value: string; onChange: (model: string) => void }) {
   return (
@@ -213,28 +227,51 @@ export function LoadLiveCharts({
   const tauLoadOnDut = tauLoadOwn !== null ? tauLoadOwn * reflect : null
   const tauPeak = ktDut !== null && last?.dut_peak_ma != null ? (ktDut * last.dut_peak_ma) / 1000 : null
   const toNm = (ma: number | null | undefined) => (ktDut !== null && ma != null ? (ktDut * ma) / 1000 : null)
+  const fDut = forceUnit(settings, 'dut')
+  const fLoad = forceUnit(settings, 'load')
+  const tension = fDut.unit === 'N'
+  const eta = efficiency(live?.dut_tension_n, live?.load_tension_n)
 
   return (
     <div className="load-live">
       <div className="load-live-head">
         {closed && (
           <span className="load-torque-now load-dut" title="the DUT's torque target and what it achieves (filtered), now">
-            target <b>{nm(toNm(live?.dut_setpoint_ma))}</b> · achieved <b>{nm(toNm(live?.dut_effort_ma))}</b>
+            target <b>{show(toNm(live?.dut_setpoint_ma), fDut)}</b> · achieved <b>{show(toNm(live?.dut_effort_ma), fDut)}</b>
             {live?.saturated && <span className="load-sat"> load at its current limit — target out of reach</span>}
           </span>
         )}
         <span className="load-torque-now load-dut" title="Kt × current of the motor under test, now">
-          DUT <b>{nm(tauDut)}</b> now · <b>{nm(tauPeak)}</b> peak last cycle
+          DUT <b>{show(tauDut, fDut)}</b> now · <b>{show(tauPeak, fDut)}</b> peak last cycle
         </span>
         <span
           className="load-torque-now load-load"
           title={pwm ? 'Present Load × stall torque: a rough estimate (no current sensing)' : 'Kt × current of the load motor, on its own shaft'}
         >
-          load <b>{nm(tauLoadOwn === null ? null : Math.abs(tauLoadOwn))}</b> now
+          load <b>{show(tauLoadOwn === null ? null : Math.abs(tauLoadOwn), fLoad)}</b> now
         </span>
         {coupling.sense !== null && tauDut !== null && tauLoadOnDut !== null && (
           <span className="load-torque-now" title="DUT torque minus the load's torque on the DUT shaft: the friction and inertia between them, plus the error of both estimates">
-            difference <b>{nm(tauDut - tauLoadOnDut)}</b>
+            {tension && live?.dut_tension_n != null && live?.load_tension_n != null ? (
+              <>
+                friction <b>{(live.dut_tension_n - live.load_tension_n).toFixed(2)} N</b>
+              </>
+            ) : (
+              <>
+                difference <b>{show(tauDut - tauLoadOnDut, fDut)}</b>
+              </>
+            )}
+          </span>
+        )}
+        {tension && (
+          <span
+            className="load-torque-now"
+            title="tension arriving at the driven spool over the tension at the driving one: what the Bowden tubes and spools let through"
+          >
+            η <b>{eta === null ? '—' : eta.toFixed(2)}</b> now
+            {last?.eta_ab != null || last?.eta_ba != null
+              ? ` · last cycle A→B ${last?.eta_ab?.toFixed(2) ?? '—'}, B→A ${last?.eta_ba?.toFixed(2) ?? '—'}`
+              : ''}
           </span>
         )}
         <div className="header-spacer" />
@@ -249,18 +286,18 @@ export function LoadLiveCharts({
 
       {closed && (
         <LiveChart
-          title="DUT torque: target vs achieved"
+          title={tension ? 'tension at the DUT: target vs achieved' : 'DUT torque: target vs achieved'}
           unit=""
-          digits={2}
+          digits={tension ? 1 : 2}
           height={BIG}
           windowS={windowS}
           lines={[
-            { label: 'achieved N·m', color: dutColor },
-            { label: 'target N·m', color: palette.err, dash: true },
+            { label: `achieved ${fDut.unit}`, color: dutColor },
+            { label: `target ${fDut.unit}`, color: palette.err, dash: true },
           ]}
           source={() => [
-            scaled(benchHistory.dutEffort, ktDut === null ? null : ktDut / 1000),
-            scaled(benchHistory.dutTarget, ktDut === null ? null : ktDut / 1000),
+            scaled(benchHistory.dutEffort, ktDut === null ? null : (ktDut / 1000) * fDut.perNm),
+            scaled(benchHistory.dutTarget, ktDut === null ? null : (ktDut / 1000) * fDut.perNm),
           ]}
         />
       )}
@@ -303,23 +340,24 @@ export function LoadLiveCharts({
       )}
 
       <LiveChart
-        title="torque"
+        title={tension ? 'tendon tension (torque / DUT spool radius)' : 'torque'}
         unit=""
-        digits={2}
+        digits={tension ? 1 : 2}
         height={BIG}
         windowS={windowS}
         lines={[
-          { label: `${dutName} N·m`, color: dutColor },
+          { label: `${dutName} ${fDut.unit}`, color: dutColor },
           {
             label:
-              (coupling.sense === null ? `${loadName} N·m (own shaft: coupling not checked)` : `${loadName} N·m on the DUT shaft`) +
-              (pwm ? ' ≈ from Present Load' : ''),
+              (coupling.sense === null
+                ? `${loadName} ${fDut.unit} (own shaft: coupling not checked)`
+                : `${loadName} ${fDut.unit} on the DUT ${tension ? 'spool' : 'shaft'}`) + (pwm ? ' ≈ from Present Load' : ''),
             color: loadColor,
           },
         ]}
         source={() => [
-          scaled(benchHistory.currents.get(dutKey), ktDut === null ? null : ktDut / 1000),
-          scaled(benchHistory.currents.get(loadKey), loadNmPerUnit === null ? null : loadNmPerUnit * reflect),
+          scaled(benchHistory.currents.get(dutKey), ktDut === null ? null : (ktDut / 1000) * fDut.perNm),
+          scaled(benchHistory.currents.get(loadKey), loadNmPerUnit === null ? null : loadNmPerUnit * reflect * fDut.perNm),
         ]}
       />
       <div className="load-kt">

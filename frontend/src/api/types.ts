@@ -581,8 +581,9 @@ export interface ThermalHistory {
 
 export type LoadKind = 'constant' | 'profile'
 // open: the operator sets the load's current; closed: the DUT's torque (as
-// its current), and a PI loop sets the load's current to hold it.
-export type LoadControl = 'open' | 'closed'
+// its current), and a PI loop sets the load's current to hold it; drag: the
+// load pulls along, sharing the drag with the DUT (the friction baseline).
+export type LoadControl = 'open' | 'closed' | 'drag'
 export type LoadWaveform = 'sine' | 'square' | 'ramp'
 export type LoadDirection = 'fixed' | 'oppose'
 export type LoadStopReason =
@@ -620,6 +621,21 @@ export interface LoadCycleRow {
   cycle_s: number | null
   dut_temp_c: number | null
   load_temp_c: number | null
+  // Tendon bench: mean tension at each spool (positive while the DUT pulls
+  // against the load), and per leg the loop's friction (driving − arriving
+  // tension, N, gearboxes included) and efficiency (arriving / driving).
+  t_dut_n: number | null
+  t_load_n: number | null
+  friction_ab_n: number | null
+  friction_ba_n: number | null
+  eta_ab: number | null
+  eta_ba: number | null
+  // With the motors' no-load drag known: both gearboxes' share of the
+  // friction per leg, and what is left for the tubes.
+  internal_ab_n?: number | null
+  internal_ba_n?: number | null
+  bowden_ab_n?: number | null
+  bowden_ba_n?: number | null
 }
 
 export interface LoadLive {
@@ -638,6 +654,52 @@ export interface LoadLive {
   saturated?: boolean
   load_current_ma?: number
   load_position_deg?: number
+  dut_tension_n?: number | null
+  load_tension_n?: number | null
+}
+
+// ----- motor_noload operation (orca_ui/hand/operations/noload.py) -----------
+// One motor with nothing on its shaft strokes between its ends at a series of
+// speeds; the current it draws at constant speed is its own drag. Currents
+// are the raw reading: mA, or Present Load in 0.1 % without current sensing.
+
+export interface NoLoadBin {
+  current: number
+  spread: number
+  speed_deg_s: number
+  samples: number
+}
+
+export interface NoLoadStep {
+  speed_deg_s: number
+  up: NoLoadBin | null
+  down: NoLoadBin | null
+  temp_c: number | null
+}
+
+// current = coulomb + viscous × speed (°/s); viscous null with one speed.
+export interface NoLoadFit {
+  coulomb: number
+  viscous: number | null
+}
+
+export interface NoLoadReport {
+  motor_id: number
+  from_deg: number
+  to_deg: number
+  speeds_deg_s: number[]
+  strokes: number
+  step: number
+  stroke: number
+  steps: NoLoadStep[]
+  fit: { up: NoLoadFit | null; down: NoLoadFit | null }
+  // The reading in the pauses at the ends, shaft still.
+  rest: NoLoadBin | null
+  temp_start_c: number | null
+  temp_c: number | null
+  elapsed_s: number
+  stop_reason: 'done' | 'temp' | 'stopped' | null
+  live: { cmd_deg?: number; position_deg?: number; velocity_deg_s?: number; current?: number; cruising?: boolean }
 }
 
 export interface LoadExtra {
@@ -669,6 +731,8 @@ export interface LoadExtra {
   drift_pct: number
   baseline: { dut_peak_ma: number | null; track_err_deg: number | null } | null
   slip_check: boolean
+  // internal: the motors whose no-load drag is taken out of the friction.
+  tendon?: { dut_spool_mm: number; load_spool_mm: number; pretension_n: number; internal?: ('dut' | 'load')[] } | null
   stop_reason: LoadStopReason | null
   stop_detail: string | null
   live: LoadLive

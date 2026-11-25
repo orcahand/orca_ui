@@ -17,11 +17,40 @@ it pushes against the load, negative when the load drives it and it holds
 back). A PI loop on the DUT's measured, filtered current then sets the
 load's Goal Current — a feedforward of target × ``ff_gain`` (the datasheet
 torque-per-amp ratio, DUT over load, over the coupling ratio) plus the
-correction — clamped to the current ceiling, its integrator frozen while
-clamped and just after each turnaround. The loop runs through the ends'
-dwell too, so the DUT holds each end against the target. A ``sweep`` steps
+correction — clamped to the current ceiling. Friction reverses with the
+motion, so each leg (A→B, B→A) keeps its own integrator, carried from cycle
+to cycle; it is frozen while clamped, just after each turnaround, and while
+the load's output is still slewing. The loop regulates only while the DUT
+moves: at standstill static friction makes its current meaningless, so
+through the settle and the ends' dwell the load keeps the pull it had.
+
+``drag``: the load pulls *along* — the two motors turn the same way and
+neither brakes the other. Per leg an integrator raises the load's help
+until it carries as much as the DUT, so each motor draws half the tendon
+through the tubes and both strands stay near the loop's assembled tension.
+The sum of the two (the friction below) is what it takes to move the
+tendon at all: the baseline that braked runs add their load to. At
+standstill the load lets go.
+
+In every control the load's output changes at no more than
+``LOAD_SLEW_MA_S``, so a turnaround passes the pull smoothly through zero
+instead of flipping it at full strength against a DUT that has to break
+static friction. A ``sweep`` steps
 a constant target from one value to another, a set number of cycles per
 step, so one run covers a range of torques.
+
+On a tendon bench the two spools close one pretensioned tendon loop through
+Bowden tubes. ``tendon`` gives the spool radii and the datasheet torque per
+unit of each motor's reading, so every cycle also records the tension
+difference across each spool (torque / radius) and, per leg, the loop's
+friction (the tension difference lost between the driving spool and the
+driven one, in N) and its efficiency (arriving over driving). The friction
+includes both gearboxes' losses. With ``tendon.internal`` (each motor's
+no-load drag per direction, N·m + N·m per °/s) every leg also records that
+drag at the leg's mean shaft speeds, turned into tension, and the friction
+left without it: the tubes' own. A loop pretensioned to T0 keeps both strands taut up to a difference of
+2·T0; a load that would pass it is refused, because the slack strand can
+jump its spool.
 
 In open control, ``direction`` decides what the load current means: ``fixed`` pushes one way
 throughout, like a weight the DUT lifts on one leg and lowers on the other;
@@ -89,7 +118,7 @@ from orca_ui.hand.states import ControlSource
 logger = logging.getLogger(__name__)
 
 LOAD_KINDS = ("constant", "profile")
-CONTROLS = ("open", "closed")
+CONTROLS = ("open", "closed", "drag")
 WAVEFORMS = ("sine", "square", "ramp")
 DIRECTIONS = ("fixed", "oppose")
 
@@ -101,10 +130,13 @@ LOAD_RAMP_S = 1.0
 WRITE_DEADBAND_MA = 0.5
 # Closed loop: the DUT current is filtered before the PI sees it, and the
 # integrator rests while the current reverses at a turnaround.
-EFFORT_FILTER_S = 0.1
+EFFORT_FILTER_S = 0.2
 TURN_FREEZE_S = 0.2
-DEFAULT_KP = 0.2
-DEFAULT_KI = 3.0
+DEFAULT_KP = 0.05
+DEFAULT_KI = 1.5
+# Fastest change of the load's output, in load mA per second (scaled by the
+# feedforward gain for a PWM-driven load).
+LOAD_SLEW_MA_S = 600.0
 DEFAULT_FF_GAIN = 1.0       # two motors of one model, coupled 1:1
 DEFAULT_FF_PWM = 0.53       # Goal PWM per DUT mA: XC330-T288 against an XC430-T240BB, near stall
 PWM_FULL = 885              # Goal PWM at 100 % (0.113 % per unit)
@@ -137,6 +169,8 @@ DEFAULT_STALL_LEGS = 3
 DEFAULT_TRACK_ERR_DEG = 0.0       # 0 = off
 DEFAULT_DRIFT_PCT = 50.0          # 0 = off
 DEFAULT_SLIP_DEG = 30.0
+# Below this tension at the driving end the efficiency is noise.
+ETA_FLOOR_N = 0.5
 BASELINE_CYCLES = 20
 RECENT_CYCLES = 5
 # Below these the drift check stays quiet: noise on a near-zero baseline is
@@ -167,13 +201,41 @@ HISTORY_KEYS = (
     "target_ma", "effort_ma", "target_err_ma", "saturated_pct",
     "track_err_deg", "end_err_deg", "span_deg", "shortfall_deg",
     "hold_from_ma", "hold_to_ma", "cycle_s", "dut_temp_c", "load_temp_c",
+    "t_dut_n", "t_load_n", "friction_ab_n", "friction_ba_n", "eta_ab", "eta_ba",
+    "internal_ab_n", "internal_ba_n", "bowden_ab_n", "bowden_ba_n",
 )
 LOG_COLUMNS = (
     "time", "t_s", "event", "cycle", "phase", "dut_state", "dut_target_deg",
     "dut_position_deg", "dut_current_ma", "dut_setpoint_ma", "dut_effort_ma",
     "load_goal_ma", "load_current_ma",
-    "load_position_deg", "dut_temp_c", "load_temp_c",
+    "load_position_deg", "dut_tension_n", "load_tension_n", "dut_temp_c", "load_temp_c",
 ) + HISTORY_KEYS[2:]
+
+
+def _validate_drag(raw, side: str, spool_mm: float) -> dict | None:
+    """A motor's no-load drag per direction of its shaft (``up``: toward
+    higher degrees) as [N·m, N·m per °/s], in tendon newtons."""
+    from orca_ui.hand.service import ServiceError
+
+    if raw is None:
+        return None
+    out = {}
+    for heading in ("up", "down"):
+        pair = raw.get(heading) if isinstance(raw, dict) else None
+        try:
+            coulomb, viscous = (_finite(v) for v in pair)
+        except (TypeError, ValueError):
+            raise ServiceError(f"tendon internal {side}.{heading} must be [N·m, N·m per °/s]")
+        if not (-1.0 <= coulomb <= 1.0 and -0.01 <= viscous <= 0.01):
+            raise ServiceError(f"tendon internal {side}.{heading} is out of range")
+        out[heading] = (coulomb * 1000 / spool_mm, viscous * 1000 / spool_mm)
+    return out
+
+
+def _drag_n(drag: dict, vel: float) -> float:
+    """No-load drag at a mean shaft speed, N on the tendon."""
+    coulomb, viscous = drag["up" if vel >= 0 else "down"]
+    return coulomb + viscous * abs(vel)
 
 
 # ----- the page's setup, kept beside the config ------------------------------------
@@ -251,6 +313,12 @@ class _CycleStats:
         self.err_sum = 0.0
         self.loop_n = 0
         self.sat_n = 0
+        # Per leg (0: A→B, 1: B→A): summed DUT effort and load brake, raw
+        # units, and both shafts' velocities, °/s.
+        self.leg_effort = [0.0, 0.0]
+        self.leg_brake = [0.0, 0.0]
+        self.leg_vel = [[0.0, 0.0], [0.0, 0.0]]
+        self.leg_n = [0, 0]
 
     def moving(self, cur: float, err: float | None) -> None:
         a = abs(cur)
@@ -264,6 +332,50 @@ class _CycleStats:
     def load(self, cur: float) -> None:
         self.load_sum += abs(cur)
         self.load_n += 1
+
+    def leg(self, index: int, effort: float, brake: float, dut_vel: float, load_vel: float) -> None:
+        self.leg_effort[index] += effort
+        self.leg_brake[index] += brake
+        self.leg_vel[index][0] += dut_vel
+        self.leg_vel[index][1] += load_vel
+        self.leg_n[index] += 1
+
+    def tendon_row(self, tendon: dict | None) -> dict:
+        """Mean tension at each spool and the loop's efficiency per leg."""
+        out = {"t_dut_n": None, "t_load_n": None, "friction_ab_n": None,
+               "friction_ba_n": None, "eta_ab": None, "eta_ba": None,
+               "internal_ab_n": None, "internal_ba_n": None,
+               "bowden_ab_n": None, "bowden_ba_n": None}
+        n = sum(self.leg_n)
+        if tendon is None or n == 0:
+            return out
+        dut_k, load_k = tendon["dut_n_per_ma"], tendon["load_n_per_unit"]
+        out["t_dut_n"] = round(sum(self.leg_effort) / n * dut_k, 2)
+        out["t_load_n"] = round(sum(self.leg_brake) / n * load_k, 2)
+        internal = tendon.get("internal")
+        for i, (key, loss, own, rest) in enumerate((
+                ("eta_ab", "friction_ab_n", "internal_ab_n", "bowden_ab_n"),
+                ("eta_ba", "friction_ba_n", "internal_ba_n", "bowden_ba_n"))):
+            if not self.leg_n[i]:
+                continue
+            drive = self.leg_effort[i] / self.leg_n[i] * dut_k
+            arrive = self.leg_brake[i] / self.leg_n[i] * load_k
+            # What the DUT puts in minus what the load takes out; when the
+            # load drives instead, both are negative and so is the order.
+            out[loss] = round(drive - arrive, 2)
+            if internal:
+                # Each gearbox resists its own shaft's motion whichever motor
+                # drives, so both add to the loss the spools see.
+                gears = sum(_drag_n(internal[side], self.leg_vel[i][j] / self.leg_n[i])
+                            for j, side in enumerate(("dut", "load")) if internal.get(side))
+                out[own] = round(gears, 2)
+                out[rest] = round(drive - arrive - gears, 2)
+            # The DUT drives the tendon (positive effort) or the load does.
+            if drive > ETA_FLOOR_N and arrive > 0:
+                out[key] = round(arrive / drive, 3)
+            elif drive < -ETA_FLOOR_N and arrive < 0:
+                out[key] = round(drive / arrive, 3)
+        return out
 
     def loop(self, target: float, effort: float, saturated: bool) -> None:
         self.target_sum += target
@@ -425,10 +537,13 @@ class MotorLoadOperation(Operation):
         ceiling = float(ceiling)
         control = choice("control", CONTROLS, "open")
         what = "the DUT target" if control == "closed" else "the load"
-        load_kind = choice("load_kind", LOAD_KINDS, "constant")
+        drag = control == "drag"
+        load_kind = "constant" if drag else choice("load_kind", LOAD_KINDS, "constant")
         waveform = choice("waveform", WAVEFORMS, "sine")
         sweep = None
-        if load_kind == "constant":
+        if drag:
+            load_ma = amplitude = offset = peak = 0.0
+        elif load_kind == "constant":
             load_ma = number("load_ma", 0.0, -ceiling, ceiling, " mA")
             amplitude, offset, peak = 0.0, load_ma, abs(load_ma)
         else:
@@ -436,7 +551,7 @@ class MotorLoadOperation(Operation):
             amplitude = number("amplitude_ma", 0.0, 0.0, ceiling, " mA")
             offset = number("offset_ma", 0.0, -ceiling, ceiling, " mA")
             peak = abs(offset) + amplitude
-        if params.get("sweep"):
+        if params.get("sweep") and not drag:
             if control != "closed" or load_kind != "constant":
                 raise ServiceError("a sweep steps a constant DUT torque: closed control, constant shape")
             raw_sweep = params["sweep"]
@@ -460,7 +575,7 @@ class MotorLoadOperation(Operation):
             sweep = {"from_ma": lo_ma, "to_ma": hi_ma, "steps": steps, "cycles": per}
             peak = max(abs(lo_ma), abs(hi_ma))
             cycle = {**cycle, "loop": False, "cycles": steps * per}
-        if peak <= 0:
+        if peak <= 0 and not drag:
             raise ServiceError(f"{what} is zero everywhere — set a current")
         if peak > ceiling:
             raise ServiceError(
@@ -469,6 +584,16 @@ class MotorLoadOperation(Operation):
         sense = params.get("sense", 1)
         if sense not in (1, -1):
             raise ServiceError("sense must be 1 or -1 (run the coupling check)")
+
+        tendon = cls._validate_tendon(params.get("tendon"))
+        if tendon is not None and tendon["pretension_n"] > 0:
+            per_ma = tendon["dut_n_per_ma"] if control == "closed" else tendon["load_n_per_unit"]
+            peak_n = peak * per_ma
+            if peak_n > 2 * tendon["pretension_n"]:
+                raise ServiceError(
+                    f"{what} peaks at {peak_n:.1f} N on the tendon, past the "
+                    f"{2 * tendon['pretension_n']:.1f} N a {tendon['pretension_n']:g} N "
+                    "pretension carries before its slack strand goes loose")
 
         max_temp = float(getattr(hand.motor_client, "max_operating_temp_c", None)
                          or FALLBACK_MAX_TEMP_C)
@@ -510,6 +635,44 @@ class MotorLoadOperation(Operation):
             "log_part_mb": number("log_part_mb", DEFAULT_LOG_PART_MB,
                                   MIN_LOG_PART_MB, MAX_LOG_PART_MB),
             "slack": bool(params.get("slack", False)),
+            "tendon": tendon,
+        }
+
+    @staticmethod
+    def _validate_tendon(raw) -> dict | None:
+        """Spool radii (mm), torque per unit of each motor's reading (N·m per
+        DUT mA, per load mA or 0.1 % of Present Load) and the loop's
+        pretension (N, 0 unknown), folded into newtons per unit."""
+        from orca_ui.hand.service import ServiceError
+
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise ServiceError("tendon needs {dut_spool_mm, load_spool_mm, dut_nm_per_ma, "
+                               "load_nm_per_unit, pretension_n}")
+        out = {}
+        for key, lo, hi in (("dut_spool_mm", 0.5, 200.0), ("load_spool_mm", 0.5, 200.0),
+                            ("dut_nm_per_ma", 1e-6, 0.1), ("load_nm_per_unit", 1e-6, 0.1),
+                            ("pretension_n", 0.0, 1000.0)):
+            try:
+                value = _finite(raw.get(key, 0.0 if key == "pretension_n" else None))
+            except (TypeError, ValueError):
+                raise ServiceError(f"tendon {key} must be a number")
+            if not lo <= value <= hi:
+                raise ServiceError(f"tendon {key} must be {lo:g}..{hi:g}")
+            out[key] = value
+        internal = raw.get("internal")
+        if internal is not None and not isinstance(internal, dict):
+            raise ServiceError("tendon internal needs {dut, load}")
+        drags = {side: _validate_drag((internal or {}).get(side), side, out[f"{side}_spool_mm"])
+                 for side in ("dut", "load")}
+        return {
+            "internal": drags if any(drags.values()) else None,
+            "dut_spool_mm": out["dut_spool_mm"],
+            "load_spool_mm": out["load_spool_mm"],
+            "dut_n_per_ma": out["dut_nm_per_ma"] * 1000 / out["dut_spool_mm"],
+            "load_n_per_unit": out["load_nm_per_unit"] * 1000 / out["load_spool_mm"],
+            "pretension_n": out["pretension_n"],
         }
 
     # ----- load profile ---------------------------------------------------------
@@ -563,11 +726,14 @@ class MotorLoadOperation(Operation):
         return min(1.0, (now - self._t0) / LOAD_RAMP_S)
 
     def _regulate(self, now: float, dut_current: float) -> None:
-        """One PI step on a fresh DUT current sample (closed control)."""
+        """One PI step on a fresh DUT current sample (closed and drag control)."""
         p = self.params
         dt = now - self._loop_t if self._loop_t is not None else SAMPLE_PERIOD_S
         self._loop_t = now
         sign = self._leg_sign()
+        run = self._run
+        leg = 0 if run.target_end == END_B else 1
+        moving = run.state == MOVING
         if sign != self._loop_sign:
             self._loop_sign = sign
             self._turn_t = now
@@ -575,23 +741,44 @@ class MotorLoadOperation(Operation):
         alpha = min(1.0, dt / EFFORT_FILTER_S)
         effort = dut_current * sign
         self._effort = effort if self._effort is None else self._effort + alpha * (effort - self._effort)
-        target = self._shape_ma(self._phase()) * self._ramp(now)
-        self._setpoint = target
-        err = target - self._effort
         # The PI works in DUT mA; the feedforward gain turns that into the
         # load's own unit (mA, or Goal PWM) and sets its limit there.
         gain = self._gain()
         limit = self._out_limit() / gain
-        raw = target + p["kp"] * err + self._integral
+        learning = moving and now - self._turn_t >= TURN_FREEZE_S and not self._slewing
+        if p["control"] == "drag":
+            self._drag_step(leg, gain, limit, learning, dt)
+            return
+        target = self._shape_ma(self._phase()) * self._ramp(now)
+        self._setpoint = target
+        err = target - self._effort
+        integral = self._integrals[leg]
+        raw = target + p["kp"] * err + integral
         saturated = abs(raw) >= limit
         pushing_out = saturated and (raw > 0) == (err > 0)
-        if now - self._turn_t >= TURN_FREEZE_S and not pushing_out:
-            self._integral += p["ki"] * err * dt
-            self._integral = max(-limit, min(limit, self._integral))
-        self._brake = gain * max(-limit, min(limit, target + p["kp"] * err + self._integral))
+        if learning and not pushing_out:
+            integral = max(-limit, min(limit, integral + p["ki"] * err * dt))
+            self._integrals[leg] = integral
+        if moving:
+            self._brake = gain * max(-limit, min(limit, target + p["kp"] * err + integral))
         self._saturated = saturated
         if not self._run.approaching:
             self._stats.loop(target, self._effort, saturated)
+
+    def _drag_step(self, leg: int, gain: float, limit: float, learning: bool,
+                   dt: float) -> None:
+        """Drag: the leg's help (DUT mA, along the motion) moves toward the
+        DUT's effort, so in balance each motor carries half."""
+        p = self.params
+        help_ = self._integrals[leg]
+        err = self._effort - help_
+        if learning:
+            help_ = max(0.0, min(limit, help_ + p["ki"] * err * dt))
+            self._integrals[leg] = help_
+        out = max(0.0, min(limit, help_ + p["kp"] * err))
+        self._setpoint = None
+        self._saturated = out >= limit
+        self._brake = -gain * out if self._run.state in (MOVING, SETTLING) else 0.0
 
     def _gain(self) -> float:
         p = self.params
@@ -606,12 +793,12 @@ class MotorLoadOperation(Operation):
 
     def _load_goal(self, now: float) -> float:
         p = self.params
-        if p["control"] == "closed":
+        if p["control"] != "open":
             # The brake pushes against the leg the DUT drives: the load shaft
             # turns sense × the DUT's, so its goal is the opposite of that.
             goal = -p["sense"] * self._leg_sign() * self._brake
             limit = self._out_limit()
-            goal = max(-limit, min(limit, goal))
+            goal = self._slew(max(-limit, min(limit, goal)), now)
             if self._drive == "pwm":
                 # A driven-back motor at PWM 0 brakes with its back-EMF; add
                 # most of what cancels it at the load's own measured speed.
@@ -624,7 +811,18 @@ class MotorLoadOperation(Operation):
         # when the DUT goes A→B: -(sense × sign(B - A)).
         travel = math.copysign(1.0, self._run.ends[END_B] - self._run.ends[END_A])
         goal = -p["sense"] * travel * resist * ramp
-        return max(-p["peak_ma"], min(p["peak_ma"], goal))
+        return self._slew(max(-p["peak_ma"], min(p["peak_ma"], goal)), now)
+
+    def _slew(self, goal: float, now: float) -> float:
+        """The load's output moved toward the goal at no more than the slew rate."""
+        dt = 0.0 if self._slew_t is None else max(0.0, now - self._slew_t)
+        self._slew_t = now
+        rate = LOAD_SLEW_MA_S * (self.params["ff_pwm"] if self._drive == "pwm" else 1.0)
+        step = rate * dt
+        out = self._slewed + max(-step, min(step, goal - self._slewed))
+        self._slewing = abs(goal - out) > WRITE_DEADBAND_MA
+        self._slewed = out
+        return out
 
     # ----- run -----------------------------------------------------------------
 
@@ -665,7 +863,10 @@ class MotorLoadOperation(Operation):
         self._last_row: dict | None = None
         self._load_goal_ma = 0.0
         self._brake = 0.0
-        self._integral = 0.0
+        self._integrals = [0.0, 0.0]
+        self._slewed = 0.0
+        self._slew_t: float | None = None
+        self._slewing = False
         self._effort: float | None = None
         self._setpoint: float | None = None
         self._saturated = False
@@ -681,6 +882,8 @@ class MotorLoadOperation(Operation):
         self._learning = (float("inf"), float("-inf"))
         self._load_pos: float | None = None
         self._load_cur: float | None = None
+        self._dut_tension: float | None = None
+        self._load_tension: float | None = None
         self._load_start: float | None = None
         self._dut_start: float | None = None
         self._dut_temp: float | None = None
@@ -853,7 +1056,7 @@ class MotorLoadOperation(Operation):
         self._mode_before = self._txrx(client, "read1ByteTxRx", load, ADDR_OPERATING_MODE)
         if self._set_mode(client, load, MODE_CURRENT) == MODE_CURRENT:
             return "current"
-        if self.params["control"] != "closed":
+        if self.params["control"] == "open":
             self._restore_load_mode(enable=True)
             raise ServiceError(
                 f"motor {self._label(load)} has no current control (an XC430-T240BB has "
@@ -902,11 +1105,20 @@ class MotorLoadOperation(Operation):
         self._load_vel = _deg(state.velocity[li])
         self._load_pos, self._load_cur = _deg(state.position[li]), float(state.current[li])
         run.observe(now, pos, cur)
-        if self.params["control"] == "closed":
+        if self.params["control"] != "open":
             self._regulate(now, cur)
+        sign = self._leg_sign()
+        effort = cur * sign
+        # Positive while the load resists the DUT's motion on this leg.
+        brake = -self.params["sense"] * sign * self._load_cur
         if run.state in (MOVING, SETTLING) and not run.approaching:
             err = (run.cmd - pos) if run.mode != "step" and run.state == MOVING else None
             self._stats.moving(cur, err)
+            self._stats.leg(0 if run.target_end == END_B else 1, effort, brake,
+                            _deg(state.velocity[di]), self._load_vel)
+        tendon = self.params["tendon"]
+        self._dut_tension = effort * tendon["dut_n_per_ma"] if tendon else None
+        self._load_tension = brake * tendon["load_n_per_unit"] if tendon else None
         self._stats.load(self._load_cur)
         if self._prev_state == SETTLING and run.state == HOLDING:
             self._end_of_leg(pos)
@@ -928,6 +1140,8 @@ class MotorLoadOperation(Operation):
             "load_current_ma": round(self._load_cur, 1) if self._drive == "current" else None,
             "load_present_pct": round(self._load_cur / 10, 1) if self._drive == "pwm" else None,
             "load_position_deg": round(self._load_pos, 2),
+            "dut_tension_n": _r2(self._dut_tension),
+            "load_tension_n": _r2(self._load_tension),
         }
         if self._csv.on and now - self._last_log >= 1.0 / self.params["log_hz"]:
             self._last_log = now
@@ -1032,6 +1246,7 @@ class MotorLoadOperation(Operation):
             "cycle": run.completed,
             "t_s": round(now - self._t0, 1),
             **self._stats.row(),
+            **self._stats.tendon_row(self.params["tendon"]),
             "span_deg": report["span_deg"],
             "shortfall_deg": report["shortfall_deg"],
             "hold_from_ma": report["hold_current_from_ma"],
@@ -1135,6 +1350,9 @@ class MotorLoadOperation(Operation):
             "drift_pct": p["drift_pct"],
             "baseline": self._baseline_summary(),
             "slip_check": self._slip_check,
+            "tendon": (None if p["tendon"] is None else {
+                **{k: p["tendon"][k] for k in ("dut_spool_mm", "load_spool_mm", "pretension_n")},
+                "internal": [side for side, d in (p["tendon"]["internal"] or {}).items() if d]}),
             "stop_reason": self._stop_reason,
             "stop_detail": self._stop_why or STOP_REASONS.get(self._stop_reason or ""),
             "live": dict(self._live),
@@ -1188,28 +1406,47 @@ class MotorLoadOperation(Operation):
             "load_goal_ma": self._load_goal_ma,
             "load_current_ma": self._load_cur,
             "load_position_deg": self._load_pos,
+            "dut_tension_n": self._dut_tension,
+            "load_tension_n": self._load_tension,
             "dut_temp_c": self._dut_temp,
             "load_temp_c": self._load_temp,
         }
 
     def _load_text(self) -> str:
         p = self.params
-        if p["control"] == "closed":
+        closed = p["control"] == "closed"
+        tendon = p["tendon"]
+        per_ma = None if tendon is None else (
+            tendon["dut_n_per_ma"] if closed else tendon["load_n_per_unit"])
+
+        def amount(ma: float, signed: bool = True) -> str:
+            text = f"{ma:+.0f} mA" if signed else f"{ma:.0f} mA"
+            return text if per_ma is None else text + f" ({ma * per_ma:{'+' if signed else ''}.1f} N)"
+
+        if p["control"] == "drag":
+            return ("pulling along: both motors turn the same way and share the drag "
+                    f"(kp {p['kp']:g}, ki {p['ki']:g}/s, ff {p['ff_gain']:g})")
+        if closed:
             if p["sweep"] is not None:
                 sw = p["sweep"]
-                shape = (f"DUT torque swept {sw['from_ma']:+.0f} → {sw['to_ma']:+.0f} mA "
+                shape = (f"DUT torque swept {amount(sw['from_ma'])} → {amount(sw['to_ma'])} "
                          f"in {sw['steps']} steps of {sw['cycles']} cycles")
             elif p["load_kind"] == "constant":
-                shape = f"DUT torque held at {p['load_ma']:+.0f} mA"
+                shape = f"DUT torque held at {amount(p['load_ma'])}"
             else:
-                shape = (f"DUT torque {p['waveform']} {p['offset_ma']:+.0f} ± "
-                         f"{p['amplitude_ma']:.0f} mA over the cycle")
-            return shape + f" (closed loop, kp {p['kp']:g}, ki {p['ki']:g}/s, ff {p['ff_gain']:g})"
-        if p["load_kind"] == "constant":
-            shape = f"constant {p['load_ma']:+.0f} mA"
+                shape = (f"DUT torque {p['waveform']} {amount(p['offset_ma'])} ± "
+                         f"{amount(p['amplitude_ma'], signed=False)} over the cycle")
+            text = shape + f" (closed loop, kp {p['kp']:g}, ki {p['ki']:g}/s, ff {p['ff_gain']:g})"
         else:
-            shape = f"{p['waveform']} {p['offset_ma']:+.0f} ± {p['amplitude_ma']:.0f} mA over the cycle"
-        return shape + (", always braking" if p["direction"] == "oppose" else ", fixed direction")
+            if p["load_kind"] == "constant":
+                shape = f"constant {amount(p['load_ma'])}"
+            else:
+                shape = (f"{p['waveform']} {amount(p['offset_ma'])} ± "
+                         f"{amount(p['amplitude_ma'], signed=False)} over the cycle")
+            text = shape + (", always braking" if p["direction"] == "oppose" else ", fixed direction")
+        if tendon is not None and tendon["pretension_n"] > 0:
+            text += f", tendon pretensioned to {tendon['pretension_n']:g} N"
+        return text
 
     def _log_plan(self, ctx: OpContext) -> None:
         p, run = self.params, self._run
@@ -1257,12 +1494,20 @@ class MotorLoadOperation(Operation):
                  f"{self._run.completed:,} cycles in {_fmt_s(time.monotonic() - self._t0)}"]
         first, last = _summary(self._first), _summary(list(self._recent))
         if first and last:
-            for key, name, unit in (("dut_peak_ma", "peak current", "mA"),
-                                    ("dut_mean_ma", "mean current", "mA"),
-                                    ("track_err_deg", "tracking error", "°"),
-                                    ("shortfall_deg", "span shortfall", "°")):
+            for key, name, unit, digits in (("dut_peak_ma", "peak current", " mA", 1),
+                                            ("dut_mean_ma", "mean current", " mA", 1),
+                                            ("track_err_deg", "tracking error", "°", 1),
+                                            ("shortfall_deg", "span shortfall", "°", 1),
+                                            ("t_dut_n", "tension at the DUT", " N", 1),
+                                            ("friction_ab_n", "friction A→B", " N", 2),
+                                            ("friction_ba_n", "friction B→A", " N", 2),
+                                            ("bowden_ab_n", "tubes alone A→B", " N", 2),
+                                            ("bowden_ba_n", "tubes alone B→A", " N", 2),
+                                            ("eta_ab", "loop efficiency A→B", "", 2),
+                                            ("eta_ba", "loop efficiency B→A", "", 2)):
                 if first.get(key) is not None and last.get(key) is not None:
-                    lines.append(f"• {name}: {first[key]:.1f} → {last[key]:.1f} {unit}")
+                    lines.append(f"• {name}: {first[key]:.{digits}f} → "
+                                 f"{last[key]:.{digits}f}{unit}")
         lines.append(f"• max temperature: DUT {_fmt(self._dut_temp_max, '°C')}, "
                      f"load {_fmt(self._load_temp_max, '°C')}")
         if self._csv.files:
@@ -1284,6 +1529,10 @@ def _summary(rows: list[dict]) -> dict | None:
 
 def _r1(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
+
+
+def _r2(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
 
 
 def _fmt(value: float | None, unit: str) -> str:

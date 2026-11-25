@@ -1,6 +1,7 @@
 // What the load run is doing and what it has measured: cycles and time,
 // why it stopped, the latest cycle against the baseline, both motors'
-// temperatures — then the wear trends over every cycle so far (current,
+// temperatures, the tendon tension and the loop's efficiency — then the
+// wear trends over every cycle so far (current, tension, efficiency,
 // tracking error, span shortfall, temperature; one measure per chart) and
 // the live current, torque and shaft charts on top.
 
@@ -14,7 +15,13 @@ import { useOperationStore } from '../state/operationStore'
 import { usePalette } from '../theme/themeStore'
 import { type Column, loadTraces, onLoadTracesChange, trackLoadOperation } from './loadHistory'
 import { LoadLiveCharts } from './LoadLiveCharts'
-import { ktDut, useLoadStore } from './loadStore'
+import { forceUnit, ktDut, useLoadStore } from './loadStore'
+
+/** Mean of a history column over every cycle so far, or null. */
+function runMean(column: Column): { mean: number | null; n: number } {
+  const values = (loadTraces.rows[column] as (number | null)[]).filter((v): v is number => v !== null)
+  return { mean: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null, n: values.length }
+}
 
 function Stat({ label, value, hint, className }: { label: string; value: string; hint?: string; className?: string }) {
   return (
@@ -45,6 +52,9 @@ function tempClass(t: number | null | undefined, limit: number | undefined): str
 
 const fmt = (v: number | null | undefined, digits: number, unit: string) =>
   v === null || v === undefined ? '—' : `${v.toFixed(digits)}${unit}`
+
+const above = (v: number | null | undefined, base: number | null) =>
+  v == null || base === null ? '—' : `${v - base >= 0 ? '+' : ''}${(v - base).toFixed(2)}`
 
 interface Trend {
   title: string
@@ -146,9 +156,23 @@ export function LoadRun() {
 
   const roles = useLoadStore((s) => s.roles)
   const loadSettings = useLoadStore((s) => s.settings)
+  const patchSettings = useLoadStore((s) => s.patchSettings)
   const closedRun = extra?.control === 'closed'
+  const dragRun = extra?.control === 'drag'
+  const baseline = loadSettings.frictionBaseline
   const kt = ktDut(loadSettings)
-  const nmOf = (ma: number | null | undefined) => (kt !== null && ma != null ? `${((kt * ma) / 1000).toFixed(3)} N·m` : '—')
+  const force = forceUnit(loadSettings, 'dut')
+  const nmOf = (ma: number | null | undefined) =>
+    kt !== null && ma != null ? `${(((kt * ma) / 1000) * force.perNm).toFixed(force.digits)} ${force.unit}` : '—'
+  const tendon = extra?.tendon ?? null
+  // Which gearboxes' no-load drag this run takes out of its friction.
+  const gears = tendon?.internal ?? []
+  const gearsText =
+    gears.length === 2
+      ? 'both gearboxes'
+      : gears.length === 1
+        ? `the ${gears[0] === 'dut' ? 'moving' : 'pulling'} motor's gearbox only`
+        : null
 
   useEffect(() => {
     trackLoadOperation(operation)
@@ -205,6 +229,57 @@ export function LoadRun() {
             unit: '%',
             digits: 0,
             series: [{ column: 'saturated_pct' as Column, label: 'share of samples', color: 'load' as const }],
+          },
+        ]
+      : []),
+    ...(tendon
+      ? [
+          {
+            title: 'tendon tension at each spool, per cycle',
+            unit: ' N',
+            digits: 1,
+            series: [
+              { column: 't_dut_n' as Column, label: 'DUT end', color: 'dut' as const },
+              { column: 't_load_n' as Column, label: 'load end', color: 'load' as const },
+            ],
+            limits: [{ value: tendon.pretension_n > 0 ? 2 * tendon.pretension_n : null, label: 'slack', color: 'err' as const }],
+          },
+          {
+            title: 'friction (driving − arriving tension), per cycle',
+            unit: ' N',
+            digits: 2,
+            series: [
+              { column: 'friction_ab_n' as Column, label: 'A → B', color: 'dut' as const },
+              { column: 'friction_ba_n' as Column, label: 'B → A', color: 'load' as const },
+            ],
+            limits: baseline
+              ? [
+                  { value: baseline.abN, label: 'baseline A → B', color: 'dut' as const },
+                  { value: baseline.baN, label: 'baseline B → A', color: 'load' as const },
+                ]
+              : [],
+          },
+          ...(gearsText
+            ? [
+                {
+                  title: `tubes alone: friction minus ${gearsText} (no-load drag), per cycle`,
+                  unit: ' N',
+                  digits: 2,
+                  series: [
+                    { column: 'bowden_ab_n' as Column, label: 'A → B', color: 'dut' as const },
+                    { column: 'bowden_ba_n' as Column, label: 'B → A', color: 'load' as const },
+                  ],
+                },
+              ]
+            : []),
+          {
+            title: 'loop efficiency (arriving / driving tension), per cycle',
+            unit: '',
+            digits: 2,
+            series: [
+              { column: 'eta_ab' as Column, label: 'A → B', color: 'dut' as const },
+              { column: 'eta_ba' as Column, label: 'B → A', color: 'load' as const },
+            ],
           },
         ]
       : []),
@@ -293,7 +368,13 @@ export function LoadRun() {
         />
         {closedRun && (
           <Stat
-            label={extra?.sweep ? `target, step ${extra.sweep.step + 1}/${extra.sweep.steps}` : 'DUT torque target'}
+            label={
+              extra?.sweep
+                ? `target, step ${extra.sweep.step + 1}/${extra.sweep.steps}`
+                : force.unit === 'N'
+                  ? 'tension target at the DUT'
+                  : 'DUT torque target'
+            }
             value={nmOf(extra?.sweep ? extra.sweep.target_ma : last?.target_ma)}
             hint={extra?.sweep ? `${Math.round(extra.sweep.target_ma)} mA, ${extra.sweep.cycles} cycles per step` : undefined}
           />
@@ -308,6 +389,84 @@ export function LoadRun() {
                 : 'mean |target − achieved| over the last cycle'
             }
             className={last?.saturated_pct && last.saturated_pct > 10 ? 'warn' : ''}
+          />
+        )}
+        {tendon && (
+          <Stat
+            label="tension DUT → load, last cycle"
+            value={last?.t_dut_n != null ? `${fmt(last.t_dut_n, 1, '')} → ${fmt(last.t_load_n, 1, ' N')}` : '—'}
+            hint={`mean tension difference across each spool while moving (${tendon.dut_spool_mm} / ${tendon.load_spool_mm} mm spools)${tendon.pretension_n > 0 ? `; the loop stays taut up to ${2 * tendon.pretension_n} N` : ''}`}
+            className={tendon.pretension_n > 0 && last?.t_dut_n != null && Math.abs(last.t_dut_n) > 2 * tendon.pretension_n ? 'err' : ''}
+          />
+        )}
+        {tendon && (
+          <Stat
+            label="friction A→B / B→A, last cycle"
+            value={
+              last && (last.friction_ab_n != null || last.friction_ba_n != null)
+                ? `${fmt(last.friction_ab_n, 2, '')} / ${fmt(last.friction_ba_n, 2, ' N')}`
+                : '—'
+            }
+            hint={
+              dragRun
+                ? 'both pulls added: what it takes to draw the tendon through the tubes, gearboxes included'
+                : 'tension difference put in at the driving spool minus what arrives at the driven one: both Bowden tubes plus both gearboxes. Compare two routings to isolate a tube.'
+            }
+          />
+        )}
+        {tendon && gearsText && (
+          <Stat
+            label="tubes alone A→B / B→A, last cycle"
+            value={
+              last && (last.bowden_ab_n != null || last.bowden_ba_n != null)
+                ? `${fmt(last.bowden_ab_n, 2, '')} / ${fmt(last.bowden_ba_n, 2, ' N')}`
+                : '—'
+            }
+            hint={`the friction minus ${gearsText}'s drag from a no-load run, at each leg's mean speed (${fmt(last?.internal_ab_n, 2, '')} / ${fmt(last?.internal_ba_n, 2, ' N')} taken out)`}
+            className={gears.length < 2 ? 'warn' : ''}
+          />
+        )}
+        {tendon && baseline && !dragRun && (
+          <Stat
+            label="above baseline A→B / B→A"
+            value={
+              last && (last.friction_ab_n != null || last.friction_ba_n != null)
+                ? `${above(last.friction_ab_n, baseline.abN)} / ${above(last.friction_ba_n, baseline.baN)} N`
+                : '—'
+            }
+            hint={`friction this load adds over moving the tendon alone (baseline ${baseline.abN?.toFixed(2) ?? '—'} / ${baseline.baN?.toFixed(2) ?? '—'} N from a pull-along run)`}
+          />
+        )}
+        {tendon && dragRun && !running && extra && extra.cycle > 0 && (
+          <div className="bench-stat">
+            <button
+              className="btn btn-secondary"
+              title="later runs show their friction above this: what the load adds on top of moving the tendon"
+              onClick={() => {
+                const ab = runMean('friction_ab_n')
+                const ba = runMean('friction_ba_n')
+                patchSettings({
+                  frictionBaseline: {
+                    abN: ab.mean === null ? null : +ab.mean.toFixed(3),
+                    baN: ba.mean === null ? null : +ba.mean.toFixed(3),
+                    cycles: Math.max(ab.n, ba.n),
+                    at: new Date().toISOString(),
+                  },
+                })
+              }}
+            >
+              Use as friction baseline
+            </button>
+            <span className="bench-stat-label">
+              {baseline ? `now ${baseline.abN?.toFixed(2) ?? '—'} / ${baseline.baN?.toFixed(2) ?? '—'} N` : 'none set yet'}
+            </span>
+          </div>
+        )}
+        {tendon && (
+          <Stat
+            label="efficiency A→B / B→A"
+            value={last && (last.eta_ab != null || last.eta_ba != null) ? `${fmt(last.eta_ab, 2, '')} / ${fmt(last.eta_ba, 2, '')}` : '—'}
+            hint="tension arriving at the driven spool over the tension at the driving one, per leg: what the Bowden tubes and spools let through"
           />
         )}
         <Stat
@@ -350,6 +509,24 @@ export function LoadRun() {
           <span>peak {fmt(result.first.dut_peak_ma, 0, '')} → {fmt(result.last.dut_peak_ma, 0, ' mA')}</span>
           <span>tracking {fmt(result.first.track_err_deg, 1, '')} → {fmt(result.last.track_err_deg, 1, '°')}</span>
           <span>shortfall {fmt(result.first.shortfall_deg, 1, '')} → {fmt(result.last.shortfall_deg, 1, '°')}</span>
+          {result.first.friction_ab_n != null && (
+            <span>
+              friction A→B {fmt(result.first.friction_ab_n, 2, '')} → {fmt(result.last.friction_ab_n, 2, ' N')}, B→A{' '}
+              {fmt(result.first.friction_ba_n, 2, '')} → {fmt(result.last.friction_ba_n, 2, ' N')}
+            </span>
+          )}
+          {result.first.bowden_ab_n != null && (
+            <span>
+              tubes alone A→B {fmt(result.first.bowden_ab_n, 2, '')} → {fmt(result.last.bowden_ab_n, 2, ' N')}, B→A{' '}
+              {fmt(result.first.bowden_ba_n, 2, '')} → {fmt(result.last.bowden_ba_n, 2, ' N')}
+            </span>
+          )}
+          {result.first.eta_ab != null && (
+            <span>
+              efficiency A→B {fmt(result.first.eta_ab, 2, '')} → {fmt(result.last.eta_ab, 2, '')}, B→A{' '}
+              {fmt(result.first.eta_ba, 2, '')} → {fmt(result.last.eta_ba, 2, '')}
+            </span>
+          )}
         </div>
       )}
 
