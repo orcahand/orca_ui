@@ -4,8 +4,9 @@
 // in two phases, freely switchable: rig (the calibration object instead of the
 // hand: set up, then 1a the camera and 1b the rotation, each a motor sweep
 // through every stop and a solve) and hand (the assemblers' Measure joint ranges:
-// connect, calibrate the motor stops, mount the hand on the same connector, the
-// rig's hand run, its results, write to board; MeasureJointRanges.tsx). Each step
+// mount the hand on the same connector, connect it, then one button: calibrate the motor
+// stops, the rig's hand run, write to board, the camera check, and a pop-up with the results;
+// each of those also on its own; MeasureJointRanges.tsx). Each step
 // shows what to do as a line drawing of the
 // rig, the plate's stops from above, and the live camera with the tiles it
 // finds, where those matter. A step's state comes from its session where the
@@ -49,11 +50,15 @@ import {
 import { HandBoard } from "./HandBoard";
 import {
   BoardWrite,
+  ChainPopup,
+  CheckResultsView,
+  HandChainPanel,
   calibratedToday,
   runsFor,
   HandCalibrate,
   MeasureResults,
   MeasureRun,
+  useHandChain,
   runNote,
   useHandRun,
 } from "./MeasureJointRanges";
@@ -76,6 +81,7 @@ const BY_HAND_KEY = "orca-ui.visual-calibration.by-hand";
 const OVERLAY_KEY = "orca-ui.visual-calibration.overlay";
 const MOUNT_HAND_KEY = "orca-ui.visual-calibration.overlay-hand";
 const VIEW_KEY = "orca-ui.visual-calibration.view";
+const CHAIN_SEEN_KEY = "orca-ui.visual-calibration.chain-seen"; // the one button's run whose pop-up was closed
 const SOLVE_JOINTS_KEY = "orca-ui.visual-calibration.solve-joints";
 const SEARCH_EVERY = 5; // solves between the per-finger grid searches
 const ROTATIONS = [0, 90, 180, 270] as const;
@@ -818,6 +824,18 @@ export function VisualCalibrationView() {
   // The rig's hand run (Measure joint ranges), followed on the hand steps.
   const [handRun, refreshHandRun] = useHandRun(pageVisible);
   const { mine: myRun, other: otherRun } = runsFor(handRun, handId);
+  // The one button (calibrate, measure, write, check): its pop-up opens once when it ends.
+  const [chain, refreshChain] = useHandChain(pageVisible);
+  const chainRunning = chain?.state === "running";
+  const [chainSeen, setChainSeen] = useState<number | null>(() => stored<number | null>(CHAIN_SEEN_KEY, null));
+  const [chainShown, setChainShown] = useState(false);
+  const chainEnded = !!chain?.ended && !!chain.summary && chain.hand === handId;
+  const popup = chainEnded && (chainShown || chain!.started !== chainSeen);
+  const closePopup = () => {
+    setChainShown(false);
+    setChainSeen(chain?.started ?? null);
+    store(CHAIN_SEEN_KEY, chain?.started ?? null);
+  };
 
   // The live view is the backend's preview of the shown camera (it owns the cameras).
   const cameras = rig?.cameras ?? [];
@@ -1485,16 +1503,42 @@ export function VisualCalibrationView() {
         const today = calibratedToday(handInfo?.hand?.calibration.calibrated_at);
         return { state: today ? "done" : "todo", note: today ? "calibrated today" : "needed" };
       }
-      case "hand-measure":
+      case "hand-chain": {
+        const mine = chain && chain.hand === handId ? chain : null;
+        const at = mine?.steps?.find((x) => x.state === "running");
         return {
           state:
-            myRun?.state === "done"
+            mine?.state === "done"
               ? "done"
-              : myRun?.state === "failed" || myRun?.state === "stopped"
+              : mine?.state === "failed" || mine?.state === "stopped"
                 ? "warn"
                 : "todo",
-          note: otherRun ? `rig busy: ${otherRun.hand}` : runNote(myRun),
+          note:
+            mine?.state === "running"
+              ? (at?.label ?? "starting")
+              : mine?.state === "failed"
+                ? `failed: ${mine.steps?.find((x) => x.name === mine.failed_step)?.label ?? "a step"}`
+                : mine?.state === "stopped"
+                  ? "stopped"
+                  : mine?.state === "done"
+                    ? "done"
+                    : "~75 min",
         };
+      }
+      case "hand-measure":
+      case "hand-verify": {
+        const kind = s.id === "hand-verify" ? "check" : "measure";
+        const r = myRun && (myRun.kind ?? "measure") === kind ? myRun : null;
+        return {
+          state:
+            r?.state === "done"
+              ? "done"
+              : r?.state === "failed" || r?.state === "stopped"
+                ? "warn"
+                : "todo",
+          note: otherRun ? `rig busy: ${otherRun.hand}` : kind === "check" && !r ? "~5 min" : runNote(r),
+        };
+      }
       case "hand-results":
         return {
           state: seen ? "done" : "todo",
@@ -1970,7 +2014,7 @@ export function VisualCalibrationView() {
               <p className="visual-cal-hint">{hint}</p>
             )}
 
-            {handRun?.state === "running" && step.id !== "hand-measure" && (
+            {handRun?.state === "running" && !["hand-measure", "hand-verify", "hand-chain"].includes(step.id) && (
               <div className="gt-warning visual-cal-issue">
                 <b>
                   The hand run is measuring hand {handRun.hand} on the rig: photos, solves, the plate’s
@@ -2111,14 +2155,39 @@ export function VisualCalibrationView() {
           </div>
           <div className="visual-cal-main">
             {camera && <div className="visual-cal-live">{camera}</div>}
-            {["hand-calibrate", "hand-measure", "hand-results", "hand-write"].includes(step.id) && (
+            {["hand-chain", "hand-calibrate", "hand-measure", "hand-results", "hand-write", "hand-verify"].includes(
+              step.id,
+            ) && (
               <div style={{ display: "grid", gap: 8, alignContent: "start", width: "100%", maxWidth: 820 }}>
+                {step.id === "hand-chain" && (
+                  <HandChainPanel
+                    chain={chain}
+                    run={handRun}
+                    refresh={() => {
+                      refreshChain();
+                      refreshHandRun();
+                    }}
+                    onShow={() => setChainShown(true)}
+                  />
+                )}
                 {step.id === "hand-calibrate" && <HandCalibrate />}
                 {step.id === "hand-measure" && (
-                  <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} />
+                  <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} chainRunning={chainRunning} />
                 )}
-                {step.id === "hand-results" && <MeasureResults run={myRun} />}
-                {step.id === "hand-write" && <BoardWrite />}
+                {step.id === "hand-results" && <MeasureResults run={myRun?.kind === "check" ? null : myRun} />}
+                {step.id === "hand-write" && <BoardWrite chainRunning={chainRunning} />}
+                {step.id === "hand-verify" && (
+                  <>
+                    <MeasureRun
+                      run={myRun}
+                      other={otherRun}
+                      refresh={refreshHandRun}
+                      kind="check"
+                      chainRunning={chainRunning}
+                    />
+                    <CheckResultsView run={myRun?.kind === "check" ? myRun : null} />
+                  </>
+                )}
               </div>
             )}
             {showResults && session && (
@@ -2127,6 +2196,7 @@ export function VisualCalibrationView() {
           </div>
         </div>
       </section>
+      {popup && chain && <ChainPopup chain={chain} onClose={closePopup} />}
     </>
   );
 }

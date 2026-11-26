@@ -373,6 +373,8 @@ export interface HandRun {
   state: "idle" | "running" | "done" | "failed" | "stopped" | "ended";
   hand?: string;
   dry?: boolean;
+  kind?: "measure" | "check"; // a measurement, or the camera check of one (check_of: its run folder)
+  check_of?: string | null;
   started?: number;
   ended?: number | null;
   returncode?: number | null;
@@ -391,7 +393,16 @@ export interface HandRun {
     photos: Record<string, string>; // camera -> its newest photo, in the run folder
     cut_short: string | null; // the step the night's deadline came before
     recorded: boolean; // this run's fit recorded the ranges
+    check?: boolean; // the run is a camera check
   } | null;
+}
+
+/** Whether a measurement succeeded (run_hand.outcome): finished, and at least one joint recorded. */
+export interface RunOutcome {
+  successful: boolean;
+  why: string | null;
+  recorded?: string[];
+  missing?: string[]; // joints the run did not measure: they keep the model's range
 }
 
 /** RMS and max |true - predicted| (deg); null where the check saw no pose of the joint. */
@@ -432,6 +443,73 @@ export interface HandRunResults {
     before: Record<string, ErrorStats | null>; // per joint, and "all"
     after: Record<string, ErrorStats | null>;
   } | null;
+  outcome?: RunOutcome;
+}
+
+/** The camera check after a measurement (run_hand.check_results): accuracy with the ranges in force. */
+export interface CheckResults {
+  check: string; // its run folder
+  of: string | null; // the measurement it checked
+  started: string | null;
+  n: number; // poses solved well
+  n_all: number;
+  poses: number; // poses taken
+  min_solved: number; // fewer solved well: the check fails
+  ok: boolean;
+  accuracy: Record<string, ErrorStats | null>; // per joint, and "all"
+  measured_after: Record<string, ErrorStats | null> | null; // the measurement's own check, after
+  differs: string[]; // joints in force otherwise than measured
+  outcome?: RunOutcome;
+}
+
+export type ChainStepName = "calibrate" | "measure" | "write" | "check";
+
+export interface ChainStep {
+  name: ChainStepName;
+  label: string;
+  state: "todo" | "running" | "done" | "skipped" | "failed" | "stopped";
+  reason: string | null;
+  started: number | null;
+  ended: number | null;
+}
+
+/** What the pop-up at the end of the one button shows (visual_calibration.chain_summary). */
+export interface ChainSummary {
+  verdict: "pass" | "fail" | "stopped";
+  failed_step: ChainStepName | null;
+  reason: string | null;
+  next: string;
+  results: HandRunResults | null;
+  missing: string[];
+  recorded: string[];
+  board: Partial<BoardWriteResult> & { state: ChainStep["state"]; reason: string | null };
+  check: Partial<CheckResults> & { state: ChainStep["state"]; reason: string | null };
+}
+
+/** The one button: calibrate, measure, write, check (orca_ui.hand.hand_chain). */
+export interface HandChain {
+  state: "idle" | "running" | "done" | "failed" | "stopped";
+  hand?: string;
+  started?: number;
+  ended?: number | null; // set once its summary is made
+  step?: ChainStepName | null;
+  stopped?: string | null;
+  failed_step?: ChainStepName | null;
+  reason?: string | null;
+  steps?: ChainStep[];
+  summary?: ChainSummary | null;
+}
+
+/** What the board_write operation reports. */
+export interface BoardWriteResult {
+  hand: string;
+  written: boolean;
+  reason: string | null;
+  sequence: number | null;
+  file_ranges: string[];
+  confirmed: boolean;
+  newer_on_board: string | null; // the board's ranges were measured later: refused, or replaced on request
+  board: { sequence: number; serial: string | null; ranges: string[]; ranges_measured_at: string | null } | null;
 }
 
 /** One check of orca_core's rig doctor (visual_calibration/doctor.py). */
@@ -452,6 +530,17 @@ export interface BoardWriter {
   tool: string | null;
   reason: string | null;
   looked_in?: string; // where the orca_firmware checkout was looked for, when none was found
+  hand?: string; // the connected hand, when it has a board
+  allowed?: boolean; // its ranges come from a successful measurement of it
+  why_not?: string | null;
+  board?: {
+    known: boolean; // what the board held was read when the hand connected (or last written)
+    ranges_measured_at: string | null;
+    ranges: string[];
+    file_measured_at: string | null;
+    file_ranges: string[];
+    newer_than_file: boolean;
+  };
 }
 
 const BASE = "/api/visual-calibration";
@@ -543,7 +632,12 @@ export const visualApi = {
   rigScan: () => call<RigPresence>("/rig/scan", { method: "POST" }),
   park: () => call<Turntable>("/turntable/park", { method: "POST" }),
   handRun: () => call<HandRun>("/hand-run"),
-  handRunStart: (dry = false) => call<HandRun>("/hand-run/start", json({ dry })),
+  handRunStart: (dry = false, check = false) => call<HandRun>("/hand-run/start", json({ dry, check })),
+  handCheck: () =>
+    call<{ hand: string; measured: string | null; check: CheckResults | null }>("/hand-run/check"),
+  handChain: () => call<HandChain>("/hand-chain"),
+  handChainStart: () => call<HandChain>("/hand-chain/start", { method: "POST" }),
+  handChainStop: () => call<HandChain>("/hand-chain/stop", { method: "POST" }),
   handRunStop: () => call<HandRun>("/hand-run/stop", { method: "POST" }),
   handRunResults: () =>
     call<{ hand: string; latest: string | null; results: HandRunResults | null }>("/hand-run/results"),

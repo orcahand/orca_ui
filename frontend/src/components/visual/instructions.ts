@@ -2,9 +2,11 @@
 // in the order they are done. Phase rig: the calibration object instead of the
 // hand; the motor turns the plate through every stop twice, 1a for the camera
 // (lens, tile poses), 1b for the rotation (camera pose, axis, stop angles).
-// Phase hand: the hand on the same connector. For the assemblers (Measure joint ranges):
-// connect the hand, calibrate its motor stops, mount it, measure (the rig's hand run),
-// the results, write them to the hand's board. The study's hand steps are research extras.
+// Phase hand: the hand on the same connector. For the assemblers (Measure joint ranges), per
+// hand: mount it on the plate, connect it, then one button: calibrate its motor stops, measure
+// (the rig's hand run), write to the hand's board, check with the cameras, and a pop-up with the
+// results. Each of those steps follows on its own, to run one again. The study's hand steps are
+// research extras.
 
 import type { RigInfo, SessionKind } from './api'
 
@@ -21,6 +23,8 @@ export type StepId =
   | 'hand-measure'
   | 'hand-results'
   | 'hand-write'
+  | 'hand-chain'
+  | 'hand-verify'
   | 'hand-capture'
   | 'hand-check'
   | 'hand-pose'
@@ -95,24 +99,6 @@ export const STEPS: StepDef[] = [
     solve: true,
   },
   {
-    id: 'hand-board',
-    phase: 'hand',
-    title: 'Connect the hand',
-    copy: () => 'The hand to measure, connected to this console (the hand stays off the rig for now). The turntable’s board answers as a hand too; the console must take the hand’s board, never the turntable’s.',
-    items: () => [
-      'Plug in the hand’s board (USB and power).',
-      'Pick it below. The turntable’s board is marked and cannot be picked.',
-      'Wait until it shows connected, then go on.',
-    ],
-  },
-  {
-    id: 'hand-calibrate',
-    phase: 'hand',
-    title: 'Calibrate the motor stops',
-    copy: () =>
-      'orca_core’s normal calibration (Setup › Calibrate), unless the hand already has one from today: the motors drive every joint to its stops. Keep clear while it runs.',
-  },
-  {
     id: 'swap',
     phase: 'hand',
     title: 'Mount the hand',
@@ -127,6 +113,37 @@ export const STEPS: StepDef[] = [
     art: 'swap',
     live: true,
     overlay: true,
+  },
+  {
+    id: 'hand-board',
+    phase: 'hand',
+    title: 'Connect the hand',
+    copy: () => 'The hand on the plate, connected to this console. The turntable’s board answers as a hand too; the console must take the hand’s board, never the turntable’s.',
+    items: () => [
+      'Plug in the hand’s board (USB and power).',
+      'Pick it below. The turntable’s board is marked and cannot be picked.',
+      'Wait until it shows connected, then go on.',
+    ],
+  },
+  {
+    id: 'hand-chain',
+    phase: 'hand',
+    title: 'Calibrate, measure, write, check',
+    copy: () =>
+      'One button for the hand on the plate, about 75 minutes: the motors are calibrated (orca_core’s normal calibration), the joint ranges measured (about 65 minutes), the ranges written to the hand’s board and read back, then a short check with the cameras (about 5 minutes). A big window shows the results at the end. A step that fails stops the rest and says which and why: run that step again on its own (the steps below). Keep clear of the rig; E-STOP or Stop ends it at once.',
+    items: () => [
+      'The hand on the plate, cables free for the plate’s full turn, the tower off.',
+      'The hand connected (the step before).',
+      'Press the button and keep clear while the motors calibrate and the hand moves.',
+      'Keep orca-ui running: if it quits or crashes the run ends too. Closing this page does not end it.',
+    ],
+  },
+  {
+    id: 'hand-calibrate',
+    phase: 'hand',
+    title: 'Calibrate the motor stops',
+    copy: () =>
+      'On its own: orca_core’s normal calibration (Setup › Calibrate), with the hand on the plate: the motors drive every joint to its stops. Keep clear while it runs. The one button always does this first.',
   },
   {
     id: 'hand-pose',
@@ -150,7 +167,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Measure joint ranges',
     copy: () =>
-      'About 65 minutes: the hand takes 72 poses (the short block) and 25 more (the check), and at each pose the plate turns through its stops while both cameras photograph the hand. The hand and the plate never move together. Keep clear of the rig; E-STOP ends the run.',
+      'On its own: about 65 minutes. The hand takes 72 poses (the short block) and 25 more (the check), and at each pose the plate turns through its stops while both cameras photograph the hand. The hand and the plate never move together. Keep clear of the rig; E-STOP ends the run.',
     items: () => [
       'The hand on the rig, cables free for the plate’s full turn, the tower off.',
       'Measure: both cameras are checked first (focus, exposure, which is which); the run starts only if they pass.',
@@ -169,7 +186,14 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Write to board',
     copy: () =>
-      'The hand’s calibration and its measured ranges onto its own board, so they go with the hand. Read back to confirm.',
+      'On its own: the hand’s calibration and its measured ranges onto its own board, so they go with the hand, then read back to confirm. Only the ranges of a successful measurement of this hand are written.',
+  },
+  {
+    id: 'hand-verify',
+    phase: 'hand',
+    title: 'Check with the cameras',
+    copy: () =>
+      'On its own: about 5 minutes. The hand takes 6 poses of the measurement’s check with the ranges now in force (after Write to board, the board’s), and the cameras photograph each. The result is the accuracy, beside the measurement’s own. It fails only when too few poses can be solved; there is no accuracy pass mark yet.',
   },
   {
     id: 'hand-capture',

@@ -1,7 +1,9 @@
 // The assemblers' hand steps after the rig is calibrated (orca_core hand_study.run_hand):
-// calibrate the motor stops (Setup's own Calibrate step), measure the joint ranges on the
-// rig (a run of about an hour that the console's backend owns), the results per joint with
-// the hand's accuracy before and after, and writing them to the hand's board.
+// one button that chains them (HandChainPanel, the backend's /hand-chain, and its pop-up at the
+// end), and each on its own: calibrate the motor stops (Setup's own Calibrate step), measure the
+// joint ranges on the rig (a run of about an hour that the console's backend owns), the results
+// per joint with the hand's accuracy before and after, writing them to the hand's board, and the
+// short camera check with the ranges written.
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api/rest";
@@ -13,8 +15,12 @@ import { shortDate } from "../setup/setupUtils";
 import {
   handRunPhotoUrl,
   visualApi,
+  type BoardWriteResult,
   type BoardWriter,
+  type ChainSummary,
+  type CheckResults,
   type ErrorStats,
+  type HandChain,
   type HandRun,
   type HandRunResults,
 } from "./api";
@@ -68,33 +74,46 @@ export function HandCalibrate() {
   const today = calibratedToday(at);
   return (
     <div style={{ display: "grid", gap: 8 }}>
-      <p className={`visual-cal-note${today ? "" : " warn"}`}>
+      <p className="visual-cal-note">
         {today
-          ? `Calibrated today (${shortDate(at)}): go on to mount the hand.`
+          ? `Calibrated today (${shortDate(at)}).`
           : at
-            ? `Last calibrated ${shortDate(at)}, not today: calibrate now.`
-            : "No calibration on this computer yet: calibrate now."}
+            ? `Last calibrated ${shortDate(at)}, not today.`
+            : "No calibration on this computer yet."}{" "}
+        The one button calibrates first in any case; calibrate here to run this step on its own.
       </p>
       <CalibrateStep state={today ? "done" : "next"} />
     </div>
   );
 }
 
+/** The console's run as a step of `kind` sees it: its own kind's, else none (a check is not a
+ * measurement); `busy`: a run of the other kind still running on the rig. */
+export function runOfKind(run: HandRun | null, kind: "measure" | "check"): { run: HandRun | null; busy: HandRun | null } {
+  if (!run || run.state === "idle" || (run.kind ?? "measure") === kind) return { run, busy: null };
+  return { run: null, busy: run.state === "running" ? run : null };
+}
+
 export function MeasureRun({
-  run,
+  run: anyRun,
   other,
   refresh,
+  kind = "measure",
+  chainRunning = false,
 }: {
   run: HandRun | null;
   other: HandRun | null;
   refresh: () => void;
+  kind?: "measure" | "check";
+  chainRunning?: boolean; // the one button is running: this step waits
 }) {
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const handInfo = useAppStore((s) => s.handInfo);
   const handState = useAppStore((s) => s.status?.state ?? null);
   const operation = useOperationStore((s) => s.operation);
-  const running = run?.state === "running" || !!other;
+  const { run, busy: otherKind } = runOfKind(anyRun, kind);
+  const running = run?.state === "running" || !!other || !!otherKind;
   const p = run?.progress ?? null;
   const blocks = p?.steps.filter((s) => s.poses) ?? [];
   const total = blocks.reduce((n, s) => n + (s.poses ?? 0), 0);
@@ -104,7 +123,9 @@ export function MeasureRun({
       ? "connect the hand first"
       : isOperationActive(operation)
         ? "an operation is running"
-        : null;
+        : chainRunning
+          ? "the one button is running these steps"
+          : null;
 
   const act = async (what: () => Promise<unknown>, done: string) => {
     setBusy(true);
@@ -120,10 +141,13 @@ export function MeasureRun({
     }
   };
   const start = () =>
-    act(async () => {
-      await visualApi.connect(false); // the plate read-only (torque off), if the watcher has not
-      await visualApi.handRunStart();
-    }, "cameras checked: measuring");
+    act(
+      async () => {
+        await visualApi.connect(false); // the plate read-only (torque off), if the watcher has not
+        await visualApi.handRunStart(false, kind === "check");
+      },
+      kind === "check" ? "cameras checked: checking" : "cameras checked: measuring",
+    );
   const stop = () => act(() => visualApi.handRunStop(), "stopped: hand and plate torque off");
 
   return (
@@ -141,9 +165,22 @@ export function MeasureRun({
             className="btn btn-primary"
             onClick={() => void start()}
             disabled={busy || !!blocked}
-            title={blocked ?? "Check both cameras, then start the run (about 65 minutes)"}
+            title={
+              blocked ??
+              (kind === "check"
+                ? "Check both cameras, then photograph 6 poses with the ranges in force (about 5 minutes)"
+                : "Check both cameras, then start the run (about 65 minutes)")
+            }
           >
-            {busy ? "checking the cameras…" : run && run.state !== "idle" ? "Measure again" : "Measure"}
+            {busy
+              ? "checking the cameras…"
+              : kind === "check"
+                ? run && run.state !== "idle"
+                  ? "Check again"
+                  : "Check"
+                : run && run.state !== "idle"
+                  ? "Measure again"
+                  : "Measure"}
           </button>
         )}
         {blocked && !running && <span className="visual-cal-hint">{blocked}</span>}
@@ -161,6 +198,11 @@ export function MeasureRun({
           The rig is measuring hand {other.hand}: stop that run before measuring this hand.
         </p>
       )}
+      {otherKind && (
+        <p className="visual-cal-note warn">
+          The rig is {kind === "check" ? "measuring" : "checking"} this hand: wait for it, or stop it.
+        </p>
+      )}
       {!!run?.dead_workers?.length && (
         <p className="visual-cal-note warn">
           A solve worker died: the poses are not being solved. See {run.dead_workers.join(", ")}.
@@ -170,15 +212,17 @@ export function MeasureRun({
         <>
           <p className={`visual-cal-note${["failed", "stopped"].includes(run.state) ? " warn" : ""}`}>
             {run.state === "running"
-              ? `measuring · ${taken} / ${total} poses${p?.eta_s ? ` · about ${minutes(p.eta_s)} left` : ""}`
+              ? `${kind === "check" ? "checking" : "measuring"} · ${taken} / ${total} poses${p?.eta_s ? ` · about ${minutes(p.eta_s)} left` : ""}`
               : run.state === "done"
-                ? "done: the ranges are recorded on this computer (see Results)"
+                ? kind === "check"
+                  ? "done: the check’s numbers are below"
+                  : "done: the ranges are recorded on this computer (see Results)"
                 : run.state === "stopped"
                   ? `stopped (${run.stopped}): hand and plate torque off`
                   : run.state === "ended"
                     ? "dry run: the steps below were planned, nothing moved"
                     : `failed: ${run.reason ?? "see the log"}`}
-            {partly(run) && " The joint ranges were recorded before that (see Results)."}
+            {kind === "measure" && partly(run) && " The joint ranges were recorded before that (see Results)."}
           </p>
           {total > 0 && (
             <div className="setup-progress" title={`${taken} of ${total} poses`}>
@@ -283,6 +327,17 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
           </button>
         </p>
       )}
+      {res.outcome && !res.outcome.successful && (
+        <p className="visual-cal-note warn">
+          This run did not succeed ({res.outcome.why}): its ranges are in force on this computer, but Write to board
+          refuses them.
+        </p>
+      )}
+      {res.outcome?.successful && !!res.outcome.missing?.length && (
+        <p className="visual-cal-note warn">
+          <b>Not measured: {res.outcome.missing.join(", ")}</b> (they keep the model’s range).
+        </p>
+      )}
       <p className={`visual-cal-note${thisRun ? "" : " warn"}`}>
         {thisRun ? "This run" : "An earlier run"}, {runName(res.run)} ({res.started ? shortDate(res.started) : "?"}, rig{" "}
         {res.rig}): {measured} of {Object.keys(res.joints).length} joints measured from {res.poses} poses.{" "}
@@ -348,19 +403,50 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
   );
 }
 
-export function BoardWrite() {
+const fullDate = (iso: string | null | undefined) =>
+  iso
+    ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    : "?";
+
+/** One plain line: what a write would replace on the board, as the board said when last read. */
+export function boardLine(board: BoardWriter["board"]): { text: string; warn: boolean } | null {
+  if (!board) return null;
+  if (!board.known)
+    return {
+      text: "What the board holds was not read when the hand connected: the write reads it first, and asks before replacing newer ranges.",
+      warn: false,
+    };
+  if (!board.file_ranges.length)
+    return {
+      text: `No measured ranges for this hand on this computer: the write carries its calibration only, and the board keeps ${board.ranges.length ? `its ranges measured ${fullDate(board.ranges_measured_at)}` : "holding no ranges"}.`,
+      warn: false,
+    };
+  if (!board.ranges.length) return { text: "Nothing on the board yet; this writes the first ranges.", warn: false };
+  const base = `The board holds ranges measured ${fullDate(board.ranges_measured_at)} (${board.ranges.length} joints); writing replaces them.`;
+  return board.newer_than_file
+    ? {
+        text: `${base} Careful: they are newer than this computer’s (measured ${fullDate(board.file_measured_at)}), so writing replaces newer ranges with older ones.`,
+        warn: true,
+      }
+    : { text: base, warn: false };
+}
+
+export function BoardWrite({ chainRunning = false }: { chainRunning?: boolean }) {
   const [writer, setWriter] = useState<BoardWriter | null>(null);
   const [error, setError] = useState<string | null>(null);
   const operation = useOperationStore((s) => s.operation);
   const handInfo = useAppStore((s) => s.handInfo);
-  useEffect(() => {
-    visualApi.boardWriter().then(setWriter, (e: Error) => setError(e.message));
-  }, []);
+  const connected = useAppStore((s) => s.status?.state === "connected");
   const handId = handInfo?.hand?.id ?? null;
   const mine = operation?.kind === "board_write" ? operation : null;
   const active = isOperationActive(mine);
   const done = mine?.state === "done" ? (mine.result as BoardWriteResult | null) : null;
   const result = done && done.hand === handId ? done : null; // another hand's write is not this hand's
+  useEffect(() => {
+    // again once a write ended and the hand is back: what the board holds now
+    if (active) return;
+    visualApi.boardWriter().then(setWriter, (e: Error) => setError(e.message));
+  }, [active, connected, handId, mine?.run_id]);
   if (!writer) return <p className="visual-cal-note">{error ?? "loading…"}</p>;
   if (!writer.available)
     return (
@@ -371,23 +457,47 @@ export function BoardWrite() {
         <p>The measured ranges stay in force here (the hand’s joint_ranges.yaml).</p>
       </div>
     );
-  const write = () => {
+  const line = boardLine(writer.board);
+  const write = (replaceNewer: boolean) => {
     setError(null);
-    api.operationStart("board_write").catch((e: Error) => setError(e.message));
+    api.operationStart("board_write", { replace_newer: replaceNewer }).catch((e: Error) => setError(e.message));
   };
+  const writeChecked = () => {
+    // newer ranges on the board are replaced only on the operator's explicit say-so
+    if (writer.board?.newer_than_file) {
+      if (!window.confirm(`${line?.text}\n\nReplace the board's newer ranges anyway?`)) return;
+      write(true);
+    } else write(false);
+  };
+  const replaceRefused = () => {
+    if (
+      window.confirm(
+        `The board's ranges were measured ${fullDate(result?.newer_on_board)}, after this computer's. Writing replaces those newer ranges with this computer's older ones.\n\nReplace them anyway?`,
+      )
+    )
+      write(true);
+  };
+  const blocked = !writer.allowed ? writer.why_not : chainRunning ? "the one button is running these steps" : null;
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div className="flow-row" style={{ gap: 8, alignItems: "center" }}>
         <button
           className="btn btn-primary"
-          onClick={write}
-          disabled={active || isOperationActive(operation)}
-          title={`The hand lets go of its port, the board is written with ${writer.tool}, read back, and the hand reconnects`}
+          onClick={writeChecked}
+          disabled={active || isOperationActive(operation) || !!blocked}
+          title={
+            blocked ??
+            `The hand lets go of its port, the board is written with ${writer.tool}, read back, and the hand reconnects`
+          }
         >
           {active ? "writing…" : `Write hand ${handId ?? "?"} to its board`}
         </button>
         {active && <span className="visual-cal-hint">{mine?.detail ?? mine?.phase}</span>}
       </div>
+      {line && <p className={`visual-cal-note${line.warn ? " warn" : ""}`}>{line.text}</p>}
+      {!writer.allowed && writer.why_not && (
+        <p className="visual-cal-note warn">Not offered for these ranges: {writer.why_not}.</p>
+      )}
       {error && <p className="visual-cal-note warn">{error}</p>}
       {mine?.state === "error" && <p className="visual-cal-note warn">{mine.error}</p>}
       {result && (
@@ -396,9 +506,17 @@ export function BoardWrite() {
           {!result.written
             ? `Not written: ${result.reason}`
             : result.confirmed && result.board
-              ? `Written and read back: the board holds calibration ${result.board.sequence} and the ranges of ${result.board.ranges.length} joints.`
+              ? `Written and read back: the board holds calibration ${result.board.sequence} and the ranges of ${result.board.ranges.length} joints.${result.newer_on_board ? ` It replaced ranges measured ${fullDate(result.newer_on_board)}.` : ""}`
               : `Written, but the read-back differs: board sequence ${result.board?.sequence ?? "?"} (wrote ${result.sequence}), ranges of ${result.board?.ranges.length ?? 0} joints (file: ${result.file_ranges.length}).`}
         </p>
+      )}
+      {result && !result.written && result.newer_on_board && (
+        <div className="flow-row" style={{ gap: 8, alignItems: "center" }}>
+          <button className="btn btn-secondary" onClick={replaceRefused} disabled={isOperationActive(operation)}>
+            Replace the board’s newer ranges…
+          </button>
+          <span className="visual-cal-hint">asks first; only if these ranges are the ones the hand should keep</span>
+        </div>
       )}
       {handInfo?.hand && <HandDetails hand={handInfo.hand} />}
     </div>
@@ -418,12 +536,311 @@ function WithPath({ text, path }: { text: string; path?: string }) {
   );
 }
 
-interface BoardWriteResult {
-  hand: string;
-  written: boolean;
-  reason: string | null;
-  sequence: number | null;
-  file_ranges: string[];
-  confirmed: boolean;
-  board: { sequence: number; serial: string | null; ranges: string[]; ranges_measured_at: string | null } | null;
+/** The connected hand's newest camera check, beside the measurement it checked. */
+export function CheckResultsView({ run }: { run: HandRun | null }) {
+  const [got, setGot] = useState<{ hand: string; measured: string | null; check: CheckResults | null } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const handId = useAppStore((s) => s.handInfo?.hand?.id ?? null);
+  const connected = useAppStore((s) => s.status?.state === "connected");
+  const ended = run?.ended ?? null;
+  useEffect(() => {
+    if (!connected) return;
+    visualApi.handCheck().then(
+      (r) => {
+        setGot(r);
+        setNote(
+          r.check
+            ? null
+            : r.measured
+              ? `no check yet of ${runName(r.measured)}`
+              : `no successful measurement of ${r.hand} on this rig yet: measure it first`,
+        );
+      },
+      (e: Error) => setNote(e.message),
+    );
+  }, [ended, connected, handId]);
+  const check = got && got.hand === handId ? got.check : null;
+  if (!check) return <p className="visual-cal-note">{note ?? "loading…"}</p>;
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      {got?.measured && check.of !== got.measured && (
+        <p className="visual-cal-note warn">
+          This check is of {runName(check.of)}, not of the hand’s newest successful measurement ({runName(got.measured)}).
+        </p>
+      )}
+      <CheckNumbers check={check} />
+    </div>
+  );
+}
+
+/** A check's numbers: per joint and overall RMS / max with the ranges in force, beside the run's own. */
+export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
+  const acc = check.accuracy ?? {};
+  const own = check.measured_after ?? {};
+  const joints = Object.keys(acc).filter((j) => j !== "all");
+  const failed = check.outcome ? !check.outcome.successful : check.ok === false;
+  return (
+    <>
+      <p className={`visual-cal-note${failed ? " warn" : ""}`}>
+        {failed
+          ? `The check failed: ${check.outcome?.why ?? `only ${check.n} of ${check.poses} poses solved well (needs ${check.min_solved})`}.`
+          : `Check ${runName(check.check)}: ${check.n} of ${check.poses} poses solved well (needs ${check.min_solved}). RMS / max: ${err(acc.all)}° with the ranges in force; the measurement’s own check after: ${err(own.all)}°. No pass mark for accuracy yet.`}
+      </p>
+      {!!check.differs?.length && (
+        <p className="visual-cal-note warn">
+          In force otherwise than measured: {check.differs.join(", ")} (was the hand reconnected after the run?).
+        </p>
+      )}
+      {joints.length > 0 && (
+        <table className="visual-cal-joints">
+          <thead>
+            <tr>
+              <th>joint</th>
+              <th title="RMS / max error on the check's poses, with the ranges in force (deg)">check (°)</th>
+              <th title="RMS / max error on the measurement's 25-pose check, after (deg)">measurement’s check (°)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {joints.map((j) => (
+              <tr key={j}>
+                <td>{j}</td>
+                <td>{err(acc[j])}</td>
+                <td>{err(own[j])}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+/** The one button's state, polled while `on` (every 2 s while it runs, else every 10 s). */
+export function useHandChain(on: boolean): [HandChain | null, () => void] {
+  const [chain, setChain] = useState<HandChain | null>(null);
+  const refresh = useCallback(() => {
+    visualApi.handChain().then(setChain, () => undefined);
+  }, []);
+  const running = chain?.state === "running" || (!!chain && chain.state !== "idle" && !chain.ended);
+  useEffect(() => {
+    if (!on) return;
+    refresh();
+    const id = window.setInterval(refresh, running ? POLL_MS : 5 * POLL_MS);
+    return () => window.clearInterval(id);
+  }, [on, running, refresh]);
+  return [chain, refresh];
+}
+
+const STEP_MARK: Record<string, string> = {
+  done: "✓ ",
+  running: "● ",
+  skipped: "– ",
+  failed: "✗ ",
+  stopped: "■ ",
+  todo: "",
+};
+
+/** The one button for the hand on the plate: calibrate, measure, write, check, then the pop-up. */
+export function HandChainPanel({
+  chain,
+  run,
+  refresh,
+  onShow,
+}: {
+  chain: HandChain | null;
+  run: HandRun | null;
+  refresh: () => void;
+  onShow: () => void;
+}) {
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const handInfo = useAppStore((s) => s.handInfo);
+  const handState = useAppStore((s) => s.status?.state ?? null);
+  const operation = useOperationStore((s) => s.operation);
+  const handId = handInfo?.hand?.id ?? null;
+  const mine = chain && chain.hand === handId ? chain : null;
+  const running = chain?.state === "running";
+  const blocked =
+    handState !== "connected" && !running
+      ? "connect the hand first"
+      : run?.state === "running" && !running
+        ? "a hand run is running: wait for it or stop it"
+        : isOperationActive(operation) && !running
+          ? "an operation is running"
+          : chain?.state === "running" && chain.hand !== handId
+            ? `the rig is busy with hand ${chain.hand}`
+            : null;
+  const act = async (what: () => Promise<unknown>) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await what();
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const step = mine?.steps?.find((s) => s.state === "running");
+  const p = run?.state === "running" ? run.progress : null;
+  const blocks = p?.steps.filter((s) => s.poses) ?? [];
+  const total = blocks.reduce((n, s) => n + (s.poses ?? 0), 0);
+  const taken = blocks.reduce((n, s) => n + (s.taken ?? 0), 0);
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <div className="flow-row" style={{ gap: 8, alignItems: "center" }}>
+        <span>
+          hand <code>{handId ?? "?"}</code>
+        </span>
+        {running ? (
+          <button className="btn btn-secondary" onClick={() => void act(() => visualApi.handChainStop())} disabled={busy}>
+            Stop
+          </button>
+        ) : (
+          <button
+            className="btn btn-primary"
+            onClick={() => void act(() => visualApi.handChainStart())}
+            disabled={busy || !!blocked}
+            title={blocked ?? "Calibrate the motors, measure the joint ranges, write them to the board, check (about 75 minutes)"}
+          >
+            {busy ? "starting…" : "Calibrate, measure, write, check"}
+          </button>
+        )}
+        {blocked && !running && <span className="visual-cal-hint">{blocked}</span>}
+        {mine?.summary && !running && (
+          <button className="btn btn-secondary btn-sm" onClick={onShow}>
+            Show the results
+          </button>
+        )}
+      </div>
+      {note && <p className="visual-cal-note warn">{note}</p>}
+      {mine && mine.state !== "idle" && (
+        <>
+          <p className={`visual-cal-note${["failed", "stopped"].includes(mine.state) ? " warn" : ""}`}>
+            {running
+              ? `${step?.label ?? "starting"}${step?.name === "measure" || step?.name === "check" ? (total ? ` · ${taken} / ${total} poses` : "") + (p?.eta_s ? ` · about ${minutes(p.eta_s)} left` : "") : ""}`
+              : mine.state === "done"
+                ? "done: see the results"
+                : mine.state === "stopped"
+                  ? `stopped (${mine.stopped}): hand and plate torque off`
+                  : `${mine.steps?.find((s) => s.name === mine.failed_step)?.label ?? "a step"} failed: ${mine.reason}`}
+          </p>
+          <ol className="setup-copy visual-cal-items">
+            {(mine.steps ?? []).map((s) => (
+              <li key={s.name} style={{ opacity: s.state === "todo" ? 0.6 : 1 }}>
+                {STEP_MARK[s.state] ?? ""}
+                {s.label}
+                {s.reason ? ` · ${s.reason}` : ""}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The big pop-up at the end of the one button (and when one of its steps fails). */
+export function ChainPopup({ chain, onClose }: { chain: HandChain; onClose: () => void }) {
+  const s: ChainSummary | null | undefined = chain.summary;
+  if (!s) return null;
+  const res = s.results;
+  const check = s.check ?? null;
+  const board = s.board ?? null;
+  const acc = check?.accuracy ?? {};
+  const own = check?.measured_after ?? res?.accuracy?.after ?? {};
+  const verdict = s.verdict === "pass" ? "PASSED" : s.verdict === "stopped" ? "STOPPED" : "FAILED";
+  const failedLabel = chain.steps?.find((x) => x.name === s.failed_step)?.label;
+  return (
+    <div className="gt-overlay" role="dialog" aria-modal="true" aria-label="Hand results">
+      <div className="gt-dialog" style={{ height: "auto", maxHeight: "100%", width: "min(980px, 100%)" }}>
+        <div className="gt-header">
+          <span className="gt-title">
+            Hand {chain.hand}: {verdict}
+          </span>
+          <span className="gt-header-spacer" />
+          <button className="gt-close" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        <div style={{ display: "grid", gap: 12, padding: 16, overflow: "auto" }}>
+          <p
+            className={`visual-cal-note${s.verdict === "pass" ? "" : " warn"}`}
+            style={{ fontSize: 16, fontWeight: 700, whiteSpace: "normal" }}
+          >
+            {s.next}
+          </p>
+          {failedLabel && s.verdict !== "pass" && (
+            <p className="visual-cal-note warn" style={{ whiteSpace: "normal" }}>
+              {s.verdict === "stopped" ? "Stopped during" : "Failed at"} {failedLabel}: {s.reason}
+            </p>
+          )}
+          {s.missing.length > 0 && (
+            <div className="setup-alert error" role="alert">
+              <div className="setup-alert-title">
+                Not measured: {s.missing.length} joint{s.missing.length > 1 ? "s" : ""}
+              </div>
+              <p style={{ fontSize: 15, fontWeight: 700 }}>{s.missing.join(", ")}</p>
+              <p>These joints keep the model’s range; only the measured ones were written.</p>
+            </div>
+          )}
+          <p className={`visual-cal-note${board && board.state !== "done" ? " warn" : ""}`} style={{ whiteSpace: "normal" }}>
+            Board:{" "}
+            {!board || board.state === "todo"
+              ? "not written (the steps stopped before)."
+              : board.state === "skipped"
+                ? `${board.reason}.`
+                : board.written && board.confirmed && board.board
+                  ? `written and read back: calibration ${board.board.sequence}, the ranges of ${board.board.ranges.length} joints, as written.`
+                  : board.written
+                    ? `WRITTEN, BUT THE READ-BACK DIFFERS: ${board.reason ?? ""}`
+                    : `not written: ${board.reason ?? board.state}.`}
+          </p>
+          <p
+            className={`visual-cal-note${check && check.state !== "done" ? " warn" : ""}`}
+            style={{ whiteSpace: "normal" }}
+          >
+            Check with the cameras:{" "}
+            {!check || check.state === "todo"
+              ? "not run (the steps stopped before)."
+              : check.state !== "done"
+                ? `${check.state}: ${check.reason}`
+                : `${check.n} of ${check.poses} poses solved well (needs ${check.min_solved}). RMS / max ${err(acc.all)}°, beside the measurement’s own ${err(own.all)}°. No pass mark for accuracy yet.`}
+          </p>
+          {res && (
+            <table className="visual-cal-joints">
+              <thead>
+                <tr>
+                  <th>joint</th>
+                  <th>before (°)</th>
+                  <th>measured (°)</th>
+                  <th title="RMS / max on the measurement's 25-pose check, after (deg)">run check (°)</th>
+                  <th title="RMS / max on the camera check with the ranges in force (deg)">camera check (°)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(res.joints).map(([j, x]) => (
+                  <tr key={j}>
+                    <td>{j}</td>
+                    <td>{range(x.old)}</td>
+                    <td style={x.measured ? undefined : { color: "var(--warn)", fontWeight: 700 }}>
+                      {x.measured ? range(x.new) : "NOT MEASURED"}
+                    </td>
+                    <td>{err(own[j])}</td>
+                    <td>{err(acc[j])}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="flow-row" style={{ gap: 8, justifyContent: "flex-end" }}>
+            <button className="btn btn-primary" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
