@@ -207,7 +207,8 @@ def test_write_to_board_releases_the_port_writes_and_reads_back(client, monkeypa
     successful_run(hand, {"index_mcp": [-12.0, 95.5]})
     states, asked = [], []
 
-    def push(h, replace_newer=False):
+    def push(h, replace_newer=False, with_file_ranges=False):
+        assert with_file_ranges, "the rig's guarded write is the one that carries the file's ranges"
         states.append(client.get("/api/status").json()["state"])
         asked.append(replace_newer)
         return board_push.PushResult(False, "the joint ranges on the board were measured later",
@@ -230,7 +231,7 @@ def test_write_to_board_releases_the_port_writes_and_reads_back(client, monkeypa
     assert _wait_for(lambda: client.get("/api/status").json()["state"] == "connected")
 
     monkeypatch.setattr(board_push, "push_for_hand",
-                        lambda h, replace_newer=False: board_push.PushResult(True, sequence=4, size=300))
+                        lambda h, replace_newer=False, with_file_ranges=False: board_push.PushResult(True, sequence=4, size=300))
     held = board_push.BoardContents(BoardIdentity(side="right", hw_version=2, config=1, serial="ser-0001"), 4,
                                     {"measured_at": "2026-11-23T20:00:00", "joint_roms": {"index_mcp": [-12.0, 95.5]}})
     monkeypatch.setattr(board_push, "board_contents", lambda port: held)
@@ -414,7 +415,7 @@ def test_only_a_successful_run_s_ranges_are_written(client, monkeypatch, tmp_pat
 
     def start():
         return client.post("/api/operation/board_write/start", json={"params": {}})
-    monkeypatch.setattr(board_push, "push_for_hand", lambda h, replace_newer=False: board_push.PushResult(False, "x"))
+    monkeypatch.setattr(board_push, "push_for_hand", lambda h, replace_newer=False, with_file_ranges=False: board_push.PushResult(False, "x"))
     assert client.get(f"{VC}/board-write").json()["allowed"] is True, "no ranges here: the calibration only"
     assert start().status_code == 200
     assert _wait_for(lambda: client.get("/api/operation").json()["operation"]["state"] in ("done", "error"))

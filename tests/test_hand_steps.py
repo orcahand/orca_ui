@@ -213,7 +213,7 @@ def test_the_one_button_writes_the_board_of_a_successful_run(console, monkeypatc
     monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
     written = []
 
-    def push(h, replace_newer=False):
+    def push(h, replace_newer=False, with_file_ranges=False):
         written.append(dict((board_push.hand_store.read_joint_ranges(h.hand_dir, h.config.joint_ids) or {})
                             .get("joint_roms") or {}))
         return board_push.PushResult(True, sequence=4, size=300)
@@ -240,7 +240,7 @@ def test_a_read_back_that_differs_fails_the_chain_before_the_check(console, monk
     monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: "ser-0001"))
     monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
     monkeypatch.setattr(board_push, "push_for_hand",
-                        lambda h, replace_newer=False: board_push.PushResult(True, sequence=4, size=300))
+                        lambda h, replace_newer=False, with_file_ranges=False: board_push.PushResult(True, sequence=4, size=300))
     monkeypatch.setattr(board_push, "board_contents", lambda port: board_push.BoardContents(
         BoardIdentity(side="right", serial="ser-0001"), 3, None))
     asked = _runs(console)
