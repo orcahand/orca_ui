@@ -64,7 +64,7 @@ import {
 } from "./MeasureJointRanges";
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
-import { useRigChain } from "./rigHandsData";
+import { usePoll, useRigChain } from "./rigHandsData";
 import { fitOf, saveBlocks, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
@@ -1000,26 +1000,23 @@ export function VisualCalibrationView({
     autoConnected.current = true;
     visualApi.connect(false).then(setTt, () => undefined);
   }, [byHand, ttConnected, step.phase, step.live]);
-  useEffect(() => {
-    if (byHand || !ttConnected) return;
-    const id = window.setInterval(() => {
-      visualApi.turntable().then(
-        (next) =>
-          setTt((prev) =>
-            prev &&
-            prev.connected === next.connected &&
-            prev.angle === next.angle &&
-            prev.torque === next.torque &&
-            prev.busy === next.busy &&
-            prev.homed === next.homed
-              ? prev
-              : next,
-          ),
-        () => undefined,
-      );
-    }, 200);
-    return () => window.clearInterval(id);
-  }, [byHand, ttConnected]);
+  // The dial follows the plate: one read at a time (poll.ts), so a slow backend never fills the
+  // browser's few connections and E-STOP's POST never waits behind them; none while hidden.
+  usePoll(visualApi.turntable, {
+    onValue: (next) =>
+      setTt((prev) =>
+        prev &&
+        prev.connected === next.connected &&
+        prev.angle === next.angle &&
+        prev.torque === next.torque &&
+        prev.busy === next.busy &&
+        prev.homed === next.homed
+          ? prev
+          : next,
+      ),
+    ms: 250,
+    on: pageVisible && !byHand && ttConnected,
+  });
 
   // ---- the model overlay: tiles on the rig steps, the hand URDF on the hand steps (and on step 1 if asked)
   const overlayShown =

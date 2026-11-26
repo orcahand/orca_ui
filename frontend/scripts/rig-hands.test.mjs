@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 import {
   cameraLine,
   chainBusy,
@@ -306,4 +307,13 @@ test('what a measurement takes, from its own blocks of poses', () => {
   const run = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'short', poses: 72, taken: 3 }, { name: 'check', poses: 25, taken: 0 }, { name: 'ranges' }] } }
   assert.match(measurePlan(run), /^72 poses, then 25 to check them; /)
   assert.match(measurePlan(null), /^The poses, then a few more/)
+})
+
+test('the step pages poll the plate one read at a time, never on a bare timer', () => {
+  // A bare 200 ms setInterval around /turntable stacked requests on a slow backend until they
+  // held the browser's few connections and E-STOP's POST waited behind them.
+  const src = readFileSync(new URL('../src/components/visual/VisualCalibrationView.tsx', import.meta.url), 'utf8')
+  const timers = [...src.matchAll(/setInterval\(([\s\S]*?)\}, *\d+\)/g)].map((m) => m[1])
+  assert.deepEqual(timers.filter((body) => /visualApi\.turntable\(/.test(body)), [])
+  assert.match(src, /usePoll\(visualApi\.turntable, \{[\s\S]*?on: pageVisible && /)
 })
