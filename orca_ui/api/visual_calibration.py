@@ -890,6 +890,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 frames = camera_call(take)
             finally:
                 table["checking"] = False
+            if busy := run_busy():                 # a run that started while the stills were taken: the
+                raise HTTPException(409, busy)     # plate or the hand may have moved in them, frames dropped
             try:
                 record = rig_check.save(r, rig_check.check_frames(r, frames, detector))
             except (rig_check.RigCheckError, RigConfigError) as e:
@@ -1390,6 +1392,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             manager = hand["service"].operation_manager       # meanwhile already sees the run
             if manager is not None and manager.active():
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
+            if table.get("checking") or lock.locked():           # a rig check, a photo stored, a solve
+                raise HTTPException(409, rig_check_guard() or "the rig is busy (a photo stored, a solve or a rig "
+                                                              "check): try again in a moment")
         try:
             return run_view(run.start(hand_id, dry=dry, limit=limit, rig_id=table.get("rig_id"), guard=no_operation,
                                       stops=stops, check_of=check_of, command=router.run_command(check_of)))

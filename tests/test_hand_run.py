@@ -289,6 +289,67 @@ def test_stop_ends_the_run_and_the_rig_steps_wait_for_it(client):
     assert client.post(f"{VC}/sessions", json={}).status_code != 409
 
 
+def _check_hooked(client, monkeypatch, during):
+    """A rig check whose stills run `during()` first (the check's own numbers faked)."""
+    _experiment_on_path()
+    from visual_calibration import rig_check
+    from visual_calibration.rig_cameras import RigCameras
+    monkeypatch.setattr(rig_check, "saved_cameras", lambda rig, calibration=None: (("a", "b"), {}, {}))
+    monkeypatch.setattr(rig_check, "check_frames", lambda rig, frames, detector, now=None: {
+        "at": "2026-11-26T10:00:00", "rotation_deg": 0.0, "translation_mm": 0.0, "reprojection_px": {}})
+    stills = RigCameras.stills
+
+    def hooked(self, after=None):
+        during()
+        return stills(self, after)
+    monkeypatch.setattr(RigCameras, "stills", hooked)
+    return rig_check
+
+
+def test_a_rig_check_started_during_a_runs_preflight_stops_the_run_starting(client, monkeypatch):
+    """The run's start checks for a rig check once more under its start lock: a check that began
+    while the run's camera preflight ran (after the run's first look) keeps the run from starting."""
+    import threading
+    _hand_on_file(client)
+    client.post(f"{VC}/turntable/connect", json={})
+    assert client.post(f"{VC}/cameras/preflight", json={"tiles": False}).status_code == 200   # the check needs none
+    _check_hooked(client, monkeypatch, lambda: None)
+    from visual_calibration.rig_cameras import RigCameras
+    checking, result = threading.Event(), {}
+    ok, preflight = RigCameras.ok, RigCameras.preflight
+
+    def ok_seen(self):
+        if "thread" in result:
+            checking.set()                                 # the check holds the rig: it is at its photos
+        return ok.fget(self)
+
+    def run_preflight(self, detector=None, write=True):
+        if not result:
+            t = threading.Thread(target=lambda: result.update(check=client.post(f"{VC}/rig-check")))
+            result["thread"] = t
+            t.start()
+            assert checking.wait(10)
+        return preflight(self, detector, write)
+    monkeypatch.setattr(RigCameras, "ok", property(ok_seen))
+    monkeypatch.setattr(RigCameras, "preflight", run_preflight)
+    r = client.post(f"{VC}/hand-run/start", json={"dry": True, "limit": 2})
+    result["thread"].join(10)
+    assert r.status_code == 409 and ("rig check" in r.json()["detail"] or "busy" in r.json()["detail"]), r.text
+    assert client.get(f"{VC}/hand-run").json()["state"] == "idle" and result["check"].status_code == 200
+
+
+def test_a_rig_check_drops_its_photos_when_a_run_started_during_them(client, monkeypatch):
+    hand_run = client.app.state.visual.hand_run
+    rig_check = _check_hooked(client, monkeypatch, lambda: hand_run.alive() or hand_run.start("ser-0001", command=SLEEPER))
+    r = client.post(f"{VC}/rig-check")
+    assert r.status_code == 409 and "hand run started" in r.json()["detail"]
+    from visual_calibration.rig_config import RigConfig
+    assert rig_check.history(RigConfig.load()) == []                       # nothing kept
+    pid = hand_run.status()["pid"]
+    client.post(f"{VC}/hand-run/stop")
+    assert _wait_for(lambda: _gone(pid))
+
+
 def test_the_console_ends_its_run_when_it_shuts_down_and_kills_one_left_behind(monkeypatch, tmp_path):
     """Shut down: the run dies with the console. Crashed: the next console kills the group it recorded."""
     import json
