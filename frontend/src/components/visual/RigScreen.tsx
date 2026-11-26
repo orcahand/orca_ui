@@ -299,6 +299,7 @@ export function RigScreen({
   onSeen,
   onMeasure,
   onDebug,
+  estopCount,
 }: {
   rig: RigInfo | null;
   status: RigStatus | null;
@@ -318,6 +319,7 @@ export function RigScreen({
   onSeen: (started: number | null) => void;
   onMeasure: () => void;
   onDebug: () => void;
+  estopCount?: number; // the plate's estop_count as rendered: the click's (an E-STOP after it refuses the start)
 }) {
   const [cal, setCal] = useState<CalStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -335,7 +337,7 @@ export function RigScreen({
     setStarting(true);
     setError(null);
     visualApi
-      .rigChainStart()
+      .rigChainStart(estopCount)
       .catch((e: Error) => setError(e.message))
       .finally(() => {
         setStarting(false);

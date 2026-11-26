@@ -97,12 +97,14 @@ export function MeasureRun({
   refresh,
   kind = "measure",
   chainRunning = false,
+  estopCount,
 }: {
   run: HandRun | null;
   other: HandRun | null;
   refresh: () => void;
   kind?: "measure" | "check";
   chainRunning?: boolean; // the one button is running: this step waits
+  estopCount?: number; // the plate's estop_count as rendered: the click's (an E-STOP after it refuses the start)
 }) {
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,7 +143,7 @@ export function MeasureRun({
     act(
       async () => {
         await visualApi.connect(false); // the plate read-only (torque off), if the watcher has not
-        await visualApi.handRunStart(false, kind === "check");
+        await visualApi.handRunStart(false, kind === "check", estopCount); // the click's, not after the connect
       },
       kind === "check" ? "cameras checked: checking" : "cameras checked: measuring",
     );

@@ -376,7 +376,7 @@ test('after E-STOP the plate says so, and only the operator\'s own clicks clear 
   assert.equal(plateEstopNote(null), null)
   const read = (f) => readFileSync(new URL(`../src/components/${f}`, import.meta.url), 'utf8')
   const api = read('visual/api.ts')
-  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator'], ['handChainStart', 'operator'], ['calibrateMotor', 'operator']])
+  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator'], ['handChainStart', 'operator'], ['calibrateMotor', 'operator'], ['handRunStart', 'dry, check, operator'], ['rigChainStart', 'operator']])
     assert.match(api, new RegExp(`${name}: \\([^)]*operator\\?: number\\)[^\\n]*\\n?[^\\n]*json\\(\\{ ${body} \\}\\)`), name)
   assert.doesNotMatch(api, /operator = (true|false)/)
   const panel = read('rig/RigPanel.tsx')
@@ -389,5 +389,11 @@ test('after E-STOP the plate says so, and only the operator\'s own clicks clear 
   assert.match(view, /setTt\(await visualApi\.move\(stop, true\)\);\n\s+s = await shoot/)   // the sweep's loop: never
   assert.doesNotMatch(view, /visualApi\.\w+\([^)]*\btrue\)\)?;? *\/\/ the click/)
   assert.match(view, /prev\.estopped === next\.estopped/)
+  // The starts too: the count as rendered, never one read after the connect a start awaits first.
+  assert.match(read('visual/MeasureJointRanges.tsx'), /handRunStart\(false, kind === "check", estopCount\)/)
+  assert.match(read('visual/RigScreen.tsx'), /rigChainStart\(estopCount\)/)
+  assert.match(read('visual/HandScreen.tsx'), /handChainStart\(tt\?\.estop_count\)/)
+  assert.equal((view.match(/estopCount=\{tt\?\.estop_count\}/g) || []).length, 2)
+  assert.match(read('visual/RigHandsView.tsx'), /estopCount=\{tt\?\.estop_count\}/)
   assert.doesNotMatch(read('visual/RigHandsView.tsx'), /visualApi\.connect\([^)]*estop_count/)   // an effect's connect
 })

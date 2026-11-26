@@ -421,6 +421,8 @@ def test_a_click_from_before_an_estop_never_clears_it(client, monkeypatch):
     assert r.status_code == 409 and "after this click" in r.json()["detail"]
     r = client.post(f"{VC}/rig-chain/start", json={"operator": seen})
     assert r.status_code == 409 and "after this click" in r.json()["detail"]
+    r = client.post(f"{VC}/hand-chain/start", json={"operator": seen})
+    assert r.status_code == 409 and "after this click" in r.json()["detail"]
     assert state()["estopped"] and not torque()
     assert client.post(f"{VC}/turntable/move", json={"angle": 30, "operator": True}).status_code == 422   # a count
     r = client.post(f"{VC}/turntable/move", json={"angle": 30, "hold": True, "operator": seen + 1})   # a new click

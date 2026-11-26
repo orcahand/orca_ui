@@ -2187,7 +2187,7 @@ export function VisualCalibrationView({
               <div style={{ display: "grid", gap: 8, alignContent: "start", width: "100%", maxWidth: 820 }}>
                 {step.id === "hand-calibrate" && <HandCalibrate />}
                 {step.id === "hand-measure" && (
-                  <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} chainRunning={chainRunning} />
+                  <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} chainRunning={chainRunning} estopCount={tt?.estop_count} />
                 )}
                 {step.id === "hand-results" && <MeasureResults run={runOfKind(myRun, "measure").run} />}
                 {step.id === "hand-write" && <BoardWrite chainRunning={chainRunning} />}
@@ -2199,6 +2199,7 @@ export function VisualCalibrationView({
                       refresh={refreshHandRun}
                       kind="check"
                       chainRunning={chainRunning}
+                      estopCount={tt?.estop_count}
                     />
                     <CheckResultsView run={myRun?.kind === "check" ? myRun : null} />
                   </>

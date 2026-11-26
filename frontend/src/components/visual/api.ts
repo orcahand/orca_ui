@@ -755,7 +755,8 @@ export const visualApi = {
   rigScan: () => call<RigPresence>("/rig/scan", { method: "POST" }),
   park: (operator?: number) => call<Turntable>("/turntable/park", json({ operator })),
   handRun: () => call<HandRun>("/hand-run"),
-  handRunStart: (dry = false, check = false) => call<HandRun>("/hand-run/start", json({ dry, check })),
+  handRunStart: (dry = false, check = false, operator?: number) =>
+    call<HandRun>("/hand-run/start", json({ dry, check, operator })),
   handCheck: () =>
     call<{ hand: string; measured: string | null; check: CheckResults | null }>("/hand-run/check"),
   handChain: () => call<HandChain>("/hand-chain"),
@@ -769,7 +770,7 @@ export const visualApi = {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? r.statusText);
     return r.json() as Promise<RigChain>;
   },
-  rigChainStart: () => call<RigChain>("/rig-chain/start", { method: "POST" }),
+  rigChainStart: (operator?: number) => call<RigChain>("/rig-chain/start", json({ operator })),
   rigChainStop: () => call<RigChain>("/rig-chain/stop", { method: "POST" }),
   handRunResults: () =>
     call<{ hand: string; latest: string | null; results: HandRunResults | null }>("/hand-run/results"),

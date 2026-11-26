@@ -127,7 +127,8 @@ export function RigHandsView() {
     wasRigRunning.current = rigRunning;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rigRunning]);
-  const [tt, setTt] = useTurntable(visible && shown === "hand" && !debugStep && !verdictShown, handRunning ? 1000 : 1500);
+  // Both screens: a start sends the plate's E-STOP count as rendered at the click.
+  const [tt, setTt] = useTurntable(visible && !debugStep && !verdictShown, handRunning ? 1000 : 1500);
   // On the hand screen the plate is connected read-only (torque off), so its angle is known.
   const ttConnected = tt?.connected ?? null;
   useEffect(() => {
@@ -304,6 +305,7 @@ export function RigHandsView() {
             }}
             onMeasure={() => setScreen("hand")}
             onDebug={() => setDrawer(true)}
+            estopCount={tt?.estop_count}
           />
         ) : handRunning && chain ? (
           <HandRunning
