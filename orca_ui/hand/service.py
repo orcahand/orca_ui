@@ -704,7 +704,8 @@ class HandService:
         hand = session.hand if session is not None and session.caps.motors else None
         state = hand_store.details(hand, self._last_hand_id)
         # The banner: units in force from the board while this computer holds its own version
-        # (hidden for the session once acknowledged).
+        # (hidden for the session once acknowledged). TODO(decision): a unit in force from the
+        # board with none here (a fresh computer) raises no banner, only the hand menu says so.
         state["board_in_force"] = [] if self._kept_over_board else [
             unit for unit, u in state["units"].items()
             if u["in_force"] == "board" and u["computer"] is not None]
