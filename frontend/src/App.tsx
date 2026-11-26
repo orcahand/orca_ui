@@ -18,7 +18,7 @@ import { MotorsView } from './components/views/MotorsView'
 import { PosesView } from './components/views/PosesView'
 import { SetupView } from './components/views/SetupView'
 import { SetupTabs } from './components/setup/SetupTabs'
-import { VisualCalibrationView } from './components/visual/VisualCalibrationView'
+import { RigHandsView } from './components/visual/RigHandsView'
 import { TeleopView } from './components/views/TeleopView'
 import { StudyView } from './components/views/StudyView'
 import { useAppStore, useResearchUi } from './state/appStore'
@@ -86,8 +86,8 @@ export default function App() {
       <ErrorBanner />
       {!booting && <HandNotices />}
       {view === 'visual-calibration' ? (
-        // The camera needs no hand: reachable while booting too.
-        <VisualCalibrationView />
+        // The rig needs no hand: reachable while booting too.
+        <RigHandsView />
       ) : view === 'study' && research ? (
         // The study runs on its own server: reachable without a hand session.
         <StudyView />

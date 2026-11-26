@@ -1,0 +1,325 @@
+// Setup › Rig & hands: the camera rig and the hands measured on it. Two stations always in view
+// (the rig: calibrated, due, last check, drift; the hand: its state), one screen with whatever needs
+// doing now, and every step on its own in the Debug steps drawer (VisualCalibrationView, unchanged
+// step pages). The page opens on the rig when it wants doing, else on the hand.
+
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useAppStore } from "../../state/appStore";
+import { isOperationActive, useOperationStore } from "../../state/operationStore";
+import { SetupTabs } from "../setup/SetupTabs";
+import { usePageVisible } from "../common/usePageVisible";
+import { DebugDrawer } from "./DebugDrawer";
+import { HandPrepare, HandRunning, startBlocked, Verdict } from "./HandScreen";
+import { visualApi, type ChainSummary, type HandChain, type RigInfo } from "./api";
+import { STEPS, type StepId } from "./instructions";
+import { useHandChain, useHandRun } from "./MeasureJointRanges";
+import { useRigMissing } from "./missing";
+import { clearPrep, store, stored, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
+import {
+  chainProgress,
+  duration,
+  opensOn,
+  rigNeedsWork,
+  rigStation,
+  verdictOf,
+  type Screen,
+  type Station,
+} from "./rigHandsModel";
+import { Pill } from "./rigHandsUi";
+import { RigScreen } from "./RigScreen";
+import { VisualCalibrationView } from "./VisualCalibrationView";
+import "./rigHands.css";
+
+const CHAIN_SEEN_KEY = "orca-ui.visual-calibration.chain-seen"; // the one button's run whose verdict was closed
+const RUNNING_WORD: Record<string, string> = {
+  calibrate: "Calibrating",
+  measure: "Measuring",
+  write: "Writing",
+  check: "Checking",
+};
+const RIG_SEEN_KEY = "orca-ui.rig-hands.rig-seen"; // the rig calibration whose result was closed
+
+/** A chain that ended without its summary (the summary failed): its verdict from its own state. */
+function fallbackSummary(chain: HandChain): ChainSummary {
+  const step = chain.steps?.find((s) => s.name === chain.failed_step);
+  const of = (name: string) => chain.steps?.find((s) => s.name === name);
+  return {
+    verdict: chain.state === "stopped" ? "stopped" : chain.state === "done" ? "pass" : "fail",
+    failed_step: chain.failed_step ?? null,
+    reason: chain.reason ?? null,
+    next: step ? `${step.label}: ${chain.reason ?? chain.state}.` : (chain.reason ?? `The steps ${chain.state}.`),
+    results: null,
+    missing: [],
+    recorded: [],
+    board: { state: of("write")?.state ?? "todo", reason: of("write")?.reason ?? null },
+    check: { state: of("check")?.state ?? "todo", reason: of("check")?.reason ?? null },
+  };
+}
+
+function StationButton({
+  n,
+  title,
+  station,
+  current,
+  onClick,
+}: {
+  n: number;
+  title: ReactNode;
+  station: Station;
+  current: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button className={`rh-station${current ? " current" : ""}`} data-tone={station.tone} onClick={onClick}>
+      <span className="rh-station-num">{n}</span>
+      <span className="rh-station-body">
+        <span className="rh-station-title">
+          {title} <Pill tone={station.tone}>{station.word}</Pill>
+        </span>
+        {station.meta && <span className="rh-station-meta">{station.meta}</span>}
+      </span>
+    </button>
+  );
+}
+
+export function RigHandsView() {
+  const visible = usePageVisible();
+  const missing = useRigMissing((s) => s.missing);
+  const handId = useAppStore((s) => s.handInfo?.hand?.id ?? null);
+  const op = useOperationStore((s) => s.operation);
+  const [rig, setRig] = useState<RigInfo | null>(null);
+  const [rigError, setRigError] = useState<string | null>(null);
+  useEffect(() => {
+    visualApi.rig().then(setRig, (e: Error) => setRigError(e.message));
+  }, []);
+
+  const rigStatus = useRigStatus();
+  const { status } = rigStatus;
+  const rigChain = useRigChain(visible);
+  const [chain, refreshChain] = useHandChain(visible);
+  const [run, refreshRun] = useHandRun(visible);
+  const [screen, setScreen] = useState<Screen | null>(null);
+  const [debugStep, setDebugStep] = useState<StepId | null>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [chainSeen, setChainSeen] = useState<number | null>(() => stored<number | null>(CHAIN_SEEN_KEY, null));
+  const [rigSeen, setRigSeen] = useState<number | null>(() => stored<number | null>(RIG_SEEN_KEY, null));
+
+  // Opened on whatever runs, else the rig when it wants doing, else the hand; once, then the operator's.
+  const opening = rigChain.available === null ? null : opensOn(status, chain, rigChain.chain);
+  useEffect(() => {
+    if (screen === null && (opening !== null || rigStatus.unread)) setScreen(opening ?? "rig");
+  }, [screen, opening, rigStatus.unread]);
+  const shown: Screen = screen ?? "rig";
+
+  // Running until its verdict is made (the state turns before the summary is written).
+  const handRunning = !!chain && chain.state !== "idle" && !chain.ended;
+  const rigRunning = rigChain.chain?.state === "running";
+  const verdictShown = !!chain?.ended && chain.started !== chainSeen;
+  const summary = chain ? (chain.summary ?? fallbackSummary(chain)) : null;
+  const [prepEpoch, setPrepEpoch] = useState(0); // a new one starts the hand's list again
+  useEffect(() => {
+    if (!rigRunning) rigStatus.refresh(); // a calibration that ended: its dates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rigRunning]);
+  const [tt, setTt] = useTurntable(visible && shown === "hand" && !debugStep && !verdictShown, handRunning ? 1000 : 1500);
+  // On the hand screen the plate is connected read-only (torque off), so its angle is known.
+  const ttConnected = tt?.connected ?? null;
+  useEffect(() => {
+    if (shown === "hand" && ttConnected === false && !handRunning) visualApi.connect(false).then(setTt, () => undefined);
+  }, [shown, ttConnected, handRunning, setTt]);
+
+  const closeVerdict = () => {
+    setChainSeen(chain?.started ?? null);
+    store(CHAIN_SEEN_KEY, chain?.started ?? null);
+  };
+  const closeRig = (started: number | null) => {
+    setRigSeen(started);
+    store(RIG_SEEN_KEY, started);
+  };
+  const openStep = useCallback((step: StepId) => {
+    setDrawer(false);
+    setDebugStep(step);
+  }, []);
+  // The tower goes on the plate for a check or a calibration: the hand's ticks start again after.
+  const checkRig = () => {
+    clearPrep();
+    setPrepEpoch((n) => n + 1);
+    rigStatus.check();
+  };
+  const refreshHand = () => {
+    refreshChain();
+    refreshRun();
+  };
+
+  const rigBusy =
+    handRunning || run?.state === "running"
+      ? "A hand is being measured on the rig: check or calibrate the rig once that has ended."
+      : null;
+  const rig1 = rigStation(status, rigChain.chain, run?.state === "running" ? run.progress?.drift : null);
+  const hand2: Station = (() => {
+    if (handRunning && chain) {
+      const p = chainProgress(chain, run?.state === "running" ? run : null, isOperationActive(op) ? op : null, Date.now() / 1000);
+      return {
+        tone: "run",
+        word: RUNNING_WORD[p.step?.name ?? ""] ?? "Starting",
+        meta: [p.poses ? `pose ${p.poses.taken} of ${p.poses.total}` : p.step?.label, p.leftS !== null ? `about ${duration(p.leftS)} left` : ""]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }
+    if (verdictShown && chain && summary) {
+      const v = verdictOf(summary);
+      return { tone: v.tone, word: v.word.toLowerCase().replace(/^./, (c) => c.toUpperCase()), meta: `hand ${chain.hand}` };
+    }
+    return { tone: "idle", word: "Not started", meta: "next: put the hand on the plate" };
+  })();
+
+  const stopChain = () => {
+    visualApi
+      .handChainStop()
+      .catch(() => undefined)
+      .finally(refreshHand);
+  };
+
+  const debugTitle = debugStep ? STEPS.find((s) => s.id === debugStep)?.title : null;
+  const blocked = startBlocked(chain, run, rigRunning, op);
+  const rigNote =
+    status && rigNeedsWork(status)
+      ? !status.calibrated_at
+        ? "The rig is not calibrated."
+        : status.due
+          ? "The rig calibration is due."
+          : "The last rig check warned."
+      : null;
+
+  return (
+    <>
+      <SetupTabs />
+      <section className="rh">
+        <div className="rh-stations">
+          <StationButton
+            n={1}
+            title="Rig"
+            station={rig1}
+            current={!debugStep && shown === "rig"}
+            onClick={() => {
+              setDebugStep(null);
+              setScreen("rig");
+            }}
+          />
+          <StationButton
+            n={2}
+            title={
+              <>
+                Hand {(chain?.state === "running" ? chain.hand : handId) && <span className="rh-num">{chain?.state === "running" ? chain.hand : handId}</span>}
+              </>
+            }
+            station={hand2}
+            current={!debugStep && shown === "hand"}
+            onClick={() => {
+              setDebugStep(null);
+              setScreen("hand");
+            }}
+          />
+          <button className="rh-debug-btn" onClick={() => setDrawer(true)} title="Every step on its own, for debugging">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z" />
+            </svg>
+            Debug steps
+          </button>
+        </div>
+
+        {missing && (
+          <div className="rh-note err" role="alert">
+            <span className="rh-note-ic">✕</span>
+            <div>
+              <b>Missing on this computer.</b> {missing.message} Then restart orca-ui and reload this page.
+            </div>
+          </div>
+        )}
+        {rigError && !missing && (
+          <div className="rh-note err" role="alert">
+            <span className="rh-note-ic">✕</span>
+            <div>The rig can’t be read: {rigError}</div>
+          </div>
+        )}
+
+        {debugStep ? (
+          <div className="rh-debug-bar">
+            <button className="btn btn-secondary btn-sm" onClick={() => setDebugStep(null)}>
+              ← Rig &amp; hands
+            </button>
+            <span>
+              Debug step: <b>{debugTitle}</b>. The big buttons on Rig &amp; hands run these for you.
+            </span>
+            <button className="rh-link" onClick={() => setDrawer(true)}>
+              All steps
+            </button>
+          </div>
+        ) : shown === "rig" ? (
+          <RigScreen
+            rig={rig}
+            status={status}
+            unread={rigStatus.unread}
+            check={checkRig}
+            checking={rigStatus.checking}
+            checkError={rigStatus.checkError}
+            rigBusy={rigBusy}
+            chain={rigChain.chain}
+            chainAvailable={rigChain.available}
+            refreshChain={() => {
+              rigChain.refresh();
+              rigStatus.refresh();
+            }}
+            seen={rigSeen}
+            onSeen={(started) => {
+              closeRig(started);
+              rigStatus.refresh();
+            }}
+            onMeasure={() => setScreen("hand")}
+            onDebug={() => setDrawer(true)}
+          />
+        ) : handRunning && chain ? (
+          <HandRunning chain={chain} run={run} rig={rig} tt={tt} op={op} onStop={stopChain} />
+        ) : verdictShown && chain ? (
+          <Verdict
+            chain={chain}
+            summary={summary!}
+            onNext={() => {
+              closeVerdict();
+              clearPrep();
+            }}
+            onDebug={(step) => {
+              closeVerdict();
+              openStep(step);
+            }}
+          />
+        ) : (
+          <HandPrepare
+            key={prepEpoch}
+            rig={rig}
+            tt={tt}
+            setTt={setTt}
+            blocked={blocked}
+            rigNote={rigNote}
+            onStarted={refreshHand}
+            onDebug={openStep}
+            onRig={() => setScreen("rig")}
+          />
+        )}
+      </section>
+      {debugStep && <VisualCalibrationView key={debugStep} initialStep={debugStep} />}
+      <DebugDrawer
+        open={drawer}
+        onClose={() => setDrawer(false)}
+        onOpen={openStep}
+        rig={rig}
+        status={status}
+        run={run}
+        check={checkRig}
+        checking={rigStatus.checking}
+        checkBlocked={rigBusy}
+      />
+    </>
+  );
+}

@@ -12,25 +12,30 @@ scripts for it:
 - `setup_rig.sh`: sets this computer up for the rig.
 - `rig-console.sh`: starts the console on that orca_core.
 
-Setup › Visual calibration opens with "Check this computer" (orca_core's rig doctor). A dependency
-the console's Python lacks is named at the top of the page, with its fix.
+Setup › Rig & hands opens on the rig when its calibration is due (or never made, or its last check
+warned), else on the hand. "Check this computer" (orca_core's rig doctor) is in the Debug steps
+drawer, with every step on its own. A dependency the console's Python lacks is named at the top of
+the page, with its fix.
 
-The hand steps, per hand: "Mount the hand" (park, swap the tower for the hand), "Connect the hand",
-then one button, "Calibrate, measure, write, check" (`/api/visual-calibration/hand-chain`,
-`orca_ui/hand/hand_chain.py`): the console's calibrate operation, the hand run, the board_write
-operation and the camera check (`run_hand --check`), in that order, then a window with the results.
+The hand, per hand: a list to go down (park the plate, the tower off, the hand mounted with its
+thumb side toward camera A, slack in the cables, the hand connected; the console ticks the first and
+the last, the assembler the three between, and Start waits for all five), then one button, "Start
+measuring" (`/api/visual-calibration/hand-chain`, `orca_ui/hand/hand_chain.py`): the console's
+calibrate operation, the hand run, the board_write operation and the camera check (`run_hand
+--check`), in that order, then the verdict on the page.
 A failed step ends the chain, saying which and why; Stop and E-STOP end it with its running step (a
-board write already writing is left to end, about a second, and the window says what it did; one
+board write already writing is left to end, about a second, and the verdict says what it did; one
 still starting is stopped before it lets go of the port, writing nothing), and one pressed while the
 button is starting refuses the start. Every step works on the hand the chain
 was started for: another hand connected ends the chain, torque off, and its board is not written.
-The motor calibration must calibrate every finger joint. The window at the end names one of five
-verdicts: PASSED (every joint measured, the board written, the check passed), SET ASIDE (joints not
+The motor calibration must calibrate every finger joint. The verdict at the end is one of five:
+PASSED (every joint measured, the board written, the check passed), SET ASIDE (joints not
 measured), BOARD NOT WRITTEN (the write was skipped: no firmware checkout, a plain adapter, a board
 firmware before 4; it says how to fix it), FAILED (a step failed, named with why) and STOPPED (Stop or
 E-STOP). The check needs all 6 poses solved well (a pose that is not is taken
-again, up to twice) and the measurement's ranges in force. Each step keeps its own button after it
-(Calibrate, Measure, Results, Write to board, Check with the cameras), for running one again. Write
+again, up to twice) and the measurement's ranges in force. Each step keeps its own page in the Debug
+steps drawer (Calibrate, Measure, Results, Write to board, Check with the cameras), for running one
+again; a FAILED verdict opens the step that failed. Write
 to board refuses ranges that a successful run of the hand did not record (`service.board_write_guard`),
 and replaces newer ranges on the board only after the operator confirms (`replace_newer`); the line
 under it says whether what the board held was read at connect, is the copy last read (with its

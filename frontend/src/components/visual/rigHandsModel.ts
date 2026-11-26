@@ -1,0 +1,326 @@
+// What the Rig & hands page shows, worked out from the backend's state: no React, no fetching, so
+// scripts/rig-hands.test.mjs runs it under plain node. The rig: calibrated, due, its last quick check
+// and the save gate of a new calibration. The hand: the prepare list, the one button's progress by
+// step with the time left, and the verdict at its end.
+
+import type { BoardEntry, OperationSnapshot } from "../../api/types";
+import { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX } from "./solve.ts";
+import type {
+  ChainStep,
+  ChainSummary,
+  HandChain,
+  HandRun,
+  RigChain,
+  RigChainSummary,
+  RigCheck,
+  RigGate,
+  RigStatus,
+  RunDrift,
+} from "./api";
+
+export type Tone = "ok" | "warn" | "err" | "run" | "idle";
+export type Screen = "rig" | "hand";
+
+// The save gate (solve.ts): green under 1.0 px, amber 1.0 to 1.6 px, blocked over 1.6 px or when a
+// camera's precision is worse than ±0.5 mm or ±0.2°.
+export { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX } from "./solve.ts";
+export const PRECISION_MM = 0.5;
+export const PRECISION_DEG = 0.2;
+
+export interface Gate {
+  tone: "ok" | "warn" | "err" | "idle";
+  word: string;
+  why: string | null; // what blocks saving
+}
+
+/** A camera's precision within the gate's limits (unknown is not). */
+export function precisionOk(p: { mm: number | null; deg: number | null }): boolean {
+  return p.mm !== null && p.deg !== null && p.mm <= PRECISION_MM && p.deg <= PRECISION_DEG;
+}
+
+/** The gate as the backend judged it (its blocks), else from the numbers. */
+export function gateOf(g: RigGate | null | undefined): Gate {
+  if (g?.blocks?.length) return { tone: "err", word: "blocked", why: g.blocks.join("; ") };
+  if (g?.verdict === "warn") return { tone: "warn", word: "usable", why: null };
+  if (g?.verdict === "ok") return { tone: "ok", word: "good", why: null };
+  const worse = Object.entries(g?.precision ?? {})
+    .filter(([, p]) => !precisionOk(p))
+    .map(([c, p]) =>
+      p.mm === null || p.deg === null
+        ? `camera ${c.toUpperCase()}'s precision is unknown`
+        : `camera ${c.toUpperCase()} is only good to ±${p.mm.toFixed(1)} mm / ±${p.deg.toFixed(2)}°`,
+    );
+  if (worse.length) return { tone: "err", word: "blocked", why: `${worse.join(", ")} (limit ±${PRECISION_MM} mm / ±${PRECISION_DEG}°)` };
+  const fit = g?.fit_px ?? null;
+  if (fit === null) return { tone: "idle", word: "no fit yet", why: null };
+  if (fit > FIT_MAX_PX) return { tone: "err", word: "blocked", why: `the fit, ${fit.toFixed(2)} px, is over ${FIT_MAX_PX} px` };
+  if (fit >= FIT_GOOD_PX) return { tone: "warn", word: "usable", why: null };
+  return { tone: "ok", word: "good", why: null };
+}
+
+const RIG_VERDICTS: Record<RigChainSummary["verdict"], { word: string; tone: Tone; mark: string }> = {
+  saved: { word: "SAVED", tone: "ok", mark: "✓" },
+  saved_with_warning: { word: "SAVED, WITH A WARNING", tone: "warn", mark: "!" },
+  not_saved: { word: "NOT SAVED", tone: "err", mark: "✕" },
+  failed: { word: "FAILED", tone: "err", mark: "✕" },
+  stopped: { word: "STOPPED", tone: "idle", mark: "■" },
+};
+
+export function rigVerdictOf(s: RigChainSummary) {
+  return RIG_VERDICTS[s.verdict] ?? RIG_VERDICTS.failed;
+}
+
+/** The connected hand's one button summary as one of the five verdicts. */
+export function verdictOf(s: ChainSummary): { word: string; tone: Tone; mark: string } {
+  if (s.verdict === "pass") return s.missing.length ? { word: "SET ASIDE", tone: "warn", mark: "!" } : { word: "PASSED", tone: "ok", mark: "✓" };
+  if (s.verdict === "not_written") return { word: "BOARD NOT WRITTEN", tone: "err", mark: "✕" };
+  if (s.verdict === "stopped") return { word: "STOPPED", tone: "idle", mark: "■" };
+  return { word: "FAILED", tone: "err", mark: "✕" };
+}
+
+/** The quick check's warnings count only while they are about the calibration in force. */
+function checkWarns(status: RigStatus): boolean {
+  const last = status.last_check;
+  return !!last && !last.stale && last.warnings.length > 0;
+}
+
+/** Whether the rig wants doing before a hand: never calibrated, due, or a check that warned. */
+export function rigNeedsWork(status: RigStatus): boolean {
+  return !status.calibrated_at || status.due || checkWarns(status);
+}
+
+/** The screen the page opens on: whatever runs, else the rig when it needs doing, else the hand.
+ * null until the rig's status is known. */
+export function opensOn(
+  status: RigStatus | null,
+  hand: HandChain | null,
+  rig: RigChain | null,
+): Screen | null {
+  if (rig?.state === "running") return "rig";
+  if (hand?.state === "running") return "hand";
+  if (!status) return null;
+  return rigNeedsWork(status) ? "rig" : "hand";
+}
+
+export interface Station {
+  tone: Tone;
+  word: string;
+  meta: string;
+}
+
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+
+const DAY_WORD: Record<number, string> = { [-1]: "yesterday", 0: "today", 1: "tomorrow" };
+
+/** The date only, as plainly as it can be said: today, tomorrow, Mon 30 Nov. */
+export function whenDay(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return "–";
+  const days = Math.round((new Date(iso).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86_400_000);
+  return DAY_WORD[days] ?? day(iso);
+}
+
+/** A date and time: today 17:16, yesterday 09:02, Mon 30 Nov 10:00. */
+export function when(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return "–";
+  return `${whenDay(iso, now)} ${new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+/** The rig's tile in the station bar. */
+export function rigStation(
+  status: RigStatus | null,
+  chain: RigChain | null,
+  drift: RunDrift | null | undefined,
+  now = new Date(),
+): Station {
+  if (chain?.state === "running") {
+    const step = chain.steps?.find((s) => s.state === "running");
+    const p = chain.progress;
+    return {
+      tone: "run",
+      word: "Calibrating",
+      meta: [step?.label ?? "starting", p?.of && p.stop ? `stop ${p.stop} of ${p.of}` : ""].filter(Boolean).join(" · "),
+    };
+  }
+  if (!status) return { tone: "idle", word: "…", meta: "" };
+  if (!status.calibrated_at) return { tone: "err", word: "Not calibrated", meta: "put the tower on the plate and calibrate" };
+  const cal = `calibrated ${when(status.calibrated_at, now)}`;
+  if (status.due) return { tone: "warn", word: "Due", meta: `${cal} · due since ${whenDay(status.due_at, now)}` };
+  if (checkWarns(status)) return { tone: "warn", word: "Check warned", meta: status.last_check!.warnings.join("; ") };
+  if (drift?.warning) return { tone: "warn", word: "Drifting", meta: drift.warning };
+  const last = status.last_check && !status.last_check.stale ? ` · checked ${when(status.last_check.at, now)}` : "";
+  return { tone: "ok", word: "Ready", meta: `${cal} · due ${whenDay(status.due_at, now)}${last}` };
+}
+
+// ---- the hand
+
+export type PrepId = "parked" | "tower" | "mount" | "cables" | "connected";
+export const PREP: PrepId[] = ["parked", "tower", "mount", "cables", "connected"];
+export const MANUAL: PrepId[] = ["tower", "mount", "cables"];
+
+/** What is left to tick before Start. */
+export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
+  return PREP.filter((p) => !done[p]);
+}
+
+/** The boards that may be the hand: identified hand boards, never the turntable's. */
+export function handBoards(boards: BoardEntry[], rigDevices: string[]): BoardEntry[] {
+  const rig = new Set(rigDevices);
+  return boards.filter((b) => b.kind === "oh_board" && !rig.has(b.device) && !b.ports.some((p) => rig.has(p)));
+}
+
+/** Whether the plate is parked for the swap: its angle read back at the swap angle. */
+export function parkedAt(angle: number | null | undefined, swap: number, tolerance = 2): boolean {
+  return angle !== null && angle !== undefined && Math.abs(angle - swap) <= tolerance;
+}
+
+/** Minutes each of the one button's steps takes, about (the run's own estimate replaces measure's). */
+export const CHAIN_MINUTES: Record<string, number> = { calibrate: 4, measure: 65, write: 1, check: 5 };
+export const CHAIN_TOTAL_MIN = Object.values(CHAIN_MINUTES).reduce((a, b) => a + b, 0);
+
+export interface Segment {
+  name: string;
+  label: string;
+  state: ChainStep["state"];
+  frac: number; // 0..1 of the step done
+  minutes: number; // its share of the bar
+}
+
+export interface ChainProgress {
+  segments: Segment[];
+  step: ChainStep | null; // the one running
+  leftS: number | null; // the whole chain's, about
+  poses: { taken: number; total: number } | null; // the run of the step running
+}
+
+/** The poses of a hand run: every block's taken and total, summed. */
+export function posesOf(run: HandRun | null): { taken: number; total: number } | null {
+  const blocks = run?.progress?.steps.filter((s) => s.poses) ?? [];
+  const total = blocks.reduce((n, s) => n + (s.poses ?? 0), 0);
+  return total ? { taken: blocks.reduce((n, s) => n + (s.taken ?? 0), 0), total } : null;
+}
+
+/** The one button's progress by step, with the time left: a run step from its poses and the run's
+ * own estimate, the calibration from its operation, the rest from their usual minutes. `now`: s. */
+export function chainProgress(
+  chain: HandChain,
+  run: HandRun | null,
+  op: Pick<OperationSnapshot, "kind" | "progress"> | null,
+  now: number,
+): ChainProgress {
+  let leftS = 0;
+  let poses: ChainProgress["poses"] = null;
+  const running = chain.steps?.find((s) => s.state === "running") ?? null;
+  const segments = (chain.steps ?? []).map((s): Segment => {
+    const minutes = CHAIN_MINUTES[s.name] ?? 1;
+    const nominal = minutes * 60;
+    if (s.state === "done" || s.state === "skipped") return { name: s.name, label: s.label, state: s.state, frac: 1, minutes };
+    if (s.state !== "running") {
+      if (s.state === "todo") leftS += nominal;
+      return { name: s.name, label: s.label, state: s.state, frac: 0, minutes };
+    }
+    const elapsed = s.started ? Math.max(0, now - s.started) : 0;
+    let frac = Math.min(0.95, elapsed / nominal);
+    let left = Math.max(0, nominal - elapsed);
+    const kind = s.name === "check" ? "check" : "measure";
+    if ((s.name === "measure" || s.name === "check") && run?.state === "running" && (run.kind ?? "measure") === kind) {
+      poses = posesOf(run);
+      if (poses) frac = poses.taken / poses.total;
+      left = run.progress?.eta_s ?? nominal * (1 - frac);
+    } else if (s.name === "calibrate" && op?.kind === "calibrate" && op.progress !== null) {
+      frac = op.progress;
+      left = nominal * (1 - frac);
+    }
+    leftS += left;
+    return { name: s.name, label: s.label, state: s.state, frac: Math.max(0, Math.min(1, frac)), minutes };
+  });
+  return { segments, step: running, leftS: chain.state === "running" ? Math.round(leftS) : null, poses };
+}
+
+/** "31 min", "45 s", "1 h 14 min". */
+export function duration(s: number | null | undefined): string {
+  if (s === null || s === undefined) return "–";
+  if (s < 90) return `${Math.max(0, Math.round(s))} s`;
+  const m = Math.round(s / 60);
+  return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/** A duration as a big number and its unit: [31, "min"], [45, "s"], ["1 h 14", "min"]. */
+export function durationParts(s: number | null | undefined): [string, string] {
+  if (s === null || s === undefined) return ["–", ""];
+  if (s < 90) return [String(Math.max(0, Math.round(s))), "s"];
+  const m = Math.round(s / 60);
+  return m < 90 ? [String(m), "min"] : [`${Math.floor(m / 60)} h ${m % 60}`, "min"];
+}
+
+/** A wall-clock time from epoch seconds: 19:07. */
+export function clock(epochS: number): string {
+  return new Date(epochS * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** The stop the plate is at (index into `stops`), within `tolerance` degrees; null between stops. */
+export function stopAt(stops: number[], angle: number | null | undefined, tolerance = 1.5): number | null {
+  if (angle === null || angle === undefined) return null;
+  const i = stops.findIndex((s) => Math.abs(s - angle) <= tolerance);
+  return i < 0 ? null : i;
+}
+
+export interface Drift {
+  tone: "ok" | "warn" | "idle";
+  title: string;
+  text: string;
+}
+
+/** The run's fit over time, warn only: the cameras or the hand moving shows as a rise. */
+export function driftOf(d: RunDrift | null | undefined): Drift | null {
+  if (!d) return null;
+  if (d.baseline_px === null || d.current_px === null)
+    return {
+      tone: "idle",
+      title: "Camera fit",
+      text: `${d.poses} pose${d.poses === 1 ? "" : "s"} solved so far; the trend starts after ${d.window}.`,
+    };
+  const now = `${d.current_px.toFixed(2)} px now, ${d.baseline_px.toFixed(2)} px at the start`;
+  if (d.warning) return { tone: "warn", title: "Camera fit rising", text: `${now}. ${d.warning}` };
+  return { tone: "ok", title: "Camera fit steady", text: `${now}. A jump here means a camera or the hand moved.` };
+}
+
+/** The fit residuals as a line in a `w` × `h` box (y down), with the baseline's height; null
+ * residuals (suspect poses) are left out. */
+export function trendLine(
+  fits: (number | null)[],
+  baseline: number | null,
+  w: number,
+  h: number,
+): { points: string; baseY: number | null; max: number } | null {
+  const pts = fits.map((v, i) => [i, v] as const).filter((p): p is readonly [number, number] => p[1] !== null);
+  if (pts.length < 2) return null;
+  const max = Math.max(...pts.map((p) => p[1]), baseline ?? 0) * 1.25 || 1;
+  const x = (i: number) => (fits.length > 1 ? (i / (fits.length - 1)) * w : 0);
+  const y = (v: number) => h - (v / max) * h;
+  return {
+    points: pts.map(([i, v]) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" "),
+    baseY: baseline === null ? null : y(baseline),
+    max,
+  };
+}
+
+/** A quick check's numbers in a few words: B against A (deg, mm), each camera's tiles reprojected (px). */
+export function checkText(c: RigCheck): string {
+  const [a, b] = c.pair ?? ["a", "b"];
+  const px = [a, b].map((k) => `${k.toUpperCase()} ${c.reprojection_px[k]?.toFixed(1) ?? "–"}`).join(" · ");
+  return `${b.toUpperCase()} vs ${a.toUpperCase()} ${c.rotation_deg.toFixed(2)}° · ${c.translation_mm.toFixed(1)} mm · tiles ${px} px`;
+}
+
+/** A hand run's fit residual: where it started, where it is now (warn only). */
+export function driftText(d: RunDrift | null | undefined): string {
+  if (!d) return "";
+  if (d.baseline_px === null)
+    return `fit ${d.current_px?.toFixed(1) ?? "–"} px over ${d.poses} poses (a baseline after ${d.window} good ones)`;
+  return `fit ${d.baseline_px.toFixed(1)} px at the start, ${d.current_px?.toFixed(1) ?? "–"} px over the last ${d.window} poses`;
+}
+
+/** The camera exposure as the rig config gives it (in 100 µs, 300 = 30 ms), in ms. */
+export function exposureMs(v: number): string {
+  return `${Math.round(v / 10)} ms`;
+}

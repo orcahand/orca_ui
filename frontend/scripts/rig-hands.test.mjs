@@ -1,0 +1,142 @@
+// What the Rig & hands page decides from the backend's state (src/components/visual/rigHandsModel.ts),
+// under node's own test runner: npm test. The save gate, which screen the page opens on, what
+// gates Start, the five verdicts and the one button's progress.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  chainProgress,
+  gateOf,
+  handBoards,
+  opensOn,
+  parkedAt,
+  prepLeft,
+  rigStation,
+  rigVerdictOf,
+  stopAt,
+  trendLine,
+  verdictOf,
+} from '../src/components/visual/rigHandsModel.ts'
+
+const status = (over = {}) => ({
+  calibrated_at: '2026-11-26T17:16:00',
+  recalibrate_every_days: 4,
+  due_at: '2026-11-30T17:16:00',
+  due: false,
+  last_check: null,
+  thresholds_on: false,
+  ...over,
+})
+const check = (warnings, stale = false) => ({
+  at: '2026-11-26T17:40:00',
+  target: 'tower',
+  rotation_deg: 0.03,
+  translation_mm: 0.2,
+  reprojection_px: { a: 0.6, b: 0.7 },
+  thresholds: 'off',
+  warnings,
+  stale,
+})
+
+test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poor camera', () => {
+  const g = (fit_px, precision = { a: { mm: 0.1, deg: 0.04 }, b: { mm: 0.1, deg: 0.04 } }) => gateOf({ fit_px, precision })
+  assert.equal(g(0.99).tone, 'ok')
+  assert.equal(g(1.0).tone, 'warn')
+  assert.equal(g(1.6).tone, 'warn')
+  assert.equal(g(1.61).tone, 'err')
+  assert.match(g(1.61).why, /over 1\.6 px/)
+  assert.equal(g(0.8, { a: { mm: 0.6, deg: 0.04 } }).tone, 'err')
+  assert.equal(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).tone, 'err')
+  assert.match(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).why, /camera B/)
+  assert.equal(g(0.8, { a: { mm: null, deg: null } }).tone, 'err') // a precision that isn't finite
+  // The backend's own judgement (visual_calibration.save_gate) wins.
+  const blocked = gateOf({ verdict: 'block', fit_px: 0.9, blocks: ['the solve reports no camera precision'], precision: {} })
+  assert.equal(blocked.why, 'the solve reports no camera precision')
+  assert.equal(gateOf({ verdict: 'warn', fit_px: 1.2, blocks: [], warnings: ['usable'], precision: {} }).tone, 'warn')
+  assert.equal(gateOf(null).tone, 'idle')
+})
+
+test('the page opens on what runs, else on the rig when it wants doing, else on the hand', () => {
+  assert.equal(opensOn(null, null, null), null)
+  assert.equal(opensOn(status(), null, null), 'hand')
+  assert.equal(opensOn(status({ due: true }), null, null), 'rig')
+  assert.equal(opensOn(status({ calibrated_at: null, due: true }), null, null), 'rig')
+  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm']) }), null, null), 'rig')
+  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm'], true) }), null, null), 'hand') // an older calibration's
+  assert.equal(opensOn(status({ due: true }), { state: 'running' }, null), 'hand')
+  assert.equal(opensOn(status(), { state: 'running' }, { state: 'running' }), 'rig')
+})
+
+test('the rig station says due, not calibrated or ready', () => {
+  const now = new Date('2026-11-27T09:00:00')
+  assert.equal(rigStation(status(), null, null, now).tone, 'ok')
+  assert.equal(rigStation(status({ due: true }), null, null, now).word, 'Due')
+  assert.equal(rigStation(status({ calibrated_at: null }), null, null, now).tone, 'err')
+  assert.equal(rigStation(status(), null, { warning: 'fit up 40%' }, now).tone, 'warn')
+  const running = { state: 'running', steps: [{ name: 'camera_sweep', label: 'Camera sweep', state: 'running' }], progress: { stop: 14, of: 22, angle: 198 } }
+  assert.equal(rigStation(status({ due: true }), running, null, now).meta, 'Camera sweep · stop 14 of 22')
+})
+
+test('Start waits for every item: the three manual ticks and the two the console ticks', () => {
+  assert.deepEqual(prepLeft({ parked: true, connected: true }), ['tower', 'mount', 'cables'])
+  assert.deepEqual(prepLeft({ parked: true, tower: true, mount: true, cables: true }), ['connected'])
+  assert.deepEqual(prepLeft({ parked: true, tower: true, mount: true, cables: true, connected: true }), [])
+  assert.equal(parkedAt(180.6, 180), true)
+  assert.equal(parkedAt(170, 180), false)
+  assert.equal(parkedAt(null, 180), false)
+})
+
+test('the turntable board is never offered as the hand', () => {
+  const b = (device, ports, kind = 'oh_board') => ({ device, ports, kind, side: 'right', hand_id: null, serial: null, board_id: null, model_name: null, busy: false, held_by_console: false })
+  const boards = [b('/dev/cu.usbmodem4', ['/dev/cu.usbmodem4']), b('/dev/cu.usbmodem1101', ['/dev/cu.usbmodem1101']), b('/dev/cu.usbserial', [], 'motor_adapter')]
+  assert.deepEqual(handBoards(boards, ['/dev/cu.usbmodem1101']).map((x) => x.device), ['/dev/cu.usbmodem4'])
+})
+
+test('the five verdicts, and the rig calibration\'s', () => {
+  const s = (verdict, missing = []) => ({ verdict, missing })
+  assert.equal(verdictOf(s('pass')).word, 'PASSED')
+  assert.equal(verdictOf(s('pass', ['ring_abd'])).word, 'SET ASIDE')
+  assert.equal(verdictOf(s('not_written')).word, 'BOARD NOT WRITTEN')
+  assert.equal(verdictOf(s('fail')).word, 'FAILED')
+  assert.equal(verdictOf(s('stopped')).word, 'STOPPED')
+  assert.equal(rigVerdictOf({ verdict: 'saved_with_warning' }).tone, 'warn')
+  assert.equal(rigVerdictOf({ verdict: 'failed' }).word, 'FAILED')
+  assert.equal(rigVerdictOf({ verdict: 'not_saved' }).tone, 'err')
+})
+
+test('the one button\'s progress: poses and the run\'s own estimate, the later steps at their usual minutes', () => {
+  const now = 10_000
+  const chain = {
+    state: 'running',
+    steps: [
+      { name: 'calibrate', label: 'Calibrate the motors', state: 'done', started: 100, ended: 320 },
+      { name: 'measure', label: 'Measure joint ranges', state: 'running', started: 400, ended: null },
+      { name: 'write', label: 'Write to board', state: 'todo', started: null, ended: null },
+      { name: 'check', label: 'Check with the cameras', state: 'todo', started: null, ended: null },
+    ],
+  }
+  const run = {
+    state: 'running',
+    kind: 'measure',
+    hand: 'ser-2161',
+    progress: { eta_s: 1860, steps: [{ name: 'short', poses: 72, taken: 41 }, { name: 'check', poses: 25, taken: 0 }, { name: 'ranges' }] },
+  }
+  const p = chainProgress(chain, run, null, now)
+  assert.deepEqual(p.poses, { taken: 41, total: 97 })
+  assert.equal(p.step.name, 'measure')
+  assert.equal(p.leftS, 1860 + 60 + 5 * 60)
+  assert.deepEqual(p.segments.map((s) => Math.round(s.frac * 100)), [100, 42, 0, 0])
+  // The motor calibration from its operation's progress.
+  const cal = chainProgress({ state: 'running', steps: [{ ...chain.steps[0], state: 'running', ended: null }] }, null, { kind: 'calibrate', progress: 0.5 }, now)
+  assert.equal(cal.segments[0].frac, 0.5)
+  assert.equal(cal.leftS, 120)
+})
+
+test('the plate\'s stop and the fit line', () => {
+  assert.equal(stopAt([0, 15, 30], 15.4), 1)
+  assert.equal(stopAt([0, 15, 30], 22), null)
+  assert.equal(trendLine([0.6], 0.6, 400, 80), null)
+  const line = trendLine([0.6, null, 0.8], 0.6, 400, 80)
+  assert.equal(line.points.split(' ').length, 2)
+  assert.ok(line.baseY > 0 && line.baseY < 80)
+})

@@ -5147,7 +5147,7 @@ header .view-tab.active {
 .visual-cal {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   padding: 0;
   height: calc(100vh - 176px);
   min-height: 560px;
@@ -5349,41 +5349,6 @@ header .view-tab.active {
 }
 
 /* The rig's status line above the page (RigStatusLine): grey, amber once due or warned. */
-.visual-cal-status {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 14px;
-  padding: 6px 10px;
-  font-size: 10px;
-  line-height: 1.5;
-  color: var(--dim);
-  border-bottom: 1px solid var(--panel-border-strong);
-  overflow-wrap: anywhere;
-}
-
-.visual-cal-status b {
-  color: var(--muted);
-}
-
-.visual-cal-status.due {
-  color: var(--warn);
-  background: rgb(var(--warn-rgb) / 0.06);
-}
-
-.visual-cal-status .dim {
-  color: var(--dimmer);
-}
-
-.visual-cal-status .err {
-  color: var(--err);
-}
-
-.visual-cal-status .btn {
-  margin-left: auto;
-}
-
 .visual-cal-doctor {
   flex: none;
   padding: 8px 10px;

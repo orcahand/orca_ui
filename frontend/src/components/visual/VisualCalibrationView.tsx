@@ -1,12 +1,12 @@
-// Visual calibration (orca_core VISUAL_CALIBRATION.md): two fixed cameras owned by
+// The step pages of visual calibration (orca_core VISUAL_CALIBRATION.md), each opened on its own
+// from the Rig & hands page's Debug steps drawer (RigHandsView.tsx): two fixed cameras owned by
 // the backend (the page shows its preview; every photo is its stills from both), the
-// plate turning in front of them on the rig's motor. A subroutine of steps
-// in two phases, freely switchable: rig (the calibration object instead of the
+// plate turning in front of them on the rig's motor. The steps, in two phases,
+// freely switchable: rig (the calibration tower instead of the
 // hand: set up, then 1a the camera and 1b the rotation, each a motor sweep
-// through every stop and a solve) and hand (the assemblers' Measure joint ranges:
-// mount the hand on the same connector, connect it, then one button: calibrate the motor
-// stops, the rig's hand run, write to board, the camera check, and a pop-up with the results;
-// each of those also on its own; MeasureJointRanges.tsx). Each step
+// through every stop and a solve) and hand (mount the hand on the same connector, connect it,
+// calibrate the motor stops, the rig's hand run, write to board, the camera check; the one button
+// that chains these is the Rig & hands page's; MeasureJointRanges.tsx). Each step
 // shows what to do as a line drawing of the
 // rig, the plate's stops from above, and both cameras live side by side (A and B, the
 // backend's MJPEG streams) with the tiles the backend finds, where those matter. A step's state comes from its session where the
@@ -21,7 +21,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { SetupTabs } from "../setup/SetupTabs";
 import { api } from "../../api/rest";
 import { useAppStore, useResearchUi } from "../../state/appStore";
 import {
@@ -49,9 +48,7 @@ import {
 import { HandBoard } from "./HandBoard";
 import {
   BoardWrite,
-  ChainPopup,
   CheckResultsView,
-  HandChainPanel,
   calibratedToday,
   runsFor,
   HandCalibrate,
@@ -64,7 +61,6 @@ import {
 } from "./MeasureJointRanges";
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
-import { RigStatusLine } from "./RigStatusLine";
 import { fitOf, savable, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
@@ -77,14 +73,12 @@ import { latest } from "../../state/streamStore";
 const ROTATIONS_KEY = "orca-ui.visual-calibration.rotations"; // also read by the dashboard (RigCamera.tsx)
 const ROTATIONS_MANUAL_KEY = "orca-ui.visual-calibration.rotations-manual";
 const ROTATION_KEY = "orca-ui.visual-calibration.rotation";
-const STEP_KEY = "orca-ui.visual-calibration.wizard-step";
 const CONFIRMED_KEY = "orca-ui.visual-calibration.confirmed";
 const SAVED_KEY = "orca-ui.visual-calibration.saved-sessions";
 const BY_HAND_KEY = "orca-ui.visual-calibration.by-hand";
 const OVERLAY_KEY = "orca-ui.visual-calibration.overlay";
 const MOUNT_HAND_KEY = "orca-ui.visual-calibration.overlay-hand";
 const VIEW_KEY = "orca-ui.visual-calibration.view";
-const CHAIN_SEEN_KEY = "orca-ui.visual-calibration.chain-seen"; // the one button's run whose pop-up was closed
 const SOLVE_JOINTS_KEY = "orca-ui.visual-calibration.solve-joints";
 const SEARCH_EVERY = 5; // solves between the per-finger grid searches
 const ROTATIONS = [0, 90, 180, 270] as const;
@@ -770,7 +764,7 @@ function nearestStep(steps: StepDef[], id: StepId): number {
   return best;
 }
 
-export function VisualCalibrationView() {
+export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) {
   // Each camera's turn. Auto: the backend reads the tower's up from the tiles in its live frames;
   // a click on a turn overrides it, for that camera.
   const [rotations, setRotations] = useState<Record<string, Rotation>>(() =>
@@ -793,10 +787,7 @@ export function VisualCalibrationView() {
     });
   // The live hand-pose estimate and the control sandbox are research extras (--research-ui).
   const shown = useResearchUi() ? STEPS : ASSEMBLER_STEPS;
-  const [stepId, setStepId] = useState<StepId>(() => {
-    const s = stored<StepId>(STEP_KEY, "mount");
-    return STEPS.some((d) => d.id === s) ? s : "mount";
-  });
+  const [stepId, setStepId] = useState<StepId>(initialStep);
   const [confirmed, setConfirmed] = useState<StepId[]>(() =>
     stored<StepId[]>(CONFIRMED_KEY, []),
   );
@@ -864,8 +855,7 @@ export function VisualCalibrationView() {
     store(VIEW_KEY, v);
   };
 
-  // A step that is not on offer (a research extra) shows the nearest one; nothing is saved until
-  // the operator moves, so the stored step comes back once the extras are on.
+  // A step that is not on offer (a research extra) shows the nearest one.
   const index = nearestStep(shown, stepId);
   const step = shown[index];
   const kind = step.sweep ?? null;
@@ -877,20 +867,10 @@ export function VisualCalibrationView() {
   const pageVisible = usePageVisible();
   // The rig's hand run (Measure joint ranges), followed on the hand steps.
   const [handRun, refreshHandRun] = useHandRun(pageVisible);
-  const [applied, setApplied] = useState(0); // calibrations applied on this page: the status line follows
   const { mine: myRun, other: otherRun } = runsFor(handRun, handId);
-  // The one button (calibrate, measure, write, check): its pop-up opens once when it ends.
-  const [chain, refreshChain] = useHandChain(pageVisible);
+  // The one button (Rig & hands): while it runs, the steps it chains wait.
+  const [chain] = useHandChain(pageVisible);
   const chainRunning = chain?.state === "running";
-  const [chainSeen, setChainSeen] = useState<number | null>(() => stored<number | null>(CHAIN_SEEN_KEY, null));
-  const [chainShown, setChainShown] = useState(false);
-  const chainEnded = !!chain?.ended && !!chain.summary && chain.hand === handId;
-  const popup = chainEnded && (chainShown || chain!.started !== chainSeen);
-  const closePopup = () => {
-    setChainShown(false);
-    setChainSeen(chain?.started ?? null);
-    store(CHAIN_SEEN_KEY, chain?.started ?? null);
-  };
 
   // The live views are the backend's stream of every camera (it owns them), side by side, while a
   // step shows the cameras and the tab is visible; a photo is the backend's stills from all of them.
@@ -1413,7 +1393,6 @@ export function VisualCalibrationView() {
     run("saving…", async () => {
       if (!session) return;
       const r = await visualApi.apply(session.id);
-      setApplied((n) => n + 1); // the status line reads the new calibration's dates
       const next = [...saved, session.id];
       setSaved(next);
       store(SAVED_KEY, next);
@@ -1437,7 +1416,6 @@ export function VisualCalibrationView() {
 
   const go = (i: number) => {
     const next = shown[Math.max(0, Math.min(shown.length - 1, i))];
-    store(STEP_KEY, next.id);
     setStepId(next.id);
     say(null);
     setIssue(null);
@@ -1526,32 +1504,6 @@ export function VisualCalibrationView() {
       case "hand-calibrate": {
         const today = calibratedToday(handInfo?.hand?.calibration.calibrated_at);
         return { state: today ? "done" : "todo", note: today ? "calibrated today" : "needed" };
-      }
-      case "hand-chain": {
-        const mine = chain && chain.hand === handId ? chain : null;
-        const at = mine?.steps?.find((x) => x.state === "running");
-        return {
-          state:
-            mine?.state === "done" && mine.summary?.verdict === "pass" && !mine.summary.missing.length
-              ? "done"
-              : mine?.state === "done" || mine?.state === "failed" || mine?.state === "stopped"
-                ? "warn"
-                : "todo",
-          note:
-            mine?.state === "running"
-              ? (at?.label ?? "starting")
-              : mine?.state === "failed"
-                ? `failed: ${mine.steps?.find((x) => x.name === mine.failed_step)?.label ?? "a step"}`
-                : mine?.state === "stopped"
-                  ? "stopped"
-                  : mine?.state === "done"
-                    ? mine.summary?.verdict === "not_written"
-                      ? "board not written"
-                      : mine.summary?.missing.length
-                        ? "joints not measured"
-                        : "done"
-                    : "~75 min",
-        };
       }
       case "hand-measure":
       case "hand-verify": {
@@ -1884,9 +1836,7 @@ export function VisualCalibrationView() {
 
   return (
     <>
-      <SetupTabs />
       <section className="panel visual-cal">
-        <RigStatusLine run={handRun} applied={applied} />
         <nav className="gt-steps visual-cal-nav">
           {shown.map((s, i) => (
             <div key={s.id} className="visual-cal-nav-item">
@@ -2056,7 +2006,7 @@ export function VisualCalibrationView() {
               <p className="visual-cal-hint">{hint}</p>
             )}
 
-            {handRun?.state === "running" && !["hand-measure", "hand-verify", "hand-chain"].includes(step.id) && (
+            {handRun?.state === "running" && !["hand-measure", "hand-verify"].includes(step.id) && (
               <div className="gt-warning visual-cal-issue">
                 <b>
                   The hand run is measuring hand {handRun.hand} on the rig: photos, solves, the plate’s
@@ -2197,21 +2147,10 @@ export function VisualCalibrationView() {
           </div>
           <div className="visual-cal-main">
             {camera && <div className="visual-cal-live">{camera}</div>}
-            {["hand-chain", "hand-calibrate", "hand-measure", "hand-results", "hand-write", "hand-verify"].includes(
+            {["hand-calibrate", "hand-measure", "hand-results", "hand-write", "hand-verify"].includes(
               step.id,
             ) && (
               <div style={{ display: "grid", gap: 8, alignContent: "start", width: "100%", maxWidth: 820 }}>
-                {step.id === "hand-chain" && (
-                  <HandChainPanel
-                    chain={chain}
-                    run={handRun}
-                    refresh={() => {
-                      refreshChain();
-                      refreshHandRun();
-                    }}
-                    onShow={() => setChainShown(true)}
-                  />
-                )}
                 {step.id === "hand-calibrate" && <HandCalibrate />}
                 {step.id === "hand-measure" && (
                   <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} chainRunning={chainRunning} />
@@ -2238,7 +2177,6 @@ export function VisualCalibrationView() {
           </div>
         </div>
       </section>
-      {popup && chain && <ChainPopup chain={chain} onClose={closePopup} />}
     </>
   );
 }

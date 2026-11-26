@@ -441,6 +441,7 @@ export interface HandRun {
     recorded: boolean; // this run's fit recorded the ranges
     check?: boolean; // the run is a camera check
     drift?: RunDrift | null; // null before a pose is solved
+    fits?: (number | null)[]; // each solved pose's fit residual (px) in the order taken; null: suspect
   } | null;
 }
 
@@ -550,6 +551,49 @@ export interface HandChain {
   reason?: string | null;
   steps?: ChainStep[];
   summary?: ChainSummary | null;
+}
+
+export type RigChainStepName = "cameras" | "light" | "camera_sweep" | "rotation_sweep" | "save";
+
+export interface RigChainStep {
+  name: RigChainStepName;
+  label: string;
+  state: "todo" | "running" | "done" | "failed" | "skipped";
+  reason: string | null;
+  result?: Record<string, unknown> | null;
+  started: number | null;
+  ended: number | null;
+}
+
+/** The save gate of a rig calibration (visual_calibration.save_gate): the overall fit, each camera's
+ * precision (null where it is not finite), what blocks saving and what only warns. */
+export interface RigGate {
+  verdict?: "ok" | "warn" | "block";
+  fit_px: number | null;
+  blocks?: string[];
+  warnings?: string[];
+  precision: Record<string, { mm: number | null; deg: number | null }> | null;
+  retake?: { photo: string; px: number }[];
+}
+
+export interface RigChainSummary {
+  verdict: "saved" | "saved_with_warning" | "not_saved" | "failed" | "stopped";
+  next: string;
+  gate?: RigGate | null;
+}
+
+/** The rig's one button: cameras, light, camera sweep, rotation sweep, save (shaped like the hand's). */
+export interface RigChain {
+  state: "idle" | "running" | "done" | "failed" | "stopped";
+  started?: number;
+  ended?: number | null;
+  step?: RigChainStepName | null;
+  stopped?: string | null;
+  failed_step?: RigChainStepName | null;
+  reason?: string | null;
+  summary?: RigChainSummary | null;
+  steps?: RigChainStep[];
+  progress?: { phase?: string; stop?: number; of?: number; angle?: number | null } | null;
 }
 
 /** What the board_write operation reports. */
@@ -696,6 +740,15 @@ export const visualApi = {
   handChainStart: () => call<HandChain>("/hand-chain/start", { method: "POST" }),
   handChainStop: () => call<HandChain>("/hand-chain/stop", { method: "POST" }),
   handRunStop: () => call<HandRun>("/hand-run/stop", { method: "POST" }),
+  /** The rig's one button, or null on a console without it (a 404, or the page's own HTML). */
+  rigChain: async (): Promise<RigChain | null> => {
+    const r = await fetch(`${BASE}/rig-chain`);
+    if (r.status === 404 || !(r.headers.get("content-type") ?? "").includes("json")) return null;
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? r.statusText);
+    return r.json() as Promise<RigChain>;
+  },
+  rigChainStart: () => call<RigChain>("/rig-chain/start", { method: "POST" }),
+  rigChainStop: () => call<RigChain>("/rig-chain/stop", { method: "POST" }),
   handRunResults: () =>
     call<{ hand: string; latest: string | null; results: HandRunResults | null }>("/hand-run/results"),
   boardWriter: () => call<BoardWriter>("/board-write"),

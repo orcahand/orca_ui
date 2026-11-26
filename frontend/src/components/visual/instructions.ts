@@ -3,10 +3,9 @@
 // hand; the motor turns the plate through every stop twice, 1a for the camera
 // (lens, tile poses), 1b for the rotation (camera pose, axis, stop angles).
 // Phase hand: the hand on the same connector. For the assemblers (Measure joint ranges), per
-// hand: mount it on the plate, connect it, then one button: calibrate its motor stops, measure
-// (the rig's hand run), write to the hand's board, check with the cameras, and a pop-up with the
-// results. Each of those steps follows on its own, to run one again. The study's hand steps are
-// research extras.
+// hand: mount it on the plate, connect it, calibrate its motor stops, measure (the rig's hand run),
+// write to the hand's board, check with the cameras. The Rig & hands page's one button chains
+// them; each step here runs one on its own. The study's hand steps are research extras.
 
 import type { RigInfo, SessionKind } from './api'
 
@@ -23,7 +22,6 @@ export type StepId =
   | 'hand-measure'
   | 'hand-results'
   | 'hand-write'
-  | 'hand-chain'
   | 'hand-verify'
   | 'hand-capture'
   | 'hand-check'
@@ -126,24 +124,11 @@ export const STEPS: StepDef[] = [
     ],
   },
   {
-    id: 'hand-chain',
-    phase: 'hand',
-    title: 'Calibrate, measure, write, check',
-    copy: () =>
-      'One button for the hand on the plate, about 75 minutes: the motors are calibrated (orca_core’s normal calibration), the joint ranges measured (about 65 minutes), the ranges written to the hand’s board and read back, then a short check with the cameras (about 5 minutes). A big window shows the results at the end. A step that fails stops the rest and says which and why: run that step again on its own (the steps below). A hand passes only with its board written and every joint measured. Keep clear of the rig; E-STOP or Stop ends it at once.',
-    items: () => [
-      'The hand on the plate, cables free for the plate’s full turn, the tower off.',
-      'The hand connected (the step before).',
-      'Press the button and keep clear while the motors calibrate and the hand moves.',
-      'Keep orca-ui running: if it quits or crashes the run ends too. Closing this page does not end it.',
-    ],
-  },
-  {
     id: 'hand-calibrate',
     phase: 'hand',
     title: 'Calibrate the motor stops',
     copy: () =>
-      'On its own: orca_core’s normal calibration (Setup › Calibrate), with the hand on the plate: the motors drive every joint to its stops. Keep clear while it runs. The one button always does this first.',
+      'On its own: orca_core’s normal calibration (Setup › Calibrate), with the hand on the plate: the motors drive every joint to its stops. Keep clear while it runs. Start measuring (Rig & hands) always does this first.',
   },
   {
     id: 'hand-pose',

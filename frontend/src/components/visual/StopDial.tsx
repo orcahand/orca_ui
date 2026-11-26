@@ -35,6 +35,7 @@ export function StopDial({
   onPick,
   object = true,
   corrections,
+  done = 0,
 }: {
   stops: number[]
   travel: number
@@ -45,6 +46,7 @@ export function StopDial({
   onPick?: (index: number) => void
   object?: boolean // the calibration object is on the plate (not the hand)
   corrections?: Record<string, number> | null // stop -> deg, from the rotation solve
+  done?: number // the stops before this index are done (a sweep running elsewhere)
 }) {
   const plate = angle ?? (current !== null ? stops[current] : 0)
   // Side s faces outward at plate angle -side0Stop + 90 s; side 0 faces the camera at side0Stop.
@@ -87,7 +89,7 @@ export function StopDial({
       {stops.map((deg, i) => {
         const [x, y] = at(deg, R)
         const photo = taken.get(deg)
-        const state = photo ? (photo.corners >= WEAK ? 'ok' : 'weak') : ''
+        const state = photo ? (photo.corners >= WEAK ? 'ok' : 'weak') : i < done ? 'ok' : ''
         const label = deg % 45 === 0 || i === current
         const c = corr(deg)
         const [tx, ty] = at(deg, R + (c !== null ? 33 : 17))

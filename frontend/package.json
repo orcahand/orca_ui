@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "format": "prettier --write \"src/components/assembly/**/*.{ts,tsx,css}\"",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "@fontsource/space-grotesk": "^5.3.0",
