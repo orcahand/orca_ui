@@ -298,6 +298,60 @@ def test_stop_ends_the_run_and_the_rig_steps_wait_for_it(client):
     assert client.post(f"{VC}/sessions", json={}).status_code != 409
 
 
+def _plate_through(client, monkeypatch):
+    """hand_study's Turntable (the run's plate) talking to this console."""
+    _experiment_on_path()
+    from hand_study import hw
+
+    def call(path, body=None, timeout=120.0):
+        r = client.get("/api" + path) if body is None else client.post("/api" + path, json=body)
+        if r.status_code >= 400:
+            raise hw.ApiError(f"{path}: {r.status_code} {r.text}")
+        return r.json()
+    monkeypatch.setattr(hw, "call", call)
+    assert client.post(f"{VC}/turntable/connect", json={}).status_code == 200
+    assert client.post(f"{VC}/turntable/home").status_code == 200
+    return hw.Turntable(), lambda: client.get(f"{VC}/turntable").json()["torque"]
+
+
+def test_a_hand_run_holds_the_plate_until_its_lease_runs_out_or_it_ends(client, monkeypatch):
+    """A hand run's moves hold the torque through the photo (turntable.yaml's hold_after_move stays
+    false: a move that does not ask releases). The moves stop coming (the run hung, or was killed
+    outright from a terminal): the lease runs out and the watchdog drops it. Its end (collect's
+    off()), or a run ending on its own (the console's safe_off), drops it at once."""
+    from orca_ui.api import visual_calibration as vc
+    plate, torque = _plate_through(client, monkeypatch)
+    assert not client.post(f"{VC}/turntable/move", json={"angle": 10}).json()["torque"]
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 0.5)
+    assert plate.move(30.0)["torque"]
+    assert _wait_for(lambda: not torque(), timeout=5)
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 60.0)                  # from here only a release drops it
+    assert plate.move(45.0)["torque"]
+    plate.off()
+    assert not torque()
+    hand_run = client.app.state.visual.hand_run
+    hand_run.start("ser-0001", command=[sys.executable, "-c", "import time; time.sleep(1.5)", "hand_study"])
+    assert plate.move(60.0)["torque"]
+    assert _wait_for(lambda: not hand_run.alive(), timeout=10) and _wait_for(hand_run.settled, timeout=10)
+    assert not torque()
+    assert "holding the plate" not in client.post(f"{VC}/rig-check").text      # the lease ended with it
+
+
+@pytest.mark.parametrize("how", ["stop", "e-stop"])
+def test_stop_and_estop_release_a_hand_run_s_held_plate(client, monkeypatch, how):
+    from orca_ui.api import visual_calibration as vc
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 60.0)
+    plate, torque = _plate_through(client, monkeypatch)
+    hand_run = client.app.state.visual.hand_run
+    hand_run.start("ser-0001", command=SLEEPER)
+    assert plate.move(30.0)["torque"]
+    if how == "stop":
+        assert client.post(f"{VC}/hand-run/stop").json()["stopped"] == "stopped"
+    else:
+        assert client.post("/api/estop").json()["report"]["turntable_released"] is True
+    assert not hand_run.alive() and not torque()
+
+
 def _check_hooked(client, monkeypatch, during):
     """A rig check whose stills run `during()` first (the check's own numbers faked)."""
     _experiment_on_path()
