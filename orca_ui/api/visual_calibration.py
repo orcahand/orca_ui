@@ -575,6 +575,17 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def preview_stream(cam: str):
         return camera_call(lambda c: c.stream(cam, busy=preview_busy, detect=preview_tiles))
 
+    streaming: dict = {"ending": False, "wakers": set()}
+
+    def end_streams() -> None:
+        """The console shuts down: every live stream ends now (uvicorn waits for open responses
+        before the teardown) and no new one starts."""
+        streaming["ending"] = True
+        for wake in list(streaming["wakers"]):
+            wake()
+
+    router.end_streams = end_streams
+
     def mjpeg_part(seq: int, data: bytes) -> bytes:
         return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nX-Frame: %d\r\n\r\n"
                 % (len(data), seq)) + data + b"\r\n"
@@ -584,6 +595,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """The camera's live view, MJPEG (multipart/x-mixed-replace): each new preview frame, the
         same bytes for every viewer (no preflight needed; the cameras are opened as for the preview).
         `frames`: end after that many. A camera failing ends it; asked again, it says why (409)."""
+        if streaming["ending"]:
+            raise HTTPException(503, "the console is shutting down")
         stream = await asyncio.to_thread(preview_stream, cam)
         loop = asyncio.get_running_loop()
         fresh = asyncio.Event()
@@ -596,9 +609,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
         async def parts():
             viewer = stream.subscribe(notify)
+            streaming["wakers"].add(notify)
             sent, n = 0, 0
             try:
-                while frames is None or n < frames:
+                while (frames is None or n < frames) and not streaming["ending"]:
                     got = stream.frame()
                     if got is not None and got[0] != sent:
                         sent, n = got[0], n + 1
@@ -611,6 +625,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                             return
                     fresh.clear()
             finally:
+                streaming["wakers"].discard(notify)
                 stream.unsubscribe(viewer)
         return StreamingResponse(parts(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})

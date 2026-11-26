@@ -177,3 +177,74 @@ def test_the_doctor_reports_each_check_and_degrades_without_one(tmp_path, monkey
     monkeypatch.setitem(sys.modules, "visual_calibration.doctor", None)
     r = c.get("/api/visual-calibration/doctor")
     assert r.status_code == 404 and "doctor not available" in r.json()["detail"]
+
+
+SERVE = """
+import contextlib, sys
+import numpy as np
+from fastapi import FastAPI
+sys.path.insert(0, sys.argv[2])
+from orca_ui.api.visual_calibration import build_router
+from orca_ui.cli import console_server
+from visual_calibration import preview
+from visual_calibration.preview import PreviewStream
+preview.jpeg = lambda img, quality: b"\\xff\\xd8" + bytes(8)
+
+class Cameras:                                   # one camera, a new frame every call
+    def __init__(self):
+        self.s, self.n = None, 0
+    def stream(self, cam, busy=None, detect=None):
+        def source(since):
+            self.n += 1
+            return self.n, np.zeros((9, 16, 3), np.uint8)
+        self.s = self.s or PreviewStream(source)
+        return self.s
+    def close(self):
+        print("TEARDOWN cameras closed", flush=True)
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    yield
+    app.state.visual.close_cameras()             # as the console's lifespan does, last
+
+app = FastAPI(lifespan=lifespan)
+app.state.visual = build_router(cameras=Cameras())
+app.include_router(app.state.visual)
+console_server(app, "127.0.0.1", int(sys.argv[1])).run()
+"""
+
+
+def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
+    """A page streaming a camera must not keep the console from shutting down: one SIGINT ends the
+    stream and the app's teardown runs (it stops the hand run, drops the plate's torque, closes the
+    cameras). Before, uvicorn waited on the stream and a second Ctrl-C skipped the teardown."""
+    import http.client
+    import os
+    import signal
+    import socket
+    import subprocess
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    script = tmp_path / "serve.py"
+    script.write_text(SERVE)
+    proc = subprocess.Popen([sys.executable, str(script), str(port), str(EXPERIMENT)], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env={**os.environ, "ORCA_RIG_AUTODETECT": "0"})
+    try:
+        for _ in range(100):
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/api/visual-calibration/cameras/a/stream.mjpg")
+                r = conn.getresponse()
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert r.status == 200 and r.read(9) == b"--frame\r\n"                    # streaming
+        t = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=10)
+        assert proc.returncode is not None and time.monotonic() - t < 2.5, out   # well before the grace ends
+        assert "TEARDOWN cameras closed" in out and "Application shutdown complete" in out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
