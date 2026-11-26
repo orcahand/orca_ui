@@ -3,7 +3,9 @@
 The zero is a unit of its own (orca_core.hand_units): per-taxel offsets under
 ``sensor_offsets``, the resultant's under ``resultant_offsets`` and per-taxel
 noise gates under ``taxel_noise_gates``, in the hand's ``touch_zero.yaml`` in
-its own folder, with when it was measured and when it was chosen. Resultant
+its own folder, with when it was measured and when it was chosen (the zero it
+replaces kept as ``touch_zero.previous.yaml``; ``calibration.yaml`` keeps a copy
+of the zero in force for an older orca_core). Resultant
 offsets are a *separate* baseline: the sensor reports the resultant on the
 same single-byte-per-axis scale as one taxel, not as the sum of its taxels, so
 it cannot be derived from ``sensor_offsets``. At connect the zero in force is
@@ -86,10 +88,20 @@ def capture_and_persist(session, num_samples: int = 100) -> dict:
     offsets = client.capture_taxel_offsets(num_samples=num_samples)
     # The resultant is ``None`` on a taxels-only stream, kept as such so a
     # reconnect doesn't restore a baseline from a different zeroing run.
-    hand_units.write_touch_zero(path, {"sensor_offsets": offsets,
-                                       "resultant_offsets": client.resultant_offsets,
-                                       "taxel_noise_gates": client.taxel_noise_gates})
+    _keep(session, path, {"sensor_offsets": offsets,
+                          "resultant_offsets": client.resultant_offsets,
+                          "taxel_noise_gates": client.taxel_noise_gates})
     return offsets
+
+
+def _keep(session, path: str, zero: dict | None) -> None:
+    """Make ``zero`` (None: cleared) the hand's, chosen now: through the hand, which
+    knows the board's version it must win over, else straight to its file."""
+    keep = getattr(session.hand, "keep_touch_zero", None)
+    if keep is not None:
+        keep(zero)
+    else:
+        hand_units.write_touch_zero(path, zero, how=hand_units.HOW_MEASURED if zero else hand_units.HOW_CLEARED)
 
 
 def clear_offsets(session) -> None:
@@ -103,4 +115,4 @@ def clear_offsets(session) -> None:
         _check_writable(path)
     client.clear_taxel_offsets()
     if path:
-        hand_units.write_touch_zero(path, None, how=hand_units.HOW_CLEARED)
+        _keep(session, path, None)

@@ -45,9 +45,10 @@ def _zero_file(path):
 def test_a_zero_is_its_own_dated_file_and_leaves_the_calibration_alone(tmp_path):
     path = tmp_path / "calibration.yaml"
     core_store.write_doc(path, CALIBRATION)
-    before = path.read_text(encoding="utf-8")
     zeroing.capture_and_persist(_session(path), num_samples=5)
-    assert path.read_text(encoding="utf-8") == before
+    calibration = _read(path)
+    assert {k: calibration[k] for k in CALIBRATION} == CALIBRATION
+    assert calibration["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}, "the copy an older orca_core reads"
     doc = _read(_zero_file(path))
     assert doc["schema"] == core_store.SCHEMA
     assert doc["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
@@ -60,8 +61,10 @@ def test_an_old_calibration_s_zero_moves_out_when_the_hand_is_zeroed_again(tmp_p
     core_store.write_doc(path, {**CALIBRATION, "sensor_offsets": {"thumb": [[9.0, 9.0, 9.0]]}})
     assert zeroing.zero_in_force(_session(path)) == {"sensor_offsets": {"thumb": [[9.0, 9.0, 9.0]]}}
     zeroing.capture_and_persist(_session(path), num_samples=5)
-    assert "sensor_offsets" not in _read(path) and {k: _read(path)[k] for k in CALIBRATION} == CALIBRATION
+    assert {k: _read(path)[k] for k in CALIBRATION} == CALIBRATION
     assert zeroing.zero_in_force(_session(path))["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
+    previous = _read(path.parent / "touch_zero.previous.yaml")
+    assert previous["sensor_offsets"] == {"thumb": [[9.0, 9.0, 9.0]]}, "the zero it replaced is kept"
 
 
 def test_a_write_that_fails_leaves_the_files_whole(tmp_path, monkeypatch):
