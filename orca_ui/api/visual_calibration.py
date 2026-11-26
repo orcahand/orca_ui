@@ -365,10 +365,15 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     router.latch_estop = latch_estop
 
+    def drop_hold() -> None:
+        """The hold's lease ends now; a held move still running does not take it again at its end."""
+        table["hold_until"] = 0.0
+        table["drops"] = table.get("drops", 0) + 1
+
     def release_turntable(close: bool = False) -> bool:
         """Torque off (E-STOP, shutdown, a dropped hold, a hand run's stop or end); close: also let go
         of the board. It ends any hold's lease: nothing holds the plate any more, whoever held it."""
-        table["hold_until"] = 0.0
+        drop_hold()
         t = table.get("t")
         if t is None:
             return False
@@ -926,12 +931,35 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             table["watchdog"] = threading.Thread(target=watchdog, daemon=True, name="turntable-hold")
             table["watchdog"].start()
 
+    def leased(op, held: bool):
+        """op(abort) for a move the turntable runs: the hold's lease taken under its lock, as the torque
+        goes on (abort's first call: after every refusal, motor()'s and the lock's, so a refused request
+        never changes it), and again from the move's end (a long move keeps its full lease for the
+        photo) unless a torque-off or E-STOP dropped the hold meanwhile. abort: E-STOP's latch."""
+        taken: list[int] = []
+
+        def abort() -> bool:
+            if estopped():
+                return True
+            if not taken:
+                taken.append(table.get("drops", 0))
+                lease(held)
+            return False
+        try:
+            state = op(abort)
+        except BaseException:
+            if taken:
+                lease(False)                       # it ended with the torque off
+            raise
+        if held and taken and table.get("drops", 0) == taken[0]:
+            lease(True)
+        return state
+
     @router.post("/turntable/home", dependencies=RIG_CHAIN_IDLE)
     def turntable_home(body: Home | None = None) -> dict:
         body = body or Home()
         plate_estop_guard(body.operator)
-        lease(body.hold)
-        return motor(lambda t: t.home(hold=body.hold, abort=estopped))
+        return motor(lambda t: leased(lambda abort: t.home(hold=body.hold, abort=abort), body.hold))
 
     @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
@@ -941,8 +969,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         plate_estop_guard(body.operator)
         settle = rig_config().stops.settle_s
         held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
-        lease(held)
-        return motor(lambda t: t.move(body.angle, settle, hold=body.hold, abort=estopped))
+        return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort), held))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)
     def turntable_calibrate() -> dict:
@@ -967,7 +994,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             t.release()
             return t.state()
         rig_run["chain"].stop("torque off")
-        table["hold_until"] = 0.0
+        drop_hold()
         if "t" in table and table["t"].lock.locked():
             return table["t"].state().as_dict()        # a move is running: it ends with the torque off
         return motor(off, moves=False)
@@ -977,8 +1004,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """To the swap angle (object <-> hand), torque off after."""
         plate_estop_guard(bool(body and body.operator))
         swap = float(rig_config().raw["turntable"].get("swap_angle", 180.0))
-        lease(False)
-        return motor(lambda t: t.move(swap, 0.0, hold=False, abort=estopped))
+        return motor(lambda t: leased(lambda abort: t.move(swap, 0.0, hold=False, abort=abort), False))
 
     @router.get("/rig/presence")
     def rig_presence() -> dict:
@@ -2081,7 +2107,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise StepFailed(f"{what}: {e.detail}") from e
 
     def end_sweep() -> None:
-        table["hold_until"] = 0.0
         release_turntable()
 
     def chain_turntable(chain):

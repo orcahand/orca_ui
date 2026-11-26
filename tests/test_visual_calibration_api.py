@@ -235,7 +235,47 @@ def test_a_move_without_hold_leaves_it_to_turntable_yaml(tmp_path, monkeypatch):
     assert not c.post(f"{api}/torque-off").json()["torque"]
 
 
-def test_lookup_table_command(tmp_path, monkeypatch):
+def test_the_hold_lease_is_taken_by_the_move_that_runs_and_counts_from_its_end(tmp_path, monkeypatch):
+    """A request refused (the hand moving, the turntable busy) dropped the running hold's lease, so
+    the watchdog let a held plate go; a long move used up its lease turning, so it could run out
+    mid-photo. The lease is taken as the move runs and again at its end, unless a torque-off came
+    during it."""
+    import threading
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 60.0)
+    router = build_router(tmp_path, mock=True)
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    api = "/api/visual-calibration/turntable"
+    held = lambda: "holding the plate" in c.post("/api/visual-calibration/rig-check").text
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    assert c.post(f"{api}/move", json={"angle": 30, "hold": True}).json()["torque"]
+    router.attach_hand(lambda: set(), lambda: "the hand is moving")
+    assert c.post(f"{api}/move", json={"angle": 40, "hold": False}).status_code == 409
+    router.attach_hand(lambda: set(), lambda: None)
+    time.sleep(1.5)                                                     # the watchdog's tick
+    assert c.get(api).json()["torque"] and held()                       # still held, still leased
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 0.6)
+    from visual_calibration.turntable import Turntable
+    ramp = Turntable._ramp
+    monkeypatch.setattr(Turntable, "_ramp", lambda self, *a, **k: (time.sleep(0.8), ramp(self, *a, **k))[1])
+    assert c.post(f"{api}/move", json={"angle": 45, "hold": True}).json()["torque"]
+    assert held()                                                       # the lease counts from the move's end
+    out = {}
+    w = threading.Thread(target=lambda: out.update(r=c.post(f"{api}/move", json={"angle": 50, "hold": True})))
+    w.start()
+    time.sleep(0.3)
+    c.post(f"{api}/torque-off")                                         # during the move: it ends released
+    w.join(5)
+    assert out["r"].status_code == 200 and not held()
+    deadline = time.monotonic() + 3.0
+    while c.get(api).json()["torque"] and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not c.get(api).json()["torque"]                              # the watchdog let it go
     import json
     import sys
 

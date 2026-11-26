@@ -387,7 +387,7 @@ def test_estop_latches_the_plate_until_the_operator_starts_or_moves_it(client, m
                        ("connect", {"torque": True})):              # a run's moves, night.py's home
         r = client.post(f"{VC}/turntable/{path}", json=body)
         assert r.status_code == 409 and "E-STOP is active" in r.json()["detail"], path
-    assert not torque()
+    assert not torque() and "holding the plate" not in client.post(f"{VC}/rig-check").text   # no lease left
     r = client.post(f"{VC}/turntable/move", json={"angle": 40, "operator": True})   # the page's manual move
     assert r.status_code == 200 and r.json()["estopped"] is False and not r.json()["torque"]
     assert plate.move(50.0)["torque"]                                  # a run's held moves work again
