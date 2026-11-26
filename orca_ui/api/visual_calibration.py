@@ -227,6 +227,11 @@ class SaveBlocked(Exception):
         self.gate = gate
 
 
+def stopped_as(why: str | None) -> str:
+    """"Stopped", and why when it says more than that (e-stop, torque off, the console shut down)."""
+    return "Stopped" if why in (None, "stopped") else f"Stopped ({why})"
+
+
 def _read_text(path: str | None) -> str | None:
     try:
         return Path(path).read_text() if path else None
@@ -906,7 +911,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         def off(t):
             t.release()
             return t.state()
-        rig_run["chain"].stop("stopped (torque off)")
+        rig_run["chain"].stop("torque off")
         table["hold_until"] = 0.0
         if "t" in table and table["t"].lock.locked():
             return table["t"].state().as_dict()        # a move is running: it ends with the torque off
@@ -1926,7 +1931,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 nxt += (f" Also {len(missing)} joint{'s' if len(missing) > 1 else ''} not measured "
                         f"({', '.join(missing)}): set this hand aside and tell Diego.")
         elif verdict == "stopped":
-            nxt = (f"Stopped ({status.get('stopped')}) during {steps[failed]['label'] if failed else 'the steps'}: "
+            nxt = (f"{stopped_as(status.get('stopped'))} during {steps[failed]['label'] if failed else 'the steps'}: "
                    "hand and plate torque off.")
             if failed == "write" and write.get("result") is not None:
                 r = write["result"]
@@ -1963,7 +1968,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         hand_id = hand_to_measure()
         with rig_starting:                         # against the rig's one button starting meanwhile
-            if reason := said(rig_user("rig_chain", "hand_run"), "stop it first"):
+            if reason := said(rig_user(*RUNS), "stop it first"):
                 raise HTTPException(409, reason)
             manager = hand["service"].operation_manager
             if manager is not None and manager.active():
@@ -2210,7 +2215,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 g = None
         if status["state"] == "stopped" and steps["save"]["state"] != "done":
             verdict = "stopped"
-            nxt = (f"Stopped ({status.get('stopped')}) during {steps[failed]['label'] if failed else 'the steps'}: "
+            nxt = (f"{stopped_as(status.get('stopped'))} during {steps[failed]['label'] if failed else 'the steps'}: "
                    "plate torque off, nothing saved. Calibrate the rig again.")
         elif status["state"] in ("done", "stopped"):         # stopped once saved: it is saved
             verdict = "saved_with_warning" if (g or {}).get("verdict") == "warn" else "saved"

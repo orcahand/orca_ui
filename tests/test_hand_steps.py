@@ -85,6 +85,32 @@ def test_stop_ends_the_running_step_and_no_further_one_starts():
     assert not chain.stop("again"), "nothing left to stop"
 
 
+def test_a_stop_says_stopping_at_once_and_the_end_comes_with_its_summary():
+    """A step a stop cannot cut short (a solve): Stop says stopping, and why, at once; a start meanwhile
+    is told to wait; the end is published only once on_end and the summary have run."""
+    go, ending, seen = threading.Event(), threading.Event(), []
+
+    def summarize(status):
+        seen.append(status["state"])
+        ending.wait(10)
+        return {"verdict": status["state"]}
+    chain = HandChain({"calibrate": lambda c: go.wait(10) and {}}, on_stop=lambda why, release: None,
+                      summarize=summarize, order=("calibrate",))
+    chain.start("ser-0001")
+    assert chain.stop("stopped")
+    assert (chain.status()["state"], chain.status()["stopped"]) == ("stopping", "stopped")
+    with pytest.raises(RuntimeError, match="is stopping: wait a few seconds"):
+        chain.start("ser-0001")
+    go.set()
+    assert _wait_for(lambda: seen == ["stopped"]), "the summary sees the end"
+    st = chain.status()
+    assert (st["state"], st["summary"], st["ended"]) == ("stopping", None, None), "not published before its summary"
+    ending.set()
+    assert _wait_for(lambda: not chain.alive())
+    st = chain.status()
+    assert (st["state"], st["stopped"], st["summary"]) == ("stopped", "stopped", {"verdict": "stopped"}) and st["ended"]
+
+
 def test_a_stop_is_counted_against_a_start_that_holds_the_chain():
     chain = _chain({})
     chain._lock.acquire()                          # a start checking its count

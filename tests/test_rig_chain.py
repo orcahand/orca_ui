@@ -385,7 +385,8 @@ def test_stop_ends_it_mid_sweep_torque_off_and_the_manual_rig_steps_wait_meanwhi
     rig.cams.gate.set()
     end = _end(c)
     assert end["state"] == "stopped" and end["stopped"] == "stopped" and end["failed_step"] == "light"
-    assert end["summary"]["verdict"] == "stopped" and "torque off" in end["summary"]["next"]
+    assert end["summary"]["verdict"] == "stopped" and end["summary"]["next"].startswith("Stopped during Check the light")
+    assert "torque off" in end["summary"]["next"]
     assert not rig.opened[-1].torque and _rig_files() == (None, None)
     rig.cams.gate, rig.cams.in_stills = threading.Event(), threading.Event()
     c.post(f"{RC}/start")
@@ -395,7 +396,8 @@ def test_stop_ends_it_mid_sweep_torque_off_and_the_manual_rig_steps_wait_meanwhi
     assert c.get(RC).json()["state"] == "running"
     c.post(f"{VC}/turntable/torque-off")                  # the operator letting the plate go: a stop
     rig.cams.gate.set()
-    assert _end(c)["stopped"] == "stopped (torque off)"
+    end = _end(c)
+    assert end["stopped"] == "torque off" and end["summary"]["next"].startswith("Stopped (torque off) during")
 
 
 def test_a_sweep_holding_the_plate_refuses_it(rig):
@@ -552,3 +554,4 @@ def test_a_refused_rig_calibration_start_never_stops_the_hand_chain_s_measure(co
         if taken.wait(5):
             visual.rig_starting.release()
     assert _wait_for(lambda: chain.status()["ended"] is not None, timeout=30)
+

@@ -81,7 +81,9 @@ class HandChain:
         stops() before the caller's checks; a Stop or E-STOP since refuses the start (StartStopped)."""
         with self._lock:
             if self.alive():
-                raise RuntimeError("the hand's steps are already running: stop them first")
+                if self._stop.is_set():            # its step ends at its next look (a solve: when it is done)
+                    raise RuntimeError(f"the {self.name} is stopping: wait a few seconds")
+                raise RuntimeError(f"the {self.name} is already running: stop it first")
             if stops is not None and stops != self._stops:
                 raise StartStopped("Stop or E-STOP came while the one button was starting: nothing was started")
             self._stop = threading.Event()
@@ -96,15 +98,18 @@ class HandChain:
         return self.status()
 
     def stop(self, why: str = "stopped", release: bool = True) -> bool:
-        """End the chain now: the running step is ended (on_stop) and no further step starts. Never
-        raises (E-STOP calls it). True if the chain was running. Counted even when none is: a start
-        being checked meanwhile is refused."""
+        """End the chain now: the running step is ended (on_stop) and no further step starts; the
+        status says "stopping" (and why) at once, until the step has ended. Never raises (E-STOP
+        calls it). True if the chain was running. Counted even when none is: a start being checked
+        meanwhile is refused."""
         with self._lock:                          # against a start: counted, or seen running
             self._stops += 1
             if not self.alive():
                 return False
             self._why = why
             self._stop.set()
+            if self._state.get("state") in ("running", "stopping"):
+                self._state.update(state="stopping", stopped=why)
         try:
             self.on_stop(why, release)
         except Exception:
@@ -184,19 +189,22 @@ class HandChain:
         if state == "done" and self._stop.is_set():
             state, reason = "stopped", self._why
         with self._lock:
-            self._state.update(state=state, step=None, failed_step=failed, reason=reason, progress=None,
-                               stopped=self._why if state == "stopped" else None)
+            self._state.update(step=None, progress=None)
+        # The end as on_end and the summary see it; published with the summary, once both ran (until
+        # then the status still says running, or stopping).
+        end = {"state": state, "failed_step": failed, "reason": reason,
+               "stopped": self._why if state == "stopped" else None}
         if self.on_end is not None:
             try:
-                self.on_end(self.status())
+                self.on_end({**self.status(), **end})
             except Exception:
                 logger.exception("%s: its end", self.name)
         summary = None
         if self.summarize is not None:
             try:
-                summary = self.summarize(self.status())
+                summary = self.summarize({**self.status(), **end})
             except Exception:
                 logger.exception("%s: its summary", self.name)
         with self._lock:
-            self._state.update(summary=summary, ended=time.time())
+            self._state.update(end, summary=summary, ended=time.time())
         logger.warning("%s ended: %s%s", self.name, state, f" at {failed}: {reason}" if failed else "")
