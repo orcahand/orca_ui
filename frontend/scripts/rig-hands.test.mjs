@@ -12,6 +12,7 @@ import {
   opensOn,
   parkedAt,
   prepLeft,
+  rigDial,
   rigStation,
   rigVerdictName,
   rigVerdictOf,
@@ -162,4 +163,14 @@ test('m:ss rounds first: never 1:60', () => {
   assert.equal(mmss(59.5), '1:00')
   assert.equal(mmss(61.2), '1:01')
   assert.equal(mmss(-3), '0:00')
+})
+
+test('the rig plate\'s dial: where the plate is, the stops done only during the sweeps', () => {
+  const stops = [0, 15, 30, 45]
+  const chain = (name, progress) => ({ state: 'running', steps: [{ name, state: 'running' }], progress })
+  // Light turns the plate without photos: the needle's stop, nothing done.
+  assert.deepEqual(rigDial(chain('light', { phase: 'light', angle: 30.4 }), stops), { current: 2, done: 0 })
+  assert.deepEqual(rigDial(chain('light', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 0 })
+  assert.deepEqual(rigDial(chain('camera_sweep', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 2 })
+  assert.deepEqual(rigDial(chain('rotation_sweep', { stop: 2, of: 4, angle: null }), stops), { current: 1, done: 1 })
 })

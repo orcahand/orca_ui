@@ -17,6 +17,7 @@ import {
   PRECISION_DEG,
   PRECISION_MM,
   precisionOk,
+  rigDial,
   rigNeedsWork,
   rigVerdictName,
   rigVerdictOf,
@@ -82,7 +83,7 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
   const p = chain.progress;
   const now = Date.now() / 1000;
   const stops = rig?.stops ?? [];
-  const current = p?.stop ? p.stop - 1 : null;
+  const dial = rigDial(chain, stops);
   return (
     <div className="rh-work">
       <div className="rh-card">
@@ -139,8 +140,8 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
               travel={rig.travel}
               side0Stop={rig.side0_stop ?? 180}
               taken={new Map()}
-              done={current ?? 0}
-              current={current}
+              done={dial.done}
+              current={dial.current}
               angle={p?.angle ?? null}
               object
             />

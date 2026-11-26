@@ -281,6 +281,20 @@ export function stopAt(stops: number[], angle: number | null | undefined, tolera
   return i < 0 ? null : i;
 }
 
+const SWEEPS = new Set(["camera_sweep", "rotation_sweep"]);
+
+/** The plate's dial while the rig calibrates: the stop the plate is at, from its angle (during
+ * Light too); the stops done only during the two sweeps, which take a photo at each. */
+export function rigDial(chain: RigChain, stops: number[]): { current: number | null; done: number } {
+  const p = chain.progress;
+  const step = chain.steps?.find((s) => s.state === "running")?.name ?? chain.step ?? null;
+  const sweeping = !!step && SWEEPS.has(step) && !!p?.stop;
+  return {
+    current: stopAt(stops, p?.angle) ?? (sweeping ? p!.stop! - 1 : null),
+    done: sweeping ? p!.stop! - 1 : 0,
+  };
+}
+
 export interface Drift {
   tone: "ok" | "warn" | "idle";
   title: string;
