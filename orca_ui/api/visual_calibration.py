@@ -2007,7 +2007,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def chain_motor(chain, fn, what: str) -> dict:
         """fn(the turntable) with the torque held after it (a sweep's stop): StepFailed saying why it
         could not. fn passes abort=chain.stopped: a Stop or E-STOP ends the motion within a tick
-        (orca_core's Turntable), and the torque goes off again once it returns."""
+        (orca_core's Turntable); the torque goes off on the stop (on_stop) and again when the step's
+        sweep ends (its finally)."""
         from orca_ui.hand.hand_chain import StepFailed
         chain.check_stop()
         lease(True)
@@ -2016,9 +2017,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         except HTTPException as e:
             chain.check_stop()
             raise StepFailed(f"{what}: {e.detail}") from e
-        finally:
-            if chain.stopped():
-                end_sweep()
 
     def end_sweep() -> None:
         table["hold_until"] = 0.0
@@ -2171,10 +2169,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise StepFailed(f"not saved: {e}", {"session": sid}) from e
         return _plain({**saved, "session": sid, "camera_controls": s.meta.get("camera_controls")})
 
-    def rig_chain_stop(why: str, release: bool) -> None:
-        """Stop / E-STOP: the plate's torque off now; the running step ends at its next move or photo."""
-        end_sweep()
-
     def rig_chain_end(status: dict) -> None:
         """Torque off. Not saved: the tuned values are dropped and the cameras need a preflight again
         (which sets them back to the rig's own), as they may have been left anywhere in the tuning."""
@@ -2254,7 +2248,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         {"cameras": rig_cameras_step, "light": rig_light_step,
          "camera_sweep": lambda chain: rig_sweep(chain, "camera"),
          "rotation_sweep": lambda chain: rig_sweep(chain, "rotation"), "save": rig_save_step},
-        on_stop=rig_chain_stop, summarize=rig_chain_summary, order=RIG_STEPS, labels=RIG_LABELS,
+        on_stop=lambda why, release: end_sweep(),   # the plate's torque off now; the step ends at its next look
+        summarize=rig_chain_summary, order=RIG_STEPS, labels=RIG_LABELS,
         on_end=rig_chain_end, name="rig chain")
 
     def rig_chain_refusal(*users: str) -> str | None:
