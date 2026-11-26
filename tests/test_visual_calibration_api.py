@@ -269,13 +269,9 @@ def test_the_hold_lease_is_taken_by_the_move_that_runs_and_counts_from_its_end(t
     w = threading.Thread(target=lambda: out.update(r=c.post(f"{api}/move", json={"angle": 50, "hold": True})))
     w.start()
     time.sleep(0.3)
-    c.post(f"{api}/torque-off")                                         # during the move: it ends released
+    c.post(f"{api}/torque-off")                                         # during the move: it ends it, released
     w.join(5)
-    assert out["r"].status_code == 200 and not held()
-    deadline = time.monotonic() + 3.0
-    while c.get(api).json()["torque"] and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert not c.get(api).json()["torque"]                              # the watchdog let it go
+    assert out["r"].status_code == 409 and not held() and not c.get(api).json()["torque"]
 
 
 def test_lookup_table_command(tmp_path, monkeypatch):
@@ -455,3 +451,45 @@ def test_a_dead_link_s_torque_off_is_retried_every_few_seconds_after_three_tries
     time.sleep(6.5)
     assert 3 <= len(offs) <= 4                                         # the move's, then 3 a second apart
     assert c.get(api).json()["torque"]
+
+
+def test_a_torque_off_is_never_skipped_while_the_turntable_is_in_use(tmp_path, monkeypatch):
+    """Torque off while the turntable's lock was held (a move running, a poll's read) returned the
+    state and wrote nothing: a held move kept its torque. It now ends the running move within a
+    tick, writes the torque off at once and again under the lock once it is free, and says so."""
+    import threading
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import Turntable
+    opened, open_ = [], Turntable.open
+    monkeypatch.setattr(Turntable, "open", lambda *a, **k: opened.append(open_(*a, **k)) or opened[-1])
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 60.0)
+    c = client_for(tmp_path, mock=True)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    t = opened[-1]
+    enabled = lambda: t.client._torque_enabled[t.motor_id]
+    assert c.post(f"{api}/move", json={"angle": 30, "hold": True}).json()["torque"]
+
+    def poll():
+        with t.lock:
+            time.sleep(0.3)
+    w = threading.Thread(target=poll)
+    w.start()
+    time.sleep(0.02)
+    r = c.post(f"{api}/torque-off").json()
+    w.join()
+    assert not r["torque"] and r["torque_off"] == {"written": True, "locked": True} and not enabled()
+    goal = t._goal
+    monkeypatch.setattr(t, "_goal", lambda rad: (time.sleep(0.02), goal(rad))[1])   # a slow held move
+    out = {}
+    w = threading.Thread(target=lambda: out.update(r=c.post(f"{api}/move", json={"angle": 200, "hold": True})))
+    w.start()
+    time.sleep(0.3)
+    r = c.post(f"{api}/torque-off").json()
+    w.join(10)
+    assert out["r"].status_code == 409 and not r["torque"] and not enabled()
+    assert c.get(api).json()["angle"] < 150.0 and not c.get(api).json()["torque"]

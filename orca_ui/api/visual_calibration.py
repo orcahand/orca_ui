@@ -110,6 +110,7 @@ logger = logging.getLogger(__name__)
 RESEARCH = [Depends(research.require)]     # the study's research extras: 404 without --research-ui
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
 OFF_RETRIES, OFF_BACKOFF_S = 3, 5.0   # a torque-off not taken: retried every second this often, then every 5 s
+OFF_WAIT_S = 5.0       # a torque-off waits this long for the turntable's lock to write it again under it
 BUSY_WAIT_S = 0.5      # a move waits this long for the turntable's lock (a poll's read) before "busy"
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
@@ -975,11 +976,13 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """op(abort) for a move the turntable runs: the hold's lease taken under its lock, as the torque
         goes on (abort's first call: after every refusal, motor()'s and the lock's, so a refused request
         never changes it), and again from the move's end (a long move keeps its full lease for the
-        photo) unless a torque-off or E-STOP dropped the hold meanwhile. abort: E-STOP's latch."""
+        photo) unless a torque-off or E-STOP dropped the hold meanwhile. abort: E-STOP's latch, or a
+        torque-off (or any release) since the request began."""
         taken: list[int] = []
+        began = table.get("drops", 0)
 
         def abort() -> bool:
-            if estopped():
+            if estopped() or table.get("drops", 0) != began:
                 return True
             if not taken:
                 taken.append(table.get("drops", 0))
@@ -1019,7 +1022,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         plate_estop_guard(body.operator if body else None)
         result: dict = {}
         def run(t):
-            result.update(t.calibrate(save=not t.mock, abort=estopped))
+            began = table.get("drops", 0)
+            result.update(t.calibrate(save=not t.mock,
+                                      abort=lambda: estopped() or table.get("drops", 0) != began))
             return t.state()
         return {**motor(run), "calibration": result}
 
@@ -1028,18 +1033,23 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Torque off, still connected: the plate turns by hand and its angle is still read. While
         the rig's one button runs, this stops it (its next move would turn the torque on again).
         `unload`: a page's beacon as it closes, refused (409) while a chain or a hand run uses the plate:
-        closing a page never stops them."""
+        closing a page never stops them. Never skipped: a move, home or calibration running ends at
+        its next tick (the hold dropped is its abort), the torque is written off at once and again
+        under the turntable's lock once it is free (a poll's read, the move's end). `torque_off`:
+        written, and whether the second write had the lock (`locked`) or OFF_WAIT_S ran out."""
         if unload and (why := rig_user(*RUNS)):
             raise HTTPException(409, f"{why}: a page closing leaves the plate to it (Stop or E-STOP ends it)")
-
-        def off(t):
-            t.release()
-            return t.state()
         rig_run["chain"].stop("torque off")
-        drop_hold()
-        if "t" in table and table["t"].lock.locked():
-            return table["t"].state().as_dict()        # a move is running: it ends with the torque off
-        return motor(off, moves=False)
+        drop_hold()                                # the running op's abort: it ends within a tick
+        t = turntable()
+        t.release()                                # at once, as E-STOP does
+        locked = t.lock.acquire(timeout=OFF_WAIT_S)
+        try:
+            t.release()                            # again, the op ended (it released too) or the poll read
+        finally:
+            if locked:
+                t.lock.release()
+        return {**plate_view(t.state()), "torque_off": {"written": not t.torque, "locked": locked}}
 
     @router.post("/turntable/park", dependencies=IDLE_RIG)
     def turntable_park(body: Operator | None = None) -> dict:
