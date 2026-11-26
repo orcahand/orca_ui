@@ -121,8 +121,10 @@ export function RigHandsView() {
   const verdictShown = verdictUnseen(chain, chainSeen);
   const summary = chain ? (chain.summary ?? fallbackSummary(chain)) : null;
   const [prepEpoch, setPrepEpoch] = useState(0); // a new one starts the hand's list again
+  const wasRigRunning = useRef(false);
   useEffect(() => {
-    if (!rigRunning) rigStatus.refresh(); // a calibration that ended: its dates
+    if (wasRigRunning.current && !rigRunning) rigStatus.refresh(); // a calibration that ended: its dates
+    wasRigRunning.current = rigRunning;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rigRunning]);
   const [tt, setTt] = useTurntable(visible && shown === "hand" && !debugStep && !verdictShown, handRunning ? 1000 : 1500);

@@ -377,11 +377,25 @@ export interface ChainProgress {
   poses: { taken: number; total: number } | null; // the run of the step running
 }
 
+/** A hand run's blocks of poses (the measurement's, then the poses that check it). */
+function poseBlocks(run: HandRun | null) {
+  return run?.progress?.steps.filter((s) => s.poses) ?? [];
+}
+
 /** The poses of a hand run: every block's taken and total, summed. */
 export function posesOf(run: HandRun | null): { taken: number; total: number } | null {
-  const blocks = run?.progress?.steps.filter((s) => s.poses) ?? [];
+  const blocks = poseBlocks(run);
   const total = blocks.reduce((n, s) => n + (s.poses ?? 0), 0);
   return total ? { taken: blocks.reduce((n, s) => n + (s.taken ?? 0), 0), total } : null;
+}
+
+/** What a measurement takes, from its run's own blocks of poses ("72 poses, then 25 to check
+ * them"); before its run has listed them, in words. */
+export function measurePlan(run: HandRun | null): string {
+  const [first, ...rest] = poseBlocks(run).map((s) => s.poses ?? 0);
+  const turn = "at each pose the plate turns through its stops.";
+  if (!first || !posesOf(run)) return `The poses, then a few more to check them; ${turn}`;
+  return rest.length ? `${first} poses, then ${rest.join(" + ")} to check them; ${turn}` : `${first} poses; ${turn}`;
 }
 
 /** The one button's progress by step, with the time left: a run step from its poses and the run's

@@ -15,6 +15,7 @@ import {
   lastRigEvent,
   lostChain,
   lostText,
+  measurePlan,
   handStation,
   mmss,
   opensOn,
@@ -32,7 +33,7 @@ import {
   trendLine,
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
-import { savable, saveBlocks } from '../src/components/visual/solve.ts'
+import { saveBlocks } from '../src/components/visual/solve.ts'
 import { oneAtATime } from '../src/components/visual/poll.ts'
 
 const status = (over = {}) => ({
@@ -76,9 +77,9 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   // The step pages' Save to rig: the same gate as the backend's 409, precision included.
   const session = (px, gate) => ({ result: { fit: { reprojection_px: px } }, gate })
   assert.deepEqual(saveBlocks(session(0.8, { verdict: 'block', fit_px: 0.8, blocks: ['camera b is solved to ±0.70 mm'], precision: {} })), ['camera b is solved to ±0.70 mm'])
-  assert.equal(savable(session(1.4, { verdict: 'warn', fit_px: 1.4, blocks: [], warnings: ['fair'], precision: {} })), true)
-  assert.equal(savable(session(1.6)), true)
-  assert.equal(savable(session(1.61)), false)
+  assert.deepEqual(saveBlocks(session(1.4, { verdict: 'warn', fit_px: 1.4, blocks: [], warnings: ['fair'], precision: {} })), [])
+  assert.deepEqual(saveBlocks(session(1.6)), [])
+  assert.equal(saveBlocks(session(1.61)).length, 1)
 })
 
 test('the page opens on what runs, else an unseen hand verdict, else on the rig when it wants doing, else on the hand', () => {
@@ -299,4 +300,10 @@ test('a camera\'s trouble as one plain line: lost, stale, else its last note', (
   assert.equal(cameraLine({ name: 'b', stale: 'no frame for 12 s', lost: null }), 'Its capture: no frame for 12 s.')
   assert.match(cameraLine({ name: 'b', note: 'lost at 17:52:03 (not on USB); found again at index 1 at 17:53:10: run Check cameras' }), /^Lost at .*found again/)
   assert.equal(cameraLine(undefined), null)
+})
+
+test('what a measurement takes, from its own blocks of poses', () => {
+  const run = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'short', poses: 72, taken: 3 }, { name: 'check', poses: 25, taken: 0 }, { name: 'ranges' }] } }
+  assert.match(measurePlan(run), /^72 poses, then 25 to check them; /)
+  assert.match(measurePlan(null), /^The poses, then a few more/)
 })

@@ -33,11 +33,6 @@ export function saveBlocks(s: Session | null): string[] {
   return px > MAX_PX ? [`the fit is ${px.toFixed(2)} px, over ${MAX_PX} px`] : []
 }
 
-/** Can be saved: the gate does not block it. */
-export function savable(s: Session | null): boolean {
-  return saveBlocks(s).length === 0
-}
-
 // The solved camera as the rig config describes its mount: lens distance from
 // the axis, height above the plate, tilt down. Rotation is R = Rz Ry Rx
 // (camera -> rig), so the optical axis' z is cos(roll) cos(pitch).

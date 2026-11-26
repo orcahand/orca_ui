@@ -230,14 +230,8 @@ function RigResult({
             })}
           </div>
         )}
-        {gate.why && !saved && <Note tone="err">Not saved: {gate.why}.</Note>}
-        {saved && !!s?.gate?.warnings?.length && <Note tone="warn">{s.gate.warnings.join("; ")}.</Note>}
-        {!!s?.gate?.retake?.length && (
-          <Note tone="idle">
-            Photos over 3 px: <span className="rh-num">{s.gate.retake.map((r) => `${r.photo} ${r.px.toFixed(1)} px`).join(", ")}</span>
-            . They never block; calibrate again if the fit is poor.
-          </Note>
-        )}
+        {/* The band's next line already says what blocked it, its warnings and the photos to retake. */}
+        {!s?.next && gate.why && !saved && <Note tone="err">Not saved: {gate.why}.</Note>}
         <div className="rh-actions">
           {saved ? (
             <>

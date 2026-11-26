@@ -24,6 +24,7 @@ import {
   handBoards,
   handRunState,
   MANUAL,
+  measurePlan,
   mmss,
   NO_PREP,
   parkedAt,
@@ -448,7 +449,8 @@ export function HandRunning({
           ? "Every finger joint found its stops."
           : "Every joint driven to its stops.";
     if (name === "measure" || name === "check") {
-      const n = name === "check" ? "6 poses with the ranges now on the board, about 5 min." : "72 poses, then 25 to check them; at each pose the plate turns through its stops.";
+      const measuring = mine && (mine.kind ?? "measure") === "measure" ? mine : null;
+      const n = name === "check" ? "6 poses with the ranges now on the board, about 5 min." : measurePlan(measuring);
       if (s.state === "running" && p.poses)
         return (
           <>
