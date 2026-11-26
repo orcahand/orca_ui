@@ -251,6 +251,36 @@ class HandRun:
             return None
 
 
+_FITS: dict[str, tuple[float, float | None]] = {}   # a solved pose's (t0, rms_px; None: suspect), read once
+
+
+def fit_trend(spec: dict) -> list[float | None]:
+    """Each solved pose's fit residual (its est.json ``rms_px``) in the order the poses were taken,
+    None for one its solve marked suspect: the poses run_hand.drift sums up, as a line for the page
+    (warn only). `spec`: the run's night spec (run_hand.night_files). A pose not solved yet, or whose
+    est.json is half written, is left for the next poll."""
+    poses = []
+    for st in spec.get("steps", []):
+        if not st.get("session"):
+            continue
+        for d in Path(st["session"]).glob("configs/*"):
+            key = str(d)
+            if key not in _FITS:
+                try:
+                    est = json.loads((d / "est.json").read_text())
+                except (OSError, ValueError):
+                    continue
+                if est.get("rms_px") is None:
+                    continue
+                try:
+                    t0 = float(json.loads((d / "meta.json").read_text()).get("t0") or 0.0)
+                except (OSError, ValueError):
+                    t0 = 0.0
+                _FITS[key] = (t0, None if est.get("suspect") else float(est["rms_px"]))
+            poses.append(_FITS[key])
+    return [rms for _, rms in sorted(poses, key=lambda p: p[0])]
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)                            # signal 0: only asks whether it exists

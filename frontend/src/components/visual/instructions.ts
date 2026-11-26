@@ -3,10 +3,9 @@
 // hand; the motor turns the plate through every stop twice, 1a for the camera
 // (lens, tile poses), 1b for the rotation (camera pose, axis, stop angles).
 // Phase hand: the hand on the same connector. For the assemblers (Measure joint ranges), per
-// hand: mount it on the plate, connect it, then one button: calibrate its motor stops, measure
-// (the rig's hand run), write to the hand's board, check with the cameras, and a pop-up with the
-// results. Each of those steps follows on its own, to run one again. The study's hand steps are
-// research extras.
+// hand: mount it on the plate, connect it, calibrate its motor stops, measure (the rig's hand run),
+// write to the hand's board, check with the cameras. The Rig & hands page's one button chains
+// them; each step here runs one on its own. The study's hand steps are research extras.
 
 import type { RigInfo, SessionKind } from './api'
 
@@ -23,7 +22,6 @@ export type StepId =
   | 'hand-measure'
   | 'hand-results'
   | 'hand-write'
-  | 'hand-chain'
   | 'hand-verify'
   | 'hand-capture'
   | 'hand-check'
@@ -52,9 +50,9 @@ export const STEPS: StepDef[] = [
   {
     id: 'mount',
     phase: 'rig',
-    title: 'Mount the object',
+    title: 'Mount the tower',
     copy: (rig) =>
-      `The calibration object goes on the hand connector: the two rods, then four radial M3. It bolts on any of four ways; all work, the calibration finds which way it sits${rig?.mounting ? ` (now: side 0 faces the camera at ${side0(rig)})` : ''}.`,
+      `The calibration tower goes on the hand connector: the two rods, then four radial M3. It bolts on any of four ways; all work, the calibration finds which way it sits${rig?.mounting ? ` (now: side 0 faces the camera at ${side0(rig)})` : ''}.`,
     art: 'mount',
     live: true,
     overlay: true,
@@ -64,7 +62,7 @@ export const STEPS: StepDef[] = [
     phase: 'rig',
     title: 'Set up the cameras',
     copy: () =>
-      'Two cameras, as the rig config names them: camera A above at the back, camera B on the side rail 45° down. The console owns them: the view here is its preview, every photo is taken by both. With the tower on the plate, Check cameras locks focus and exposure to the rig config and proves which camera is which. It refuses missing cameras, and swapped ones: then “python -m visual_calibration.sweep --assign-cameras --swap” (in orca_core’s experiments/visual_calibration) trades A and B in the rig config, and Check cameras again. From here on, don’t touch the cameras.',
+      'Two cameras, as the rig config names them: camera A low and almost level, camera B high, looking down about 45°. The console owns them: the view here is its preview, every photo is taken by both. With the tower on the plate, Check cameras locks focus and exposure to the rig config and proves which camera is which. It refuses missing cameras, and swapped ones: then “python -m visual_calibration.sweep --assign-cameras --swap” (in orca_core’s experiments/visual_calibration) trades A and B in the rig config, and Check cameras again. From here on, don’t touch the cameras.',
     art: 'camera',
     live: true,
   },
@@ -82,7 +80,7 @@ export const STEPS: StepDef[] = [
     title: 'Calibrate the camera',
     tag: '1a',
     copy: () =>
-      'The motor finds its hard stop, then turns the plate through every stop and a photo is taken at each. Solve finds the lens. Good is under 0.5 px.',
+      'The motor finds its hard stop, then turns the plate through every stop and a photo is taken at each. Solve finds the lens. Good is under 1.0 px; over 1.6 px it is not saved.',
     live: true,
     sweep: 'camera',
     solve: true,
@@ -107,7 +105,7 @@ export const STEPS: StepDef[] = [
       'Close any camera app that sets the cameras’ focus and exposure (Logi Tune for Logitech cameras). Don’t touch the cameras.',
       `Press “Park for the swap”: the plate turns to ${rig?.swap_angle ?? 180}° (the connector’s two rods side by side, facing you) and the torque is released. The plate then turns freely by hand; its angle is kept.`,
       'Take the tower off: undo the four radial M3, lift it straight up off the two rods.',
-      `Put the hand on the same two rods, upright: at the parked ${rig?.swap_angle ?? 180}° the PALM FACES THE CAMERA (the way tile H faced), the back of the hand away. Right hand: seen from the camera the thumb is on the right; thumb on the left means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
+      `Put the hand on the same two rods, upright: at the parked ${rig?.swap_angle ?? 180}° the THUMB AND INDEX SIDE FACES CAMERA A (the low camera), the little-finger side away. The palm can’t face camera A. Thumb side away from camera A means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
       'Route the hand’s cables with slack for the plate’s full 320°: turn the plate by hand from end to end once and check nothing pulls or catches.',
     ],
     art: 'swap',
@@ -126,24 +124,11 @@ export const STEPS: StepDef[] = [
     ],
   },
   {
-    id: 'hand-chain',
-    phase: 'hand',
-    title: 'Calibrate, measure, write, check',
-    copy: () =>
-      'One button for the hand on the plate, about 75 minutes: the motors are calibrated (orca_core’s normal calibration), the joint ranges measured (about 65 minutes), the ranges written to the hand’s board and read back, then a short check with the cameras (about 5 minutes). A big window shows the results at the end. A step that fails stops the rest and says which and why: run that step again on its own (the steps below). A hand passes only with its board written and every joint measured. Keep clear of the rig; E-STOP or Stop ends it at once.',
-    items: () => [
-      'The hand on the plate, cables free for the plate’s full turn, the tower off.',
-      'The hand connected (the step before).',
-      'Press the button and keep clear while the motors calibrate and the hand moves.',
-      'Keep orca-ui running: if it quits or crashes the run ends too. Closing this page does not end it.',
-    ],
-  },
-  {
     id: 'hand-calibrate',
     phase: 'hand',
     title: 'Calibrate the motor stops',
     copy: () =>
-      'On its own: orca_core’s normal calibration (Setup › Calibrate), with the hand on the plate: the motors drive every joint to its stops. Keep clear while it runs. The one button always does this first.',
+      'On its own: orca_core’s normal calibration (Setup › Calibrate), with the hand on the plate: the motors drive every joint to its stops. Keep clear while it runs. Start measuring (Rig & hands) always does this first.',
   },
   {
     id: 'hand-pose',

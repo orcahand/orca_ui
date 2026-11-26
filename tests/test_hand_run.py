@@ -120,6 +120,15 @@ def test_measure_builds_the_run_for_the_connected_hand(client):
     (pose / "v180_b.jpg").write_bytes(b"\xff\xd8 a photo")
     assert client.get(f"{VC}/hand-run").json()["progress"]["photos"] == {"b": str((pose / "v180_b.jpg").relative_to(run["run"]))}
     assert client.get(f"{VC}/hand-run/photo/b.jpg").content == b"\xff\xd8 a photo"
+    # The page's fit line: each solved pose's residual in the order taken, a suspect one as null.
+    assert client.get(f"{VC}/hand-run").json()["progress"]["fits"] == []
+    (pose / "est.json").write_text('{"rms_px": 0.61}')
+    (pose / "meta.json").write_text('{"t0": 20}')
+    first = pose.parent / "first"
+    first.mkdir()
+    (first / "est.json").write_text('{"rms_px": 4.2, "suspect": true}')
+    (first / "meta.json").write_text('{"t0": 10}')
+    assert client.get(f"{VC}/hand-run").json()["progress"]["fits"] == [None, 0.61]
 
     writer = client.get(f"{VC}/board-write").json()
     assert writer["available"] is False and "orca_firmware" in writer["reason"]

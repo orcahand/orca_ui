@@ -2,17 +2,29 @@
 
 import type { CameraMount, Fit, Session, SolveResult } from './api'
 
-export const GOOD_PX = 0.5
-export const PHOTO_PX = 1
+// The save gate (decisions 26 Nov): good under 1.0 px, saved with a warning up to 1.6 px, not over.
+// A single photo never blocks; one over PHOTO_PX is marked, to retake.
+export const GOOD_PX = 1.0
+export const MAX_PX = 1.6
+export const PHOTO_PX = 3
 
 export const fitOf = (r: SolveResult): Fit | undefined => r.fit ?? r.camera_fit
 
-export function solvedWell(s: Session | null): boolean {
+const fitPx = (s: Session | null) => {
   const r = s?.result
-  const fit = r && fitOf(r)
-  if (!r || !fit) return false
-  const photos = Object.values(r.per_photo_px)
-  return fit.reprojection_px <= GOOD_PX && (s!.step === 'camera' || !photos.length || Math.max(...photos) <= PHOTO_PX)
+  return (r && fitOf(r)?.reprojection_px) ?? null
+}
+
+/** Good: under the gate's 1.0 px. */
+export function solvedWell(s: Session | null): boolean {
+  const px = fitPx(s)
+  return px !== null && px < GOOD_PX
+}
+
+/** Can be saved: up to the gate's 1.6 px. */
+export function savable(s: Session | null): boolean {
+  const px = fitPx(s)
+  return px !== null && px <= MAX_PX
 }
 
 // The solved camera as the rig config describes its mount: lens distance from

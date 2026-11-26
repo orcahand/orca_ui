@@ -1431,8 +1431,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         run_hand.outcome: its night finished every step and its fit recorded at least one joint's
         range; a check: run_hand.check_outcome), failed (anything else, `reason` saying why), stopped,
         or ended (a dry run lists its steps only)."""
+        from orca_ui.hand.hand_run import fit_trend
         rh = run_hand_module()
         progress = rh.progress(Path(status["run"])) if status.get("run") else None
+        if progress is not None:                   # the run's fit pose by pose, for the page's line
+            progress["fits"] = fit_trend(rh.night_files(Path(status["run"]))[0])
         p = progress or {}
         state, reason = status["state"], None
         if state == "ended" and not status.get("dry"):

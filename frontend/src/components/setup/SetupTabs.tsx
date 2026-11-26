@@ -1,11 +1,11 @@
-// Sub-tabs of Setup: the hand's own setup flow, and visual calibration (its
-// own page, reachable without a connected hand).
+// Sub-tabs of Setup: the hand's own setup flow, and the camera rig with the hands measured on it
+// (its own page, reachable without a connected hand).
 
 import { useAppStore, type ViewName } from '../../state/appStore'
 
 const TABS: { id: ViewName; label: string }[] = [
   { id: 'setup', label: 'Hand setup' },
-  { id: 'visual-calibration', label: 'Visual calibration' },
+  { id: 'visual-calibration', label: 'Rig & hands' },
 ]
 
 export function SetupTabs() {
