@@ -329,7 +329,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     RIG_CHAIN_IDLE = [Depends(rig_chain_idle)]
 
     def release_turntable(close: bool = False) -> bool:
-        """Torque off (E-STOP, shutdown, a dropped hold); close: also let go of the board."""
+        """Torque off (E-STOP, shutdown, a dropped hold, a hand run's stop or end); close: also let go
+        of the board. It ends any hold's lease: nothing holds the plate any more, whoever held it."""
+        table["hold_until"] = 0.0
         t = table.get("t")
         if t is None:
             return False

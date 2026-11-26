@@ -34,8 +34,10 @@ class Cameras:
 def console(tmp_path, monkeypatch):
     cams = Cameras()
     app = FastAPI()
-    app.include_router(build_router(tmp_path, mock=True, cameras=cams))
+    router = build_router(tmp_path, mock=True, cameras=cams)
+    app.include_router(router)
     c = TestClient(app)
+    c.vc = router
     c.get(API)                                                       # puts the experiment on sys.path
     from visual_calibration import rig_check
     seen = []
@@ -97,6 +99,19 @@ def test_the_check_waits_while_a_sweep_holds_the_plate(console):
     assert c.post(f"{vc}/turntable/move", json={"angle": 30, "hold": True}).status_code == 200
     r = c.post(API)
     assert r.status_code == 409 and "a sweep is holding the plate" in r.json()["detail"] and cams.calls == []
+
+
+def test_a_released_plate_ends_its_hold_so_the_check_no_longer_waits(console):
+    """E-STOP, a hand run's stop or end (release_turntable): the torque goes off and the hold's lease
+    with it, so nothing waits out a hold that is gone."""
+    c, cams, seen = console
+    vc = "/api/visual-calibration"
+    c.post(f"{vc}/turntable/connect", json={})
+    c.post(f"{vc}/turntable/home")
+    assert c.post(f"{vc}/turntable/move", json={"angle": 30, "hold": True}).json()["torque"]
+    assert c.post(API).status_code == 409
+    assert c.vc.release_turntable() and not c.get(f"{vc}/turntable").json()["torque"]
+    assert c.post(API).status_code == 200
 
 
 def test_no_plate_move_or_hand_run_while_the_check_takes_its_photos(console):
