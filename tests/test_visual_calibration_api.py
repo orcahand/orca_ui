@@ -493,3 +493,19 @@ def test_a_torque_off_is_never_skipped_while_the_turntable_is_in_use(tmp_path, m
     w.join(10)
     assert out["r"].status_code == 409 and not r["torque"] and not enabled()
     assert c.get(api).json()["angle"] < 150.0 and not c.get(api).json()["torque"]
+
+
+def test_a_click_s_count_from_another_console_never_disables_the_latch(tmp_path):
+    """The latch cleared up to whatever count a click sent: a page from before a console restart
+    (count 5, the new console 0), or any large number, left every later E-STOP already cleared."""
+    router = build_router(tmp_path, mock=True)
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    assert c.post(f"{api}/home", json={"operator": 5}).status_code == 200
+    router.latch_estop()
+    assert c.get(api).json()["estopped"] is True
+    r = c.post(f"{api}/move", json={"angle": 30})
+    assert r.status_code == 409 and "E-STOP is active" in r.json()["detail"]

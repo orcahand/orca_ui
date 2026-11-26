@@ -379,7 +379,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             with estop_lock:
                 if estop["n"] > operator:
                     raise HTTPException(409, ESTOP_AFTER_CLICK)
-                estop["cleared"] = max(estop["cleared"], operator)
+                estop["cleared"] = max(estop["cleared"], min(operator, estop["n"]))   # a count from before a restart
         elif estopped():
             raise HTTPException(409, ESTOP_ACTIVE)
 
