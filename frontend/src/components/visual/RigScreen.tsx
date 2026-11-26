@@ -9,9 +9,11 @@ import { clearPrep } from "./rigHandsData";
 import { LiveCameras } from "./LiveCameras";
 import {
   checkText,
+  degText,
   exposureMs,
   gateOf,
   mmss,
+  mmText,
   PRECISION_DEG,
   PRECISION_MM,
   precisionOk,
@@ -188,10 +190,10 @@ function RigResult({
                 <Fact
                   key={c}
                   label={`Camera ${c.toUpperCase()} precision`}
-                  value={p.mm === null ? "unknown" : `±${p.mm.toFixed(1)} mm`}
+                  value={mmText(p.mm)}
                   sub={
                     <>
-                      <span className="rh-num">{p.deg === null ? "–" : `±${p.deg.toFixed(2)}°`}</span> · limit ±{PRECISION_MM} mm / ±
+                      <span className="rh-num">{degText(p.deg)}</span> · limit ±{PRECISION_MM} mm / ±
                       {PRECISION_DEG}° {ok ? "✓" : "✕"}
                     </>
                   }

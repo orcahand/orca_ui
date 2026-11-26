@@ -36,6 +36,11 @@ export function precisionOk(p: { mm: number | null; deg: number | null }): boole
   return p.mm !== null && p.deg !== null && p.mm <= PRECISION_MM && p.deg <= PRECISION_DEG;
 }
 
+/** A precision where it is compared to its limit: mm to 2 decimals, degrees to 3, so ±0.54 mm
+ * never reads as the limit's ±0.5. */
+export const mmText = (v: number | null): string => (v === null ? "unknown" : `±${v.toFixed(2)} mm`);
+export const degText = (v: number | null): string => (v === null ? "–" : `±${v.toFixed(3)}°`);
+
 /** The gate as the backend judged it (its blocks), else from the numbers. */
 export function gateOf(g: RigGate | null | undefined): Gate {
   if (g?.blocks?.length) return { tone: "err", word: "blocked", why: g.blocks.join("; ") };
@@ -46,7 +51,7 @@ export function gateOf(g: RigGate | null | undefined): Gate {
     .map(([c, p]) =>
       p.mm === null || p.deg === null
         ? `camera ${c.toUpperCase()}'s precision is unknown`
-        : `camera ${c.toUpperCase()} is only good to ±${p.mm.toFixed(1)} mm / ±${p.deg.toFixed(2)}°`,
+        : `camera ${c.toUpperCase()} is only good to ${mmText(p.mm)} / ${degText(p.deg)}`,
     );
   if (worse.length) return { tone: "err", word: "blocked", why: `${worse.join(", ")} (limit ±${PRECISION_MM} mm / ±${PRECISION_DEG}°)` };
   const fit = g?.fit_px ?? null;

@@ -50,6 +50,8 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   assert.equal(g(0.8, { a: { mm: 0.6, deg: 0.04 } }).tone, 'err')
   assert.equal(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).tone, 'err')
   assert.match(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).why, /camera B/)
+  // Beside its limit a precision keeps its decimals: ±0.54 mm never reads as ±0.5.
+  assert.match(g(0.8, { a: { mm: 0.54, deg: 0.204 } }).why, /±0\.54 mm \/ ±0\.204°/)
   assert.equal(g(0.8, { a: { mm: null, deg: null } }).tone, 'err') // a precision that isn't finite
   // The backend's own judgement (visual_calibration.save_gate) wins.
   const blocked = gateOf({ verdict: 'block', fit_px: 0.9, blocks: ['the solve reports no camera precision'], precision: {} })
