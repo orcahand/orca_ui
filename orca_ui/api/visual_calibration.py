@@ -1293,14 +1293,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 "file_measured_at": doc.get("measured_at"), "file_ranges": sorted(doc.get("joint_roms") or {}),
                 # Chosen later than this computer's file (orca_core.hand_units): a write replaces them only
                 # on the operator's override.
-                "newer_than_file": bool(on_board and doc and newer_than_file(units, on_board, doc))}
-
-    def newer_than_file(units: dict, on_board: dict, doc: dict) -> bool:
-        from orca_core import board_push, hand_units
-        if units.get("board") and units.get("computer"):
-            return hand_units.winner(hand_units.Version(**units["computer"]),
-                                     hand_units.Version(**units["board"])) == hand_units.BOARD
-        return board_push.newer_on_board(on_board, doc)
+                "newer_than_file": bool(on_board and doc and units.get("computer") and units.get("board")
+                                        and units.get("in_force") == "board")}
 
     @router.get("/board-write")
     def board_write_state() -> dict:
