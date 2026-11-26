@@ -101,6 +101,7 @@ export function HandPrepare({
   blocked,
   rigNote,
   onStarted,
+  onStartError,
   onDebug,
   onRig,
 }: {
@@ -110,6 +111,7 @@ export function HandPrepare({
   blocked: string | null; // why nothing may start now (a run, an operation, the rig's own calibration)
   rigNote: string | null; // the rig wants doing first (said, not enforced)
   onStarted: () => void;
+  onStartError: (message: string) => void; // also shown once the page has turned to a chain that holds the rig
   onDebug: (step: StepId) => void;
   onRig: () => void;
 }) {
@@ -184,6 +186,7 @@ export function HandPrepare({
       onStarted();
     } catch (e) {
       setError((e as Error).message);
+      onStartError((e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -392,6 +395,8 @@ export function HandRunning({
   tt,
   op,
   onStop,
+  stopping,
+  error,
 }: {
   chain: HandChain;
   run: HandRun | null;
@@ -399,6 +404,8 @@ export function HandRunning({
   tt: Turntable | null;
   op: OperationSnapshot | null;
   onStop: () => void;
+  stopping: boolean; // Stop is on its way, or the chain is stopping
+  error: string | null; // Stop's or Start's
 }) {
   const [, setNow] = useState(0);
   useEffect(() => {
@@ -519,11 +526,12 @@ export function HandRunning({
           <Note tone="err">A solve worker died: the poses are not being solved. Stop the run and tell Diego.</Note>
         )}
         <div className="rh-actions">
-          <button className="btn btn-stop" onClick={onStop}>
-            ■ Stop the run
+          <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
+            {stopping ? "Stopping…" : "■ Stop the run"}
           </button>
           <span className="rh-hint">It can’t be resumed: Start begins a new one. You can close this page, but keep the console app open.</span>
         </div>
+        {error && <Note tone="err">{error}</Note>}
       </div>
       <div className="rh-camcol">
         <LiveCameras

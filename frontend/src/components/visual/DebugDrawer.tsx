@@ -10,6 +10,7 @@ import { ASSEMBLER_STEPS, STEPS, type StepDef, type StepId } from "./instruction
 import { calibratedToday, runNote, runOfKind } from "./MeasureJointRanges";
 import { RigDoctor } from "./RigDoctor";
 import { checkText, when } from "./rigHandsModel";
+import { Note } from "./rigHandsUi";
 
 type Mark = "ok" | "warn" | "idle";
 const GLYPH: Record<Mark, string> = { ok: "✓", warn: "!", idle: "○" };
@@ -55,6 +56,7 @@ export function DebugDrawer({
   run,
   check,
   checking,
+  checkError,
   checkBlocked,
 }: {
   open: boolean;
@@ -65,6 +67,7 @@ export function DebugDrawer({
   run: HandRun | null;
   check: () => void;
   checking: boolean;
+  checkError: string | null;
   checkBlocked: string | null;
 }) {
   const research = useResearchUi();
@@ -159,6 +162,7 @@ export function DebugDrawer({
               onClick={check}
               disabled={checking || !!checkBlocked || !status?.calibrated_at}
             />
+            {checkError && <Note tone="err">The quick check failed: {checkError}</Note>}
           </section>
           <section className="rh-dgroup">
             <h3>Hand · hand on the plate</h3>

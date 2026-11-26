@@ -79,7 +79,19 @@ const STEP_HINT: Record<string, string> = {
   save: "Saved when the fit and both cameras pass the gate.",
 };
 
-function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | null; onStop: () => void }) {
+function RigRunning({
+  chain,
+  rig,
+  onStop,
+  stopping,
+  error,
+}: {
+  chain: RigChain;
+  rig: RigInfo | null;
+  onStop: () => void;
+  stopping: boolean; // Stop is on its way, or the chain is stopping
+  error: string | null; // Stop's, Start's or the quick check's
+}) {
   const p = chain.progress;
   const now = Date.now() / 1000;
   const stops = rig?.stops ?? [];
@@ -117,11 +129,12 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
           ))}
         </ol>
         <div className="rh-actions">
-          <button className="btn btn-stop" onClick={onStop}>
-            ■ Stop
+          <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
+            {stopping ? "Stopping…" : "■ Stop"}
           </button>
           <span className="rh-hint">E-STOP (top right) stops the plate at once.</span>
         </div>
+        {error && <Note tone="err">{error}</Note>}
       </div>
       <div className="rh-camcol">
         <LiveCameras
@@ -295,6 +308,7 @@ export function RigScreen({
   const [cal, setCal] = useState<CalStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const calibratedAt = status?.calibrated_at ?? null;
   useEffect(() => {
     visualApi.status().then(setCal, () => setCal(null));
@@ -314,13 +328,27 @@ export function RigScreen({
       });
   };
   const stop = () => {
+    setStopping(true);
+    setError(null);
     visualApi
       .rigChainStop()
       .catch((e: Error) => setError(e.message))
-      .finally(refreshChain);
+      .finally(() => {
+        setStopping(false);
+        refreshChain();
+      });
   };
 
-  if (chain && chain.state !== "idle" && !chain.ended) return <RigRunning chain={chain} rig={rig} onStop={stop} />;
+  if (chain && chain.state !== "idle" && !chain.ended)
+    return (
+      <RigRunning
+        chain={chain}
+        rig={rig}
+        onStop={stop}
+        stopping={stopping || chain.state === "stopping"}
+        error={error ?? checkError}
+      />
+    );
   if (chain?.ended && chain.started !== seen && chain.state !== "idle")
     return (
       <RigResult

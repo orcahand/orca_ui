@@ -150,11 +150,18 @@ export function RigHandsView() {
     now: Date.now() / 1000,
   });
 
+  const [stopping, setStopping] = useState(false);
+  const [handError, setHandError] = useState<string | null>(null); // Stop's or Start's
   const stopChain = () => {
+    setStopping(true);
+    setHandError(null);
     visualApi
       .handChainStop()
-      .catch(() => undefined)
-      .finally(refreshHand);
+      .catch((e: Error) => setHandError(e.message))
+      .finally(() => {
+        setStopping(false);
+        refreshHand();
+      });
   };
 
   const debugTitle = debugStep ? STEPS.find((s) => s.id === debugStep)?.title : null;
@@ -256,7 +263,16 @@ export function RigHandsView() {
             onDebug={() => setDrawer(true)}
           />
         ) : handRunning && chain ? (
-          <HandRunning chain={chain} run={run} rig={rig} tt={tt} op={op} onStop={stopChain} />
+          <HandRunning
+            chain={chain}
+            run={run}
+            rig={rig}
+            tt={tt}
+            op={op}
+            onStop={stopChain}
+            stopping={stopping || chain.state === "stopping"}
+            error={handError}
+          />
         ) : verdictShown && chain ? (
           <Verdict
             chain={chain}
@@ -278,7 +294,11 @@ export function RigHandsView() {
             setTt={setTt}
             blocked={blocked}
             rigNote={rigNote}
-            onStarted={refreshHand}
+            onStarted={() => {
+              setHandError(null);
+              refreshHand();
+            }}
+            onStartError={setHandError}
             onDebug={openStep}
             onRig={() => setScreen("rig")}
           />
@@ -294,6 +314,7 @@ export function RigHandsView() {
         run={run}
         check={checkRig}
         checking={rigStatus.checking}
+        checkError={rigStatus.checkError}
         checkBlocked={rigBusy}
       />
     </>
