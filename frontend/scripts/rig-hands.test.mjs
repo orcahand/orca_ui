@@ -376,7 +376,7 @@ test('after E-STOP the plate says so, and only the operator\'s own clicks clear 
   assert.equal(plateEstopNote(null), null)
   const read = (f) => readFileSync(new URL(`../src/components/${f}`, import.meta.url), 'utf8')
   const api = read('visual/api.ts')
-  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator'], ['handChainStart', 'operator']])
+  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator'], ['handChainStart', 'operator'], ['calibrateMotor', 'operator']])
     assert.match(api, new RegExp(`${name}: \\([^)]*operator\\?: number\\)[^\\n]*\\n?[^\\n]*json\\(\\{ ${body} \\}\\)`), name)
   assert.doesNotMatch(api, /operator = (true|false)/)
   const panel = read('rig/RigPanel.tsx')

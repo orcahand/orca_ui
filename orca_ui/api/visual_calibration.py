@@ -999,12 +999,14 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort), held))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)
-    def turntable_calibrate() -> dict:
+    def turntable_calibrate(body: Operator | None = None) -> dict:
         """The motor calibration: hard stop, travel, every stop's motor position
-        (turntable_calibration.yaml; not saved for the mock motor)."""
+        (turntable_calibration.yaml; not saved for the mock motor). Refused while E-STOP is latched
+        unless the operator asks; an E-STOP during it ends it within a tick, nothing measured."""
+        plate_estop_guard(body.operator if body else None)
         result: dict = {}
         def run(t):
-            result.update(t.calibrate(save=not t.mock))
+            result.update(t.calibrate(save=not t.mock, abort=estopped))
             return t.state()
         return {**motor(run), "calibration": result}
 

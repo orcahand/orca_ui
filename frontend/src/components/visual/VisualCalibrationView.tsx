@@ -1172,7 +1172,7 @@ export function VisualCalibrationView({
     });
   const calibrateMotor = () =>
     run("calibrating the motor…", async () => {
-      const r = await visualApi.calibrateMotor();
+      const r = await visualApi.calibrateMotor(tt?.estop_count);
       setTt(r);
       const c = r.calibration;
       say(

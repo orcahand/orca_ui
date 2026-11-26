@@ -357,3 +357,37 @@ def test_the_plate_motor_s_temperature_and_fault_are_shown_and_a_hot_one_holds_n
     assert r.status_code == 409 and r.json()["detail"] == "turntable motor at 64 °C: let it cool"
     assert c.get(api).json()["temperature_c"] == 64.0 and not c.get(api).json()["torque"]
     assert c.post(f"{api}/move", json={"angle": 30}).status_code == 200      # one that releases still runs
+
+
+def test_the_motor_calibration_waits_for_the_operator_after_estop_and_ends_on_one(tmp_path, monkeypatch):
+    """The motor calibration was neither latched by E-STOP nor abortable: it ran while latched, and
+    one landing mid-run let it go on homing (and measuring) for its whole length."""
+    import threading
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import Turntable
+    router = build_router(tmp_path, mock=True)
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    router.latch_estop()
+    r = c.post(f"{api}/calibrate")
+    assert r.status_code == 409 and "E-STOP is active" in r.json()["detail"]
+    ramp, ramps = Turntable._ramp, []
+    monkeypatch.setattr(Turntable, "_ramp", lambda self, *a, **k: (ramps.append(1), time.sleep(0.05), ramp(self, *a, **k))[2])
+    out = {}
+    seen = c.get(api).json()["estop_count"]
+    w = threading.Thread(target=lambda: out.update(r=c.post(f"{api}/calibrate", json={"operator": seen})))
+    w.start()
+    time.sleep(0.12)
+    router.latch_estop()
+    router.release_turntable()
+    n = len(ramps)
+    w.join(30)
+    assert out["r"].status_code == 409 and "E-STOP is active" in out["r"].json()["detail"]
+    assert len(ramps) - n <= 1 and not c.get(api).json()["torque"]

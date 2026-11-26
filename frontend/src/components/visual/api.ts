@@ -720,11 +720,8 @@ export const visualApi = {
   home: (hold = false, operator?: number) => call<Turntable>("/turntable/home", json({ hold, operator })),
   move: (angle: number, hold = false, operator?: number) =>
     call<Turntable>("/turntable/move", json({ angle, hold, operator })),
-  calibrateMotor: () =>
-    call<Turntable & { calibration: MotorCalibration }>(
-      "/turntable/calibrate",
-      { method: "POST" },
-    ),
+  calibrateMotor: (operator?: number) =>
+    call<Turntable & { calibration: MotorCalibration }>("/turntable/calibrate", json({ operator })),
   release: () => call<Turntable>("/turntable/release", { method: "POST" }),
   overlay: (angle: number, rotation: number, camera = "a") =>
     call<ModelOverlay>(
