@@ -9,7 +9,7 @@ import type { HandRun, RigInfo, RigStatus } from "./api";
 import { ASSEMBLER_STEPS, STEPS, type StepDef, type StepId } from "./instructions";
 import { calibratedToday, runNote, runOfKind } from "./MeasureJointRanges";
 import { RigDoctor } from "./RigDoctor";
-import { checkText, when } from "./rigHandsModel";
+import { checkText, cycleFocus, when } from "./rigHandsModel";
 import { Note } from "./rigHandsUi";
 
 type Mark = "ok" | "warn" | "idle";
@@ -89,25 +89,22 @@ export function DebugDrawer({
   const panel = useRef<HTMLElement>(null);
   const back = useRef(returnFocus);
   back.current = returnFocus;
-  // A modal dialog: the focus moves into it, Tab stays in it, Escape closes it, and the focus goes
-  // back to the button that opened it.
+  // A dialog under the live header: the focus moves into it, Tab goes round it and the header's
+  // E-STOP (after its last, before its first: E-STOP is never out of reach of the keyboard),
+  // Escape closes it, and the focus goes back to the button that opened it. Not aria-modal: the
+  // header outside it stays live.
   useEffect(() => {
     if (!open) return;
     panel.current?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") return close.current();
       if (e.key !== "Tab" || !panel.current) return;
-      const all = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (!all.length) return;
-      const [first, last] = [all[0], all[all.length - 1]];
-      const at = document.activeElement;
-      if (e.shiftKey && (at === first || at === panel.current)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && at === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      const estop = document.querySelector<HTMLElement>("header .btn-estop:not([disabled])");
+      const cycle = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE), ...(estop ? [estop] : [])];
+      const to = cycleFocus(cycle, document.activeElement as HTMLElement | null, e.shiftKey);
+      if (!to) return;
+      e.preventDefault();
+      to.focus();
     };
     window.addEventListener("keydown", key);
     return () => {
@@ -166,7 +163,6 @@ export function DebugDrawer({
         ref={panel}
         className="rh-drawer"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="rh-drawer-title"
         tabIndex={-1}
         style={{ top }}

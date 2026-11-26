@@ -570,3 +570,12 @@ export function cameraLine(c: CamerasState["cameras"][number] | null | undefined
 export function exposureMs(v: number): string {
   return `${Math.round(v / 10)} ms`;
 }
+
+/** Where Tab (or Shift+Tab, `back`) moves the focus in a dialog's cycle: the next one, round from
+ * the last to the first; from outside the cycle (the dialog itself), its first or last. */
+export function cycleFocus<T>(cycle: T[], at: T | null, back: boolean): T | null {
+  if (!cycle.length) return null;
+  const i = at === null ? -1 : cycle.indexOf(at);
+  if (i < 0) return back ? cycle[cycle.length - 1] : cycle[0];
+  return cycle[(i + (back ? cycle.length - 1 : 1)) % cycle.length];
+}

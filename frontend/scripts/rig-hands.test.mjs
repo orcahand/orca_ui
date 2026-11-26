@@ -10,6 +10,7 @@ import {
   chainBusy,
   chainProgress,
   consoleAnswering,
+  cycleFocus,
   gateOf,
   handBoards,
   handRunState,
@@ -349,4 +350,17 @@ test('a shared read asked for while one is in flight reads once more after it; t
   await assert.rejects(failed, /port busy/)
   read.load()
   assert.equal(calls.length, 5)
+})
+
+test('the debug drawer\'s Tab goes round it and the header\'s E-STOP, never locking E-STOP out', () => {
+  const cycle = ['Close', 'Open', 'Check', 'E-STOP'] // the drawer's, then the header's E-STOP
+  assert.equal(cycleFocus(cycle, 'Check', false), 'E-STOP') // after the drawer's last
+  assert.equal(cycleFocus(cycle, 'E-STOP', false), 'Close') // and round again
+  assert.equal(cycleFocus(cycle, 'Close', true), 'E-STOP') // Shift+Tab from the first
+  assert.equal(cycleFocus(cycle, 'panel', false), 'Close') // from the drawer itself
+  assert.equal(cycleFocus(cycle, 'panel', true), 'E-STOP')
+  assert.equal(cycleFocus([], 'panel', false), null)
+  const src = readFileSync(new URL('../src/components/visual/DebugDrawer.tsx', import.meta.url), 'utf8')
+  assert.match(src, /\.btn-estop/)
+  assert.doesNotMatch(src, /aria-modal="true"/) // the header outside it stays live
 })
