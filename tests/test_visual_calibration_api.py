@@ -343,7 +343,9 @@ def test_the_plate_motor_s_temperature_and_fault_are_shown_and_a_hot_one_holds_n
     a held move above 60 °C is refused, so a hand run's next stop waits for it."""
     from orca_ui.api import visual_calibration as vc
     vc._experiment_on_path()
+    from visual_calibration import turntable as tt
     from visual_calibration.turntable import MockTurntableClient
+    monkeypatch.setattr(tt, "HEALTH_EVERY_S", 0.0)                     # every reading fresh
     c = client_for(tmp_path, mock=True)
     api = "/api/visual-calibration/turntable"
     off = c.get(api).json()
@@ -391,3 +393,36 @@ def test_the_motor_calibration_waits_for_the_operator_after_estop_and_ends_on_on
     w.join(30)
     assert out["r"].status_code == 409 and "E-STOP is active" in out["r"].json()["detail"]
     assert len(ramps) - n <= 1 and not c.get(api).json()["torque"]
+
+
+def test_a_move_waits_a_moment_for_a_poll_holding_the_turntable(tmp_path, monkeypatch):
+    """A poll's read holds the turntable's lock for a moment: a move arriving then was refused as
+    busy. It waits up to BUSY_WAIT_S; a real motion still makes it busy."""
+    import threading
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import Turntable
+    opened, open_ = [], Turntable.open
+    monkeypatch.setattr(Turntable, "open", lambda *a, **k: opened.append(open_(*a, **k)) or opened[-1])
+    c = client_for(tmp_path, mock=True)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    t = opened[-1]
+
+    def poll(hold_s):
+        with t.lock:
+            time.sleep(hold_s)
+    w = threading.Thread(target=poll, args=(0.15,))
+    w.start()
+    time.sleep(0.02)
+    assert c.post(f"{api}/move", json={"angle": 30}).status_code == 200
+    w.join()
+    w = threading.Thread(target=poll, args=(1.0,))
+    w.start()
+    time.sleep(0.02)
+    r = c.post(f"{api}/move", json={"angle": 40})
+    assert r.status_code == 409 and r.json()["detail"] == "the turntable is busy"
+    w.join()

@@ -109,6 +109,7 @@ class LutCommand(BaseModel):
 logger = logging.getLogger(__name__)
 RESEARCH = [Depends(research.require)]     # the study's research extras: 404 without --research-ui
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
+BUSY_WAIT_S = 0.5      # a move waits this long for the turntable's lock (a poll's read) before "busy"
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
 RIG_LINK_ERRORS = 2    # reads failing (or unanswered) on this many watcher ticks in a row: the link is dead
@@ -626,6 +627,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         _experiment_on_path()
         from visual_calibration.turntable import TurntableError
         t = turntable()
+        deadline = time.monotonic() + BUSY_WAIT_S   # a poll's read holds the lock a moment: not busy
+        while t.lock.locked() and time.monotonic() < deadline:
+            time.sleep(0.01)
         if t.lock.locked():
             raise HTTPException(409, "the turntable is busy")
         if moves and (reason := hand["blocker"]() or said(rig_user("checking"), "wait a moment")):
