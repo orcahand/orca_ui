@@ -51,7 +51,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from orca_ui import research
 
@@ -62,9 +62,10 @@ class NewSession(BaseModel):
 
 
 class Operator(BaseModel):
-    # True: the operator asked for it on the page (a manual move, home, park or connect): it clears
-    # an E-STOP's latch on the plate. Never sent by a run, a chain or night.py: they stay refused.
-    operator: bool = False
+    # The operator asked for it on the page (a manual move, home, park, connect or calibrate, a start):
+    # GET /turntable's estop_count as the page saw it at the click. It clears an E-STOP's latch on the
+    # plate unless an E-STOP came after the click (409). Never sent by a run, a chain or night.py.
+    operator: StrictInt | None = None
 
 
 class Connect(Operator):
@@ -89,7 +90,7 @@ class Preflight(BaseModel):
     write: bool = True                             # False: check the controls, never set them
 
 
-class MeasureStart(BaseModel):
+class MeasureStart(Operator):
     dry: bool = False                              # build the hand run and list its steps; nothing moves
     limit: int | None = None                       # poses per block: a short trial
     check: bool = False                            # the camera check of the hand's newest successful measurement
@@ -120,6 +121,7 @@ RIG_LABELS = {"cameras": "Check and tune the cameras", "light": "Check the light
               "camera_sweep": "Calibrate the camera (1a)", "rotation_sweep": "Calibrate the rotation (1b)",
               "save": "Save to rig"}
 RIG_CHAIN_RUNNING = "the rig calibration is running (Calibrate the rig)"
+ESTOP_AFTER_CLICK = "E-STOP was pressed after this click: the plate stays still, click again to go on"
 ESTOP_ACTIVE = ("E-STOP is active: the plate stays still until a start or a manual move on the page "
                 "(Rig & hands, the dashboard's rig panel) clears it")
 
@@ -357,9 +359,24 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         with estop_lock:
             estop["cleared"] = max(estop["cleared"], min(seen, estop["n"]))
 
-    def plate_estop_guard(operator: bool) -> None:
-        if operator:
-            clear_estop(estop["n"])
+    def operator_seen(operator: int | None) -> int:
+        """The E-STOP count an operator's start goes by: the page's at the click (409 when an E-STOP
+        came after it), else this request's arrival."""
+        if operator is None:
+            return estop["n"]
+        if estop["n"] > operator:
+            raise HTTPException(409, ESTOP_AFTER_CLICK)
+        return operator
+
+    def plate_estop_guard(operator: int | None) -> None:
+        """A move, home, park, connect with torque or calibrate: the operator's (`operator`, the count
+        the page saw at the click) clears the latch unless an E-STOP came after the click; anyone
+        else's is refused while it is latched."""
+        if operator is not None:
+            with estop_lock:
+                if estop["n"] > operator:
+                    raise HTTPException(409, ESTOP_AFTER_CLICK)
+                estop["cleared"] = max(estop["cleared"], operator)
         elif estopped():
             raise HTTPException(409, ESTOP_ACTIVE)
 
@@ -903,11 +920,12 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if "t" not in table:
             return {"connected": False, "mock": mock, "homed": False, "angle": None, "busy": False,
                     "port": None, "motor_id": None, "calibrated": False, "zero_from": None, "torque": False,
-                    "temperature_c": None, "hardware_error": None, "estopped": estopped()}
+                    "temperature_c": None, "hardware_error": None, "estopped": estopped(),
+                    "estop_count": estop["n"]}
         return plate_view(table["t"].state())
 
     def plate_view(state) -> dict:
-        return {**state.as_dict(), "estopped": estopped()}
+        return {**state.as_dict(), "estopped": estopped(), "estop_count": estop["n"]}
 
     @router.post("/turntable/connect")
     def turntable_connect(body: Connect) -> dict:
@@ -915,7 +933,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         vc()
         from visual_calibration.rig_config import RigConfigError
         from visual_calibration.turntable import Turntable, TurntableError
-        if body.torque or body.operator:
+        if body.torque or body.operator is not None:
             plate_estop_guard(body.operator)
         if "t" in table:
             return plate_view(table["t"].state())
@@ -1011,7 +1029,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     @router.post("/turntable/park", dependencies=IDLE_RIG)
     def turntable_park(body: Operator | None = None) -> dict:
         """To the swap angle (object <-> hand), torque off after."""
-        plate_estop_guard(bool(body and body.operator))
+        plate_estop_guard(body.operator if body else None)
         swap = float(rig_config().raw["turntable"].get("swap_angle", 180.0))
         return motor(lambda t: leased(lambda abort: t.move(swap, 0.0, hold=False, abort=abort), False))
 
@@ -1694,7 +1712,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Measure the connected hand (~65 min), or with `check` run the ~5 min camera check of its
         newest successful measurement. The run turns the plate and moves the hand, never both at once."""
         body = body or MeasureStart()
-        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
+        seen = operator_seen(body.operator)        # the operator's start: clears the E-STOPs before it
         hand_id = hand_to_measure()
         check_of = str(successful_run(hand_id)) if body.check else None
         return start_run(hand_id, dry=body.dry, limit=body.limit, check_of=check_of, estop_seen=seen)
@@ -2053,14 +2071,14 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return _plain(measure["chain"].status())
 
     @router.post("/hand-chain/start")
-    def hand_chain_start() -> dict:
+    def hand_chain_start(body: Operator | None = None) -> dict:
         """The one button for the connected hand, on the plate: calibrate, measure, write, check (~75 min).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = measure.get("chain")
         if chain is None:
             raise HTTPException(409, "this console has no hand to measure")
-        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
+        seen = operator_seen(body.operator if body else None)   # the operator's start: clears the E-STOPs before it
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         hand_id = hand_to_measure()
         with rig_starting:                         # against the rig's one button starting meanwhile
@@ -2362,12 +2380,12 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return _plain(rig_run["chain"].status())
 
     @router.post("/rig-chain/start")
-    def rig_chain_start() -> dict:
+    def rig_chain_start(body: Operator | None = None) -> dict:
         """Calibrate the rig, the tower on the plate: cameras, light, 1a, 1b, save (a few minutes).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = rig_run["chain"]
-        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
+        seen = operator_seen(body.operator if body else None)   # the operator's start: clears the E-STOPs before it
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         vc()
         from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError

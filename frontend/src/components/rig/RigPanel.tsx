@@ -43,7 +43,7 @@ export function RigPanel() {
   const go = () => {
     const a = Number(target)
     if (!Number.isFinite(a) || a < 0 || a > travel) return setNote(`angle 0…${travel}°`)
-    void run(`to ${a}°`, () => visualApi.move(a, false, true))
+    void run(`to ${a}°`, () => visualApi.move(a, false, t.estop_count))
   }
   const disabled = busy || t.busy || !connected
 
@@ -95,12 +95,12 @@ export function RigPanel() {
             style={{ width: 90 }}
           />
           <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked || target === ''} onClick={go}>Go</button>
-          <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked} onClick={() => run('park', () => visualApi.park(true))}
+          <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked} onClick={() => run('park', () => visualApi.park(t.estop_count))}
             title={`To the swap angle (${swap}°), torque off after`}>
             Park / swap {swap}°
           </button>
           {!t.homed && (
-            <button className="btn btn-secondary" disabled={disabled || !!blocked} onClick={() => run('homing', () => visualApi.home(false, true))}
+            <button className="btn btn-secondary" disabled={disabled || !!blocked} onClick={() => run('homing', () => visualApi.home(false, t.estop_count))}
               title="Slowly into the hard stop: that is 0°">
               Home
             </button>

@@ -367,23 +367,27 @@ test('the debug drawer\'s Tab goes round it and the header\'s E-STOP, never lock
 })
 
 test('after E-STOP the plate says so, and only the operator\'s own clicks clear its latch', () => {
-  // E-STOP latches the plate: a run's or a loop's moves are refused until a start or a manual
-  // move, home, park or connect on the page (operator: true) clears it.
+  // E-STOP latches the plate: a run's or a loop's moves are refused until a start or a manual move,
+  // home, park or connect on the page clears it. A click sends the plate's estop_count as rendered
+  // when clicked (not read after its awaits): an E-STOP pressed during a sweep's camera check refuses
+  // the sweep's first move instead of being cleared by it.
   assert.equal(plateEstopNote({ estopped: true }), 'E-STOP active — the next start or manual move clears it')
   assert.equal(plateEstopNote({ estopped: false }), null)
   assert.equal(plateEstopNote(null), null)
   const read = (f) => readFileSync(new URL(`../src/components/${f}`, import.meta.url), 'utf8')
   const api = read('visual/api.ts')
-  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator']])
-    assert.match(api, new RegExp(`${name}: \\([^)]*operator = false\\)[^\\n]*\\n?[^\\n]*json\\(\\{ ${body} \\}\\)`), name)
+  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator'], ['handChainStart', 'operator']])
+    assert.match(api, new RegExp(`${name}: \\([^)]*operator\\?: number\\)[^\\n]*\\n?[^\\n]*json\\(\\{ ${body} \\}\\)`), name)
+  assert.doesNotMatch(api, /operator = (true|false)/)
   const panel = read('rig/RigPanel.tsx')
-  assert.match(panel, /visualApi\.move\(a, false, true\)/)
-  assert.match(panel, /visualApi\.park\(true\)/)
-  assert.match(panel, /visualApi\.home\(false, true\)/)
+  for (const call of ['move(a, false, t.estop_count)', 'park(t.estop_count)', 'home(false, t.estop_count)'])
+    assert.ok(panel.includes(`visualApi.${call}`), call)
   assert.match(panel, /plateEstopNote\(t\)/)
   const view = read('visual/VisualCalibrationView.tsx')
-  assert.match(view, /visualApi\.home\(true, true\)/)                       // the sweep's click
-  assert.match(view, /setTt\(await visualApi\.move\(stop, true\)\);\n\s+s = await shoot/)   // its loop: never
+  assert.match(view, /visualApi\.home\(true, tt\?\.estop_count\)/)          // the sweep's click
+  assert.match(view, /visualApi\.move\(stop, true, tt\?\.estop_count\)/)    // the capture's
+  assert.match(view, /setTt\(await visualApi\.move\(stop, true\)\);\n\s+s = await shoot/)   // the sweep's loop: never
+  assert.doesNotMatch(view, /visualApi\.\w+\([^)]*\btrue\)\)?;? *\/\/ the click/)
   assert.match(view, /prev\.estopped === next\.estopped/)
-  assert.doesNotMatch(read('visual/RigHandsView.tsx'), /visualApi\.connect\([^)]*true/)   // an effect's connect
+  assert.doesNotMatch(read('visual/RigHandsView.tsx'), /visualApi\.connect\([^)]*estop_count/)   // an effect's connect
 })

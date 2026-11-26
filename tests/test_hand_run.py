@@ -388,7 +388,7 @@ def test_estop_latches_the_plate_until_the_operator_starts_or_moves_it(client, m
         r = client.post(f"{VC}/turntable/{path}", json=body)
         assert r.status_code == 409 and "E-STOP is active" in r.json()["detail"], path
     assert not torque() and "holding the plate" not in client.post(f"{VC}/rig-check").text   # no lease left
-    r = client.post(f"{VC}/turntable/move", json={"angle": 40, "operator": True})   # the page's manual move
+    r = client.post(f"{VC}/turntable/move", json={"angle": 40, "operator": state()["estop_count"]})   # the page's manual move
     assert r.status_code == 200 and r.json()["estopped"] is False and not r.json()["torque"]
     assert plate.move(50.0)["torque"]                                  # a run's held moves work again
     client.post("/api/estop")
@@ -400,6 +400,31 @@ def test_estop_latches_the_plate_until_the_operator_starts_or_moves_it(client, m
         assert state()["estopped"] is False and plate.move(60.0)["torque"]
     finally:
         hand_run.stop()
+
+
+def test_a_click_from_before_an_estop_never_clears_it(client, monkeypatch):
+    """The page's sweep and capture check the cameras and make a session between the click and their
+    first move: an E-STOP pressed meanwhile was cleared by that move, and the sweep went on. A click
+    sends the E-STOP count the page saw; one pressed after it refuses the click, latch kept."""
+    plate, torque = _plate_through(client, monkeypatch)
+    state = lambda: client.get(f"{VC}/turntable").json()
+    seen = state()["estop_count"]                                      # the click
+    client.post("/api/estop")                                          # during the camera check
+    assert state()["estop_count"] == seen + 1
+    for path, body in (("home", {"hold": True}), ("move", {"angle": 30, "hold": True}), ("park", {}),
+                       ("connect", {})):
+        r = client.post(f"{VC}/turntable/{path}", json={**body, "operator": seen})
+        assert r.status_code == 409 and "E-STOP was pressed after this click" in r.json()["detail"], path
+    _hand_on_file(client)
+    client.app.state.visual.run_command = lambda check_of: SLEEPER
+    r = client.post(f"{VC}/hand-run/start", json={"dry": True, "operator": seen})
+    assert r.status_code == 409 and "after this click" in r.json()["detail"]
+    r = client.post(f"{VC}/rig-chain/start", json={"operator": seen})
+    assert r.status_code == 409 and "after this click" in r.json()["detail"]
+    assert state()["estopped"] and not torque()
+    assert client.post(f"{VC}/turntable/move", json={"angle": 30, "operator": True}).status_code == 422   # a count
+    r = client.post(f"{VC}/turntable/move", json={"angle": 30, "hold": True, "operator": seen + 1})   # a new click
+    assert r.status_code == 200 and r.json()["torque"] and not state()["estopped"]
 
 
 def _frames():

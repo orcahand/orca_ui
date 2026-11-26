@@ -175,7 +175,7 @@ export function HandPrepare({
     setError(null);
     try {
       if (!tt?.connected) setTt(await visualApi.connect(false));
-      await visualApi.park(true);
+      await visualApi.park(tt?.estop_count);
       setTt(await visualApi.torqueOff());
       tick("parked");
     } catch (e) {
@@ -197,7 +197,7 @@ export function HandPrepare({
     setBusy("starting…");
     setError(null);
     try {
-      await visualApi.handChainStart();
+      await visualApi.handChainStart(tt?.estop_count);
       clearPrep();
       setPrep(NO_PREP);
       onStarted();

@@ -282,6 +282,7 @@ export interface Turntable {
   temperature_c?: number | null; // the motor's; a held move is refused above 60 °C
   hardware_error?: string[] | null; // latched faults by name: the motor keeps its torque off
   estopped?: boolean; // E-STOP latched the plate: the next start or manual move clears it
+  estop_count?: number; // E-STOPs so far: an operator's click sends the count it saw
 }
 
 /** The motor calibration (turntable_calibration.yaml). */
@@ -710,13 +711,14 @@ export const visualApi = {
   turntable: () => call<Turntable>("/turntable"),
   // The torque is off whenever the plate stops; hold: only a sweep's (or a capture's) stop keeps it
   // on, and the server drops it soon if no next move comes. operator: the operator's own click (a
-  // manual move, home, park or connect, a sweep's first request): it clears an E-STOP's latch on the
-  // plate. Never for a step a loop or an effect takes by itself: those stay refused after E-STOP.
-  connect: (torque = false, operator = false) =>
+  // manual move, home, park, connect or calibrate, a sweep's first request, a start), as the plate's
+  // estop_count the page saw at the click: it clears an E-STOP's latch on the plate, unless an
+  // E-STOP came after the click (409). Never for a step a loop or an effect takes by itself.
+  connect: (torque = false, operator?: number) =>
     call<Turntable>("/turntable/connect", json({ torque, operator })),
   torqueOff: () => call<Turntable>("/turntable/torque-off", { method: "POST" }),
-  home: (hold = false, operator = false) => call<Turntable>("/turntable/home", json({ hold, operator })),
-  move: (angle: number, hold = false, operator = false) =>
+  home: (hold = false, operator?: number) => call<Turntable>("/turntable/home", json({ hold, operator })),
+  move: (angle: number, hold = false, operator?: number) =>
     call<Turntable>("/turntable/move", json({ angle, hold, operator })),
   calibrateMotor: () =>
     call<Turntable & { calibration: MotorCalibration }>(
@@ -754,13 +756,13 @@ export const visualApi = {
   twin: () => call<TwinInfo>("/twin"),
   rigPresence: () => call<RigPresence>("/rig/presence"),
   rigScan: () => call<RigPresence>("/rig/scan", { method: "POST" }),
-  park: (operator = false) => call<Turntable>("/turntable/park", json({ operator })),
+  park: (operator?: number) => call<Turntable>("/turntable/park", json({ operator })),
   handRun: () => call<HandRun>("/hand-run"),
   handRunStart: (dry = false, check = false) => call<HandRun>("/hand-run/start", json({ dry, check })),
   handCheck: () =>
     call<{ hand: string; measured: string | null; check: CheckResults | null }>("/hand-run/check"),
   handChain: () => call<HandChain>("/hand-chain"),
-  handChainStart: () => call<HandChain>("/hand-chain/start", { method: "POST" }),
+  handChainStart: (operator?: number) => call<HandChain>("/hand-chain/start", json({ operator })),
   handChainStop: () => call<HandChain>("/hand-chain/stop", { method: "POST" }),
   handRunStop: () => call<HandRun>("/hand-run/stop", { method: "POST" }),
   /** The rig's one button, or null on a console without it (a 404, or the page's own HTML). */

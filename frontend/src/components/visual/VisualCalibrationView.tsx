@@ -1168,7 +1168,7 @@ export function VisualCalibrationView({
 
   const connect = () =>
     run("connecting…", async () => {
-      setTt(await visualApi.connect(false, true));
+      setTt(await visualApi.connect(false, tt?.estop_count));
     });
   const calibrateMotor = () =>
     run("calibrating the motor…", async () => {
@@ -1187,7 +1187,7 @@ export function VisualCalibrationView({
     run("parking for the swap…", async () => {
       if (!rig) return;
       if (!tt?.connected) setTt(await visualApi.connect());
-      setTt(await visualApi.move(rig.swap_angle, false, true));
+      setTt(await visualApi.move(rig.swap_angle, false, tt?.estop_count));
       setTt(await visualApi.torqueOff());
       confirm("swap");
       say(
@@ -1200,7 +1200,7 @@ export function VisualCalibrationView({
       if (!tt?.connected) setTt(await visualApi.connect());
       const at = tt?.angle ?? -1;
       const next = rig.stops.find((a) => a > at + 0.5) ?? rig.stops[0];
-      setTt(await visualApi.move(next, false, true));
+      setTt(await visualApi.move(next, false, tt?.estop_count));
       say(`at ${next}°: compare the overlay`);
     });
   // The hand's joint angles for the debug fit: live from the hand session, else zeros (and why).
@@ -1339,7 +1339,8 @@ export function VisualCalibrationView({
       let s = await visualApi.createSession(kind, false);
       setSession(kind, s);
       setNote("homing…");
-      setTt(await visualApi.home(true, true)); // the click: the stops after it never clear an E-STOP
+      // The click's count (tt as rendered when clicked): an E-STOP during the camera check refuses this.
+      setTt(await visualApi.home(true, tt?.estop_count)); // the stops after it never clear one
       for (let i = 0; i < rig.stops.length && !abort.current; i++) {
         const stop = rig.stops[i];
         setStopIdx(i);
@@ -1375,7 +1376,7 @@ export function VisualCalibrationView({
         (e: Error) => e.message,
       );
       const held = motorReady && Math.abs((tt?.angle ?? -1) - stop) > 0.5;
-      if (held) setTt(await visualApi.move(stop, true, true));
+      if (held) setTt(await visualApi.move(stop, true, tt?.estop_count));
       const s = await shoot(kind, stop, session).finally(
         () => held && visualApi.torqueOff().then(setTt, () => undefined),
       );
@@ -1402,7 +1403,7 @@ export function VisualCalibrationView({
     setPicked(true);
     if (motorReady && rig)
       void run("moving…", async () => {
-        setTt(await visualApi.move(rig.stops[i], false, true));
+        setTt(await visualApi.move(rig.stops[i], false, tt?.estop_count));
       });
   };
 
