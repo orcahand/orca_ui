@@ -111,10 +111,17 @@ export function UnitChoice({ unit, versions }: { unit: HandUnit; versions: UnitV
   const { in_force: inForce } = versions
   if (!inForce) return null
   const other = inForce === 'computer' ? 'board' : 'computer'
+  const known =
+    versions.board_source === 'unreadable'
+      ? " The board's store could not be read at connect: its version is the copy last read."
+      : versions.board_source === 'copy'
+        ? " The board's version is the copy last read."
+        : ''
   const title =
     `In force: ${WHOSE[inForce]} (${versionDates(versions[inForce])}). ` +
     `${WHOSE[other][0].toUpperCase()}${WHOSE[other].slice(1)}: ${versionDates(versions[other])}. ` +
-    'At connect the version chosen later is in force; a tie goes to this computer.'
+    'At connect the version chosen later is in force; a tie goes to this computer.' +
+    known
   const use = () => {
     setWorking(true)
     api

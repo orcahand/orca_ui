@@ -280,6 +280,9 @@ export interface UnitVersions {
   in_force: 'computer' | 'board' | null
   computer: UnitVersion | null
   board: UnitVersion | null
+  // Where the board's is known from: read at connect, written since, the copy last read
+  // (board.bin), or that copy for a store unreadable at connect.
+  board_source: 'connect' | 'written' | 'copy' | 'unreadable' | null
 }
 
 // The connected hand's own folder in orca_core's hand store.
