@@ -1,7 +1,8 @@
 """The rig's cameras behind the console (a fake camera service, no cv2): nothing full-resolution
-leaves the backend before the camera preflight passed; the preview needs none. A rig dependency
-this Python lacks is said, never a bare 500."""
+leaves the backend before the camera preflight passed; the preview and the live stream need none.
+A rig dependency this Python lacks is said, never a bare 500."""
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ if not (EXPERIMENT / "visual_calibration" / "rig_cameras.py").is_file():
 class FakeCameras:
     def __init__(self):
         self.checked, self.refuse = False, "camera b: dimming it (serial SB) darkened no stream"
+        self.streams = {}
 
     def _error(self, msg):
         from visual_calibration.rig_cameras import CameraIdentityError
@@ -41,6 +43,15 @@ class FakeCameras:
         if cam not in "ab":
             raise UnknownCamera(cam)
         return np.zeros((9, 16, 3), np.uint8)
+
+    def stream(self, cam, busy=None, detect=None):
+        from visual_calibration.preview import PreviewStream
+        self.preview(cam)                                                       # 404 / 409 as the preview
+        if cam not in self.streams:
+            self.busy = busy
+            self.streams[cam] = PreviewStream(lambda since: None if since else (1, self.preview(cam)), busy=busy,
+                                              detect=lambda img: {"detections": [{"tile": "tile_0_0"}]})
+        return self.streams[cam]
 
     def still(self, cam, after=None):
         if not self.checked:
@@ -69,6 +80,23 @@ def test_stills_only_after_the_camera_preflight(tmp_path, monkeypatch):
     assert c.get(f"{api}/z/preview.jpg").status_code == 404
     bad = c.get(f"{api}/c/preview.jpg")
     assert bad.status_code == 409 and "config.yaml" in bad.text
+    from visual_calibration import preview
+    monkeypatch.setattr(preview, "jpeg", lambda img, quality: b"\xff\xd8" + bytes(img.shape[:2]))
+    m = c.get(f"{api}/b/stream.mjpg?frames=1")                                  # the page's live view: MJPEG
+    assert m.status_code == 200 and m.headers["content-type"] == "multipart/x-mixed-replace; boundary=frame"
+    head, body = m.content.split(b"\r\n\r\n", 1)
+    assert head.split(b"\r\n")[:3] == [b"--frame", b"Content-Type: image/jpeg", b"Content-Length: 4"]
+    assert body == b"\xff\xd8\x09\x10\r\n" and not cams.busy()                  # one 16 x 9 frame, nothing busy
+    assert c.get(f"{api}/z/stream.mjpg").status_code == 404 and c.get(f"{api}/c/stream.mjpg").status_code == 409
+    tiles = c.get(f"{api}/b/tiles").json()                                      # found on the backend, asked for
+    for _ in range(50):
+        if tiles["frame"] is not None:
+            break
+        time.sleep(0.05)
+        tiles = c.get(f"{api}/b/tiles").json()
+    assert tiles["size"] == [16, 9] and tiles["detections"] == [{"tile": "tile_0_0"}] and "orientation" in tiles
+    for st in cams.streams.values():
+        st.close()
     assert c.get(f"{api}/stills").status_code == 409
 
     cams.refuse = None

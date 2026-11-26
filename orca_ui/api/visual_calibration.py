@@ -7,9 +7,11 @@ is put on sys.path from $ORCA_VISUAL_CALIBRATION, else ``../orca_core/experiment
 
 The backend owns the rig's cameras (visual_calibration.rig_cameras: every enabled
 camera opened once, told apart by serial, its controls locked): a sweep's photos are
-its own stills from every camera (``/sessions/{id}/capture``), the page only shows a
-preview (``/cameras/{cam}/preview.jpg``), and the hand run takes its stills from
-``/cameras/stills``. Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
+its own stills from every camera (``/sessions/{id}/capture``), the page only shows each
+camera's live preview (``/cameras/{cam}/stream.mjpg``, visual_calibration.preview: encoded
+once per frame for every viewer, slower while the rig works) and the tiles found in it
+(``/cameras/{cam}/tiles``), and the hand run takes its stills from ``/cameras/stills``.
+Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 "Measure joint ranges" starts that run for the connected hand as a child process
 (``/hand-run``, orca_ui.hand.hand_run; with ``check`` the short camera check after it);
 ``/board-write`` says whether this computer can then write the hand's board (the ``board_write``
@@ -40,7 +42,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
@@ -93,6 +95,7 @@ RESEARCH = [Depends(research.require)]     # the study's research extras: 404 wi
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
+STREAM_STALL_S = 5.0   # a preview stream without a frame this long while its camera fails ends (the page asks again)
 
 
 EXPERIMENT = Path(os.environ.get("ORCA_VISUAL_CALIBRATION")
@@ -556,6 +559,72 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def camera_preview(cam: str, max_side: int = Query(1600, ge=160, le=3840)) -> Response:
         """The newest frame, scaled down: the page's live view (no preflight needed)."""
         return image_response(camera_call(lambda c: c.preview(cam, max_side)), "jpg", 80)
+
+    def preview_busy() -> bool:
+        """The previews slow down while the rig works: a hand run or the one button, a sweep (the plate
+        held between its stops), a photo stored or a solve, the live fit."""
+        run, chain = measure["run"], measure.get("chain")
+        return ((run is not None and run.alive()) or (chain is not None and chain.alive())
+                or time.monotonic() < table.get("hold_until", 0.0) or lock.locked() or fit_lock.locked())
+
+    def preview_tiles(img) -> dict:
+        """The tiles in a preview frame (the preview's thread, ~2/s while the page asks)."""
+        dets = preview_detector().detect(img)
+        return {"detections": _detections(dets), "orientation": _orientation(preview_detector().obj, dets)}
+
+    def preview_stream(cam: str):
+        return camera_call(lambda c: c.stream(cam, busy=preview_busy, detect=preview_tiles))
+
+    def mjpeg_part(seq: int, data: bytes) -> bytes:
+        return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nX-Frame: %d\r\n\r\n"
+                % (len(data), seq)) + data + b"\r\n"
+
+    @router.get("/cameras/{cam}/stream.mjpg")
+    async def camera_stream(cam: str, frames: int | None = Query(None, ge=1)) -> StreamingResponse:
+        """The camera's live view, MJPEG (multipart/x-mixed-replace): each new preview frame, the
+        same bytes for every viewer (no preflight needed; the cameras are opened as for the preview).
+        `frames`: end after that many. A camera failing ends it; asked again, it says why (409)."""
+        stream = await asyncio.to_thread(preview_stream, cam)
+        loop = asyncio.get_running_loop()
+        fresh = asyncio.Event()
+
+        def notify() -> None:                      # from the preview's thread
+            try:
+                loop.call_soon_threadsafe(fresh.set)
+            except RuntimeError:                   # the loop is gone: so is this response
+                pass
+
+        async def parts():
+            viewer = stream.subscribe(notify)
+            sent, n = 0, 0
+            try:
+                while frames is None or n < frames:
+                    got = stream.frame()
+                    if got is not None and got[0] != sent:
+                        sent, n = got[0], n + 1
+                        yield mjpeg_part(*got)
+                        continue
+                    try:
+                        await asyncio.wait_for(fresh.wait(), STREAM_STALL_S)
+                    except asyncio.TimeoutError:
+                        if stream.error:
+                            return
+                    fresh.clear()
+            finally:
+                stream.unsubscribe(viewer)
+        return StreamingResponse(parts(), media_type="multipart/x-mixed-replace; boundary=frame",
+                                 headers={"Cache-Control": "no-store"})
+
+    @router.get("/cameras/{cam}/tiles")
+    def camera_tiles(cam: str) -> dict:
+        """The tiles found in the camera's newest preview frame, in its pixels: {frame, size, detections,
+        orientation}; asking keeps the detection on a few seconds (~2/s, every 2 s while the rig works).
+        Before the first: frame null."""
+        stream = preview_stream(cam)
+        found = stream.tiles()
+        if found is None:
+            return {"frame": None, "size": None, "detections": [], "orientation": None, "error": stream.error}
+        return _plain({"orientation": None, "detections": [], **found})
 
     @router.get("/cameras/stills")
     def camera_stills(format: Literal["png", "jpg"] = "jpg", quality: int = Query(95, ge=50, le=100)) -> dict:
