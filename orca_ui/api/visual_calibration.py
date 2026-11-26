@@ -421,7 +421,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         t = turntable()
         if t.lock.locked():
             raise HTTPException(409, "the turntable is busy")
-        if moves and (reason := hand["blocker"]()):
+        if moves and (reason := hand["blocker"]() or rig_check_guard()):
             raise HTTPException(409, reason)
         table["moving"] = moves
         try:
@@ -757,49 +757,86 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     # ---- the quick rig check (visual_calibration.rig_check): the tower in one still per camera
     def still_rig() -> None:
-        """The quick check waits while the rig works: a hand run, the one button, a sweep (the plate
-        held between its stops) or the plate turning; its two stills must show one plate, at rest."""
+        """The quick check waits while the rig works: a hand run, the one button, the plate turning
+        or held after a recent move, a photo stored, a solve or another check (the rig lock); its
+        two stills must show one plate, at rest."""
         idle_rig()
         chain = measure.get("chain")
         if chain is not None and chain.alive():
             raise HTTPException(409, "the one button is running on the rig: check the rig once it has ended")
-        if table.get("moving") or time.monotonic() < table.get("hold_until", 0.0):
-            raise HTTPException(409, "a sweep is turning the plate: check the rig once it has ended")
+        if table.get("moving"):
+            raise HTTPException(409, "the plate is turning: check the rig once it has stopped")
+        if time.monotonic() < table.get("hold_until", 0.0):
+            raise HTTPException(409, f"the plate was moved moments ago and is still held: check the rig once it "
+                                     f"has rested (up to {HOLD_LEASE_S:.0f} s)")
+        if lock.locked():
+            raise HTTPException(409, "the rig is busy (a photo stored, a solve or a rig check): try again in a moment")
+
+    def rig_check_guard() -> str | None:
+        """Why the plate may not turn and a run may not start now: a rig check is taking its photos."""
+        return "the rig check is taking its photos: wait a moment" if table.get("checking") else None
 
     @router.get("/rig-check")
     def rig_check_state() -> dict:
-        """The page's status line (rig_check.status_line): when the rig was calibrated, when that is
-        due again, the last quick check (`last_check`, None before one), whether thresholds are on."""
+        """The page's status line (rig_check.status_line): when the rig was calibrated (1b) and when
+        that is due again, the last quick check (`last_check`, None before one; `stale` once a
+        calibration was applied after it), whether thresholds are on. 409 when the rig's files
+        cannot be read (a broken calibration.yaml or rig_checks.yaml)."""
         vc()
         from visual_calibration import rig_check
-        return _plain(rig_check.status_line(rig_config()))
+        try:
+            return _plain(rig_check.status_line(rig_config()))
+        except ImportError:
+            raise                                  # a rig dependency missing: RigRoute's 503
+        except Exception as e:                     # a file it cannot read: said on the line, not a 500
+            raise HTTPException(409, f"the rig's status cannot be read: {e}") from e
 
     @router.post("/rig-check", dependencies=[Depends(still_rig)])
     def rig_check_run() -> dict:
         """Check the rig: the tower on the plate, one full-resolution still per camera at the plate's
         angle now (nothing turns; the camera preflight first if it has not passed), the tower's tiles
         against the rig calibration (rig_check.check), kept in the rig's folder. The status line with
-        `check` the new result; 409 when it cannot run (no tower in view, the rig not calibrated)."""
+        `check` the new result; 409 when it cannot run (no tower in view, the rig not calibrated, no
+        rig id to keep it under). The whole check holds the rig lock: no photo, solve, plate move,
+        hand run or second check starts meanwhile."""
         vc()
         from visual_calibration import rig_check
         from visual_calibration.rig_config import RigConfigError
         r, detector = rig_config(), preview_detector()
-        try:
-            rig_check.saved_cameras(r)             # said before the cameras are opened for nothing
-        except rig_check.RigCheckError as e:
-            raise HTTPException(409, str(e)) from e
-
-        def take(cams) -> dict:
-            if not cams.ok:
-                cams.preflight(detector, write=True)
-            return cams.stills(after=time.monotonic())
-        frames = camera_call(take)
-        try:
-            record = rig_check.check_frames(r, frames, detector)
-            rig_check.save(r, record)
+        try:                                       # said before the cameras are opened for nothing
+            rig_check.saved_cameras(r)
+            r.own_file(rig_check.CHECKS_FILE)
         except (rig_check.RigCheckError, RigConfigError) as e:
             raise HTTPException(409, str(e)) from e
-        return _plain({**rig_check.status_line(r), "check": record})
+        if not lock.acquire(blocking=False):
+            raise HTTPException(409, "the rig is busy (a photo stored, a solve or a rig check): try again in a moment")
+        try:
+            if table.get("moving") or (run_guard := run_busy()):
+                raise HTTPException(409, run_guard or "the plate is turning: check the rig once it has stopped")
+            table["checking"] = True
+
+            def take(cams) -> dict:
+                if not cams.ok:
+                    cams.preflight(detector, write=True)
+                return cams.stills(after=time.monotonic())
+            try:
+                frames = camera_call(take)
+            finally:
+                table["checking"] = False
+            try:
+                record = rig_check.save(r, rig_check.check_frames(r, frames, detector))
+            except (rig_check.RigCheckError, RigConfigError) as e:
+                raise HTTPException(409, str(e)) from e
+            return _plain({**rig_check.status_line(r), "check": record})
+        finally:
+            lock.release()
+
+    def run_busy() -> str | None:
+        """A hand run or the one button that started after the guard above."""
+        run, chain = measure["run"], measure.get("chain")
+        if (run is not None and run.alive()) or (chain is not None and chain.alive()):
+            return "a hand run started on the rig: check the rig once it has ended"
+        return None
 
     @router.get("/twin")
     def twin() -> dict:
@@ -1286,6 +1323,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         run = runner()
         if run.alive():
             raise HTTPException(409, "a hand run is already running")
+        if reason := rig_check_guard():
+            raise HTTPException(409, reason)
         if "t" not in table:
             raise HTTPException(409, "the rig's plate is not connected")
         if not dry:                                # said before the cameras are opened for nothing

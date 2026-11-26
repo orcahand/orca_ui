@@ -96,4 +96,45 @@ def test_the_check_waits_while_a_sweep_holds_the_plate(console):
     c.post(f"{vc}/turntable/home")
     assert c.post(f"{vc}/turntable/move", json={"angle": 30, "hold": True}).status_code == 200
     r = c.post(API)
-    assert r.status_code == 409 and "sweep" in r.json()["detail"] and cams.calls == []
+    assert r.status_code == 409 and "moved moments ago" in r.json()["detail"] and cams.calls == []
+
+
+def test_no_plate_move_or_hand_run_while_the_check_takes_its_photos(console):
+    c, cams, seen = console
+    vc = "/api/visual-calibration"
+    c.post(f"{vc}/turntable/connect", json={})
+    c.post(f"{vc}/turntable/home")
+    during = {}
+    stills = cams.stills
+
+    def stills_and_try(after=None):
+        during["move"] = c.post(f"{vc}/turntable/move", json={"angle": 10})
+        during["check"] = c.post(API)
+        return stills(after)
+    cams.stills = stills_and_try
+    assert c.post(API).status_code == 200
+    assert during["move"].status_code == 409 and "rig check is taking its photos" in during["move"].json()["detail"]
+    assert during["check"].status_code == 409 and "busy" in during["check"].json()["detail"]
+    assert c.post(f"{vc}/turntable/move", json={"angle": 10}).status_code == 200          # free again after
+
+
+def test_no_photos_when_the_check_could_not_be_kept(console, monkeypatch):
+    c, cams, seen = console
+    from visual_calibration.rig_config import RigConfig, RigConfigError
+
+    def no_id(self, name):
+        raise RigConfigError("the rig has no id: pin its board's usb_serial in turntable.yaml, or connect the rig")
+    monkeypatch.setattr(RigConfig, "own_file", no_id)
+    r = c.post(API)
+    assert r.status_code == 409 and "no id" in r.json()["detail"] and cams.calls == []
+
+
+def test_a_status_that_cannot_be_read_is_a_409(console, monkeypatch):
+    c, cams, seen = console
+    from visual_calibration import rig_check
+
+    def broken(rig, now=None):
+        raise ValueError("calibration.yaml: not a mapping")
+    monkeypatch.setattr(rig_check, "status_line", broken)
+    r = c.get(API)
+    assert r.status_code == 409 and "not a mapping" in r.json()["detail"]
