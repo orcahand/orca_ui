@@ -1866,7 +1866,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def chain_motor(chain, fn, what: str) -> dict:
         """fn(the turntable) with the torque held after it (a sweep's stop): StepFailed saying why it
-        could not; a Stop or E-STOP meanwhile: the torque goes off again once it returns."""
+        could not. fn passes abort=chain.stopped: a Stop or E-STOP ends the motion within a tick
+        (orca_core's Turntable), and the torque goes off again once it returns."""
         from orca_ui.hand.hand_chain import StepFailed
         chain.check_stop()
         lease(True)
@@ -1934,10 +1935,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         best: dict = {}
         light: dict = {}
         try:
-            chain_motor(chain, lambda t: t.home(hold=True), "homing")
+            chain_motor(chain, lambda t: t.home(hold=True, abort=chain.stopped), "homing")
             for i, stop in enumerate(stops):
                 chain.set_progress(phase="light", stop=i + 1, of=len(stops), angle=stop)
-                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True), f"turning to {stop:g}°")
+                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True, abort=chain.stopped), f"turning to {stop:g}°")
                 for cam, img in chain_stills(chain).items():
                     dets = detector.detect(img)
                     seen = best.setdefault(cam, {})
@@ -1979,10 +1980,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise StepFailed(str(e.detail)) from e
         chain.set_progress(phase="homing", stop=0, of=len(stops), angle=None, session=s.id)
         try:
-            chain_motor(chain, lambda t: t.home(hold=True), "homing")
+            chain_motor(chain, lambda t: t.home(hold=True, abort=chain.stopped), "homing")
             for i, stop in enumerate(stops):
                 chain.set_progress(phase="photo", stop=i + 1, of=len(stops), angle=stop, session=s.id)
-                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True), f"turning to {stop:g}°")
+                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True, abort=chain.stopped), f"turning to {stop:g}°")
                 frames = chain_stills(chain)
                 plate = t.peek_angle() if t.zero is not None else None
                 if plate is not None and abs(plate - stop) > 2.0:
