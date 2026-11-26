@@ -109,6 +109,7 @@ class LutCommand(BaseModel):
 logger = logging.getLogger(__name__)
 RESEARCH = [Depends(research.require)]     # the study's research extras: 404 without --research-ui
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
+OFF_RETRIES, OFF_BACKOFF_S = 3, 5.0   # a torque-off not taken: retried every second this often, then every 5 s
 BUSY_WAIT_S = 0.5      # a move waits this long for the turntable's lock (a poll's read) before "busy"
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
@@ -408,16 +409,24 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def watchdog() -> None:
         """The torque is on only while the plate turns, or while a sweep holds it between stops and
         keeps moving: a page that stops sending (closed, crashed, offline) drops it. A torque-off the
-        motor did not take leaves the turntable's torque flag on: tried again here every second."""
+        motor did not take leaves the turntable's torque flag on: tried again here every second, and
+        after OFF_RETRIES failed tries every OFF_BACKOFF_S (a dead link: each try holds the turntable's
+        lock for the write's retries, ~0.75 s, so nothing else could use the bus)."""
+        failed, next_try = 0, 0.0
         while True:
             time.sleep(1.0)
             t = table.get("t")
             if t is None or not t.torque or t.lock.locked():
+                if t is None or not t.torque:
+                    failed, next_try = 0, 0.0
                 continue
-            if time.monotonic() > table.get("hold_until", 0.0) and t.lock.acquire(blocking=False):
+            now = time.monotonic()
+            if now > table.get("hold_until", 0.0) and now >= next_try and t.lock.acquire(blocking=False):
                 try:
                     if t.torque:
                         t.release()
+                        failed = failed + 1 if t.torque else 0
+                        next_try = now + OFF_BACKOFF_S if failed >= OFF_RETRIES else 0.0
                 finally:
                     t.lock.release()
 

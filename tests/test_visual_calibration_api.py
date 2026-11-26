@@ -426,3 +426,32 @@ def test_a_move_waits_a_moment_for_a_poll_holding_the_turntable(tmp_path, monkey
     r = c.post(f"{api}/move", json={"angle": 40})
     assert r.status_code == 409 and r.json()["detail"] == "the turntable is busy"
     w.join()
+
+
+def test_a_dead_link_s_torque_off_is_retried_every_few_seconds_after_three_tries(tmp_path, monkeypatch):
+    """A torque-off that never takes (the link dead) was retried every second, each try holding the
+    turntable's lock for the write's retries (~0.75 s): the bus was nobody else's. After OFF_RETRIES
+    failed tries the watchdog backs off to every OFF_BACKOFF_S."""
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import MockTurntableClient
+    monkeypatch.setattr(vc, "OFF_BACKOFF_S", 60.0, raising=False)
+    set_torque, dead, offs = MockTurntableClient.set_torque_enabled, [False], []
+
+    def link(self, ids, on, *a, **kw):
+        if not on and dead[0]:
+            offs.append(time.monotonic())
+            return list(ids)
+        return set_torque(self, ids, on, *a, **kw)
+    monkeypatch.setattr(MockTurntableClient, "set_torque_enabled", link)
+    c = client_for(tmp_path, mock=True)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    dead[0] = True
+    c.post(f"{api}/move", json={"angle": 30})                          # its torque-off: try 1
+    time.sleep(6.5)
+    assert 3 <= len(offs) <= 4                                         # the move's, then 3 a second apart
+    assert c.get(api).json()["torque"]
