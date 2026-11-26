@@ -17,6 +17,7 @@ import {
   trendLine,
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
+import { savable, saveBlocks } from '../src/components/visual/solve.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -54,6 +55,12 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   assert.equal(blocked.why, 'the solve reports no camera precision')
   assert.equal(gateOf({ verdict: 'warn', fit_px: 1.2, blocks: [], warnings: ['usable'], precision: {} }).tone, 'warn')
   assert.equal(gateOf(null).tone, 'idle')
+  // The step pages' Save to rig: the same gate as the backend's 409, precision included.
+  const session = (px, gate) => ({ result: { fit: { reprojection_px: px } }, gate })
+  assert.deepEqual(saveBlocks(session(0.8, { verdict: 'block', fit_px: 0.8, blocks: ['camera b is solved to ±0.70 mm'], precision: {} })), ['camera b is solved to ±0.70 mm'])
+  assert.equal(savable(session(1.4, { verdict: 'warn', fit_px: 1.4, blocks: [], warnings: ['fair'], precision: {} })), true)
+  assert.equal(savable(session(1.6)), true)
+  assert.equal(savable(session(1.61)), false)
 })
 
 test('the page opens on what runs, else on the rig when it wants doing, else on the hand', () => {

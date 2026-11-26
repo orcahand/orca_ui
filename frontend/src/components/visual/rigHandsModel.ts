@@ -4,7 +4,7 @@
 // step with the time left, and the verdict at its end.
 
 import type { BoardEntry, OperationSnapshot } from "../../api/types";
-import { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX } from "./solve.ts";
+import { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX, PRECISION_DEG, PRECISION_MM } from "./solve.ts";
 import type {
   ChainStep,
   ChainSummary,
@@ -23,9 +23,7 @@ export type Screen = "rig" | "hand";
 
 // The save gate (solve.ts): green under 1.0 px, amber 1.0 to 1.6 px, blocked over 1.6 px or when a
 // camera's precision is worse than ±0.5 mm or ±0.2°.
-export { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX } from "./solve.ts";
-export const PRECISION_MM = 0.5;
-export const PRECISION_DEG = 0.2;
+export { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX, PRECISION_DEG, PRECISION_MM } from "./solve.ts";
 
 export interface Gate {
   tone: "ok" | "warn" | "err" | "idle";

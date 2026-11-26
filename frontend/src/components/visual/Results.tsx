@@ -32,6 +32,7 @@ export function Results({ session, cad }: { session: Session; cad: CameraMount |
   const fit = fitOf(r)
   const found = mountOf(r)
   const corrections = Object.values(r.stop_angle_corrections ?? {})
+  const gate = session.gate
   return (
     <div className="visual-cal-results">
       <div className="visual-cal-result-grid">
@@ -65,6 +66,18 @@ export function Results({ session, cad }: { session: Session; cad: CameraMount |
           <>
             <span>stops</span>
             <b>within ±{Math.max(...corrections.map(Math.abs)).toFixed(2)}° of nominal (bars on the dial)</b>
+          </>
+        )}
+        {gate && (
+          <>
+            <span>save</span>
+            <b className={gate.verdict === 'ok' ? 'ok' : 'warn'}>
+              {gate.verdict === 'block'
+                ? `not savable: ${(gate.blocks ?? []).join('; ')}`
+                : gate.verdict === 'warn'
+                  ? `savable, with a warning: ${(gate.warnings ?? []).join('; ')}`
+                  : 'savable'}
+            </b>
           </>
         )}
       </div>

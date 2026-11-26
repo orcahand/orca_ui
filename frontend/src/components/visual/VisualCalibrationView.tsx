@@ -62,7 +62,7 @@ import {
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
 import { useRigChain } from "./rigHandsData";
-import { fitOf, savable, solvedWell } from "./solve";
+import { fitOf, saveBlocks, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
 import { StopDial } from "./StopDial";
@@ -1403,7 +1403,7 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
       const next = [...saved, session.id];
       setSaved(next);
       store(SAVED_KEY, next);
-      say(`saved to ${r.path}`);
+      say(`saved to ${r.path}${r.gate?.warnings?.length ? `, with a warning: ${r.gate.warnings.join("; ")}` : ""}`);
     });
 
   // Every camera's controls locked and each one proven to be the camera it should be (the tower on the plate).
@@ -1677,20 +1677,18 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
         onClick: solve,
         primary: complete || byHand,
       });
-    if (
-      step.solve &&
-      solved &&
-      savable(session) &&
-      !saved.includes(session!.id)
-    )
+    const blocks = saveBlocks(session);
+    if (step.solve && solved && !saved.includes(session!.id))
       actions.push({
         label: "Save to rig",
-        title:
-          step.id === "lens"
+        title: blocks.length
+          ? `Not savable: ${blocks.join("; ")}`
+          : step.id === "lens"
             ? "Optional: the rotation step saves the lens too"
             : "Write camera, axis, stops, lens and tile poses to the rig calibration",
         onClick: apply,
-        primary: step.id === "rotation",
+        primary: step.id === "rotation" && !blocks.length,
+        disabled: blocks.length > 0,
       });
   }
   const last = index === shown.length - 1;

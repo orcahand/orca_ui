@@ -337,6 +337,7 @@ export interface Session {
   image_size: [number, number] | null;
   photos: PhotoEntry[];
   result: SolveResult | null;
+  gate?: RigGate | null; // a camera or rotation session's save gate (Save to rig is refused when it blocks)
 }
 
 export interface SessionListItem {
@@ -685,7 +686,7 @@ export const visualApi = {
   solve: (id: string) =>
     call<Session>(`/sessions/${id}/solve`, { method: "POST" }),
   apply: (id: string) =>
-    call<{ path: string }>(`/sessions/${id}/apply`, { method: "POST" }),
+    call<{ path: string; gate?: RigGate | null; camera_settings?: string | null }>(`/sessions/${id}/apply`, { method: "POST" }),
   turntable: () => call<Turntable>("/turntable"),
   // The torque is off whenever the plate stops; hold: only a sweep's (or a capture's) stop keeps it
   // on, and the server drops it soon if no next move comes.
