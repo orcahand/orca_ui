@@ -93,6 +93,9 @@ def create_app(settings: UiSettings) -> FastAPI:
     hand_estop = service.estop
 
     def estop() -> dict:
+        # Latched first: a plate move in flight, or one a run started from a terminal posts after, is
+        # refused (or ends within a tick) until a start or a manual move on the page clears it.
+        visual.latch_estop()
         rig_stopped = visual.stop_rig_chain("e-stop")
         run_stopped = visual.stop_hand_run("e-stop", release=False)
         report = hand_estop()

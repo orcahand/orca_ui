@@ -61,20 +61,26 @@ class NewSession(BaseModel):
     hand_turned: bool = False                      # True: the plate was turned by hand to the stops
 
 
-class Connect(BaseModel):
+class Operator(BaseModel):
+    # True: the operator asked for it on the page (a manual move, home, park or connect): it clears
+    # an E-STOP's latch on the plate. Never sent by a run, a chain or night.py: they stay refused.
+    operator: bool = False
+
+
+class Connect(Operator):
     port: str | None = None
     motor_id: int | None = None
     torque: bool = False                           # False: read the angle only, the plate stays free
 
 
-class Move(BaseModel):
+class Move(Operator):
     angle: float
     # True: the torque stays on at the angle, for HOLD_LEASE_S (a sweep's stop, a hand run's photo);
     # False: off when it stops; None (not sent): turntable.yaml's motor.hold_after_move decides.
     hold: bool | None = None
 
 
-class Home(BaseModel):
+class Home(Operator):
     hold: bool = False
 
 
@@ -114,6 +120,8 @@ RIG_LABELS = {"cameras": "Check and tune the cameras", "light": "Check the light
               "camera_sweep": "Calibrate the camera (1a)", "rotation_sweep": "Calibrate the rotation (1b)",
               "save": "Save to rig"}
 RIG_CHAIN_RUNNING = "the rig calibration is running (Calibrate the rig)"
+ESTOP_ACTIVE = ("E-STOP is active: the plate stays still until a start or a manual move on the page "
+                "(Rig & hands, the dashboard's rig panel) clears it")
 
 
 EXPERIMENT = Path(os.environ.get("ORCA_VISUAL_CALIBRATION")
@@ -327,6 +335,35 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     IDLE_RIG = [Depends(idle_rig)]
     RIG_CHAIN_IDLE = [Depends(rig_chain_idle)]
+
+    # E-STOP's latch on the plate: `n` E-STOPs so far, `cleared` the count an operator's action on the
+    # page last cleared. Latched, no move, home or park turns the torque on unless the operator asks.
+    estop = {"n": 0, "cleared": 0}
+    estop_lock = threading.Lock()
+
+    def estopped() -> bool:
+        return estop["n"] > estop["cleared"]
+
+    def latch_estop() -> None:
+        """E-STOP, before anything is released: a plate move in flight (its request not yet at the
+        turntable's lock, or a run started from a terminal still posting held moves) is refused, and
+        one already turning ends within a tick."""
+        with estop_lock:
+            estop["n"] += 1
+
+    def clear_estop(seen: int) -> None:
+        """An operator's action on the page (a start, a manual move): clears the E-STOPs up to `seen`,
+        the count read before its checks (one landing since stays latched)."""
+        with estop_lock:
+            estop["cleared"] = max(estop["cleared"], min(seen, estop["n"]))
+
+    def plate_estop_guard(operator: bool) -> None:
+        if operator:
+            clear_estop(estop["n"])
+        elif estopped():
+            raise HTTPException(409, ESTOP_ACTIVE)
+
+    router.latch_estop = latch_estop
 
     def release_turntable(close: bool = False) -> bool:
         """Torque off (E-STOP, shutdown, a dropped hold, a hand run's stop or end); close: also let go
@@ -572,9 +609,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise HTTPException(409, reason)
         table["moving"] = moves
         try:
-            return fn(t).as_dict()
+            return plate_view(fn(t))
         except TurntableError as e:
-            raise HTTPException(409, str(e)) from e
+            raise HTTPException(409, ESTOP_ACTIVE if str(e) == "stopped" and estopped() else str(e)) from e
         finally:
             table["moving"] = False
 
@@ -854,18 +891,26 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.get("/turntable")
     def turntable_state() -> dict:
+        """The plate, and `estopped`: an E-STOP latched it (the next start or manual move clears it)."""
         if "t" not in table:
             return {"connected": False, "mock": mock, "homed": False, "angle": None, "busy": False,
-                    "port": None, "motor_id": None, "calibrated": False, "zero_from": None, "torque": False}
-        return table["t"].state().as_dict()
+                    "port": None, "motor_id": None, "calibrated": False, "zero_from": None, "torque": False,
+                    "estopped": estopped()}
+        return plate_view(table["t"].state())
+
+    def plate_view(state) -> dict:
+        return {**state.as_dict(), "estopped": estopped()}
 
     @router.post("/turntable/connect")
     def turntable_connect(body: Connect) -> dict:
+        """`torque`: held where it is, refused while E-STOP is latched unless the operator asks."""
         vc()
         from visual_calibration.rig_config import RigConfigError
         from visual_calibration.turntable import Turntable, TurntableError
+        if body.torque or body.operator:
+            plate_estop_guard(body.operator)
         if "t" in table:
-            return table["t"].state().as_dict()
+            return plate_view(table["t"].state())
         try:
             r = rig_config()
             table["t"] = Turntable.open(r.raw["turntable"], mock=mock, port=body.port, motor_id=body.motor_id,
@@ -873,7 +918,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         except (TurntableError, OSError, RigConfigError) as e:
             raise HTTPException(409, f"turntable: {e}") from e
         note_rig(getattr(table["t"].bus, "usb_serial", None), None)
-        return table["t"].state().as_dict()
+        return plate_view(table["t"].state())
 
     def lease(hold: bool) -> None:
         table["hold_until"] = time.monotonic() + HOLD_LEASE_S if hold else 0.0
@@ -883,18 +928,21 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/turntable/home", dependencies=RIG_CHAIN_IDLE)
     def turntable_home(body: Home | None = None) -> dict:
-        hold = bool(body and body.hold)
-        lease(hold)
-        return motor(lambda t: t.home(hold=hold))
+        body = body or Home()
+        plate_estop_guard(body.operator)
+        lease(body.hold)
+        return motor(lambda t: t.home(hold=body.hold, abort=estopped))
 
     @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
         """`hold` not sent: the turntable's own default (motor.hold_after_move). A held plate is
-        leased like a sweep's: the watchdog drops the torque once the moves stop coming."""
+        leased like a sweep's: the watchdog drops the torque once the moves stop coming. Refused while
+        E-STOP is latched (unless the operator asks), and an E-STOP during the move ends it in a tick."""
+        plate_estop_guard(body.operator)
         settle = rig_config().stops.settle_s
         held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
         lease(held)
-        return motor(lambda t: t.move(body.angle, settle, hold=body.hold))
+        return motor(lambda t: t.move(body.angle, settle, hold=body.hold, abort=estopped))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)
     def turntable_calibrate() -> dict:
@@ -925,11 +973,12 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return motor(off, moves=False)
 
     @router.post("/turntable/park", dependencies=IDLE_RIG)
-    def turntable_park() -> dict:
+    def turntable_park(body: Operator | None = None) -> dict:
         """To the swap angle (object <-> hand), torque off after."""
+        plate_estop_guard(bool(body and body.operator))
         swap = float(rig_config().raw["turntable"].get("swap_angle", 180.0))
         lease(False)
-        return motor(lambda t: t.move(swap, 0.0, hold=False))
+        return motor(lambda t: t.move(swap, 0.0, hold=False, abort=estopped))
 
     @router.get("/rig/presence")
     def rig_presence() -> dict:
@@ -1560,10 +1609,12 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return run_view(runner().status())
 
     def start_run(hand_id: str, dry: bool = False, limit: int | None = None, check_of: str | None = None,
-                  stops: int | None = None) -> dict:
+                  stops: int | None = None, estop_seen: int | None = None) -> dict:
         """Start the hand run (a measurement, or with `check_of` the camera check of that measurement):
         the plate connected, the run's dependencies here, both cameras proven, no operation running.
-        `stops`: the run's stops() the caller saw first (a Stop or E-STOP since cancels the start)."""
+        `stops`: the run's stops() the caller saw first (a Stop or E-STOP since cancels the start).
+        `estop_seen`: the operator's start (the page's button): the E-STOPs up to it are cleared once
+        every check passed (the run's moves never clear them)."""
         run = runner()
         if run.alive():
             raise HTTPException(409, "a hand run is already running")
@@ -1582,6 +1633,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
             if reason := said(rig_user(*RUN_GUARD), "try again once it has ended"):
                 raise HTTPException(409, reason)   # only a rig chain start past its checks: a refused one never
+            if estop_seen is not None:
+                clear_estop(estop_seen)
         try:
             return run_view(run.start(hand_id, dry=dry, limit=limit, rig_id=table.get("rig_id"), guard=no_operation,
                                       stops=stops, check_of=check_of, command=router.run_command(check_of)))
@@ -1606,9 +1659,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Measure the connected hand (~65 min), or with `check` run the ~5 min camera check of its
         newest successful measurement. The run turns the plate and moves the hand, never both at once."""
         body = body or MeasureStart()
+        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
         hand_id = hand_to_measure()
         check_of = str(successful_run(hand_id)) if body.check else None
-        return start_run(hand_id, dry=body.dry, limit=body.limit, check_of=check_of)
+        return start_run(hand_id, dry=body.dry, limit=body.limit, check_of=check_of, estop_seen=seen)
 
     @router.post("/hand-run/stop")
     def hand_run_stop() -> dict:
@@ -1971,6 +2025,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         chain = measure.get("chain")
         if chain is None:
             raise HTTPException(409, "this console has no hand to measure")
+        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         hand_id = hand_to_measure()
         with rig_starting:                         # against the rig's one button starting meanwhile
@@ -1982,6 +2037,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             require_run_dependencies()             # said now, not after the calibration
             if "t" not in table:
                 turntable_connect(Connect(torque=False))
+            clear_estop(seen)
             try:
                 return _plain(chain.start(hand_id, stops=stops))
             except StartStopped as e:
@@ -2277,6 +2333,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = rig_run["chain"]
+        seen = estop["n"]                          # the operator's start: clears the E-STOPs before it
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         vc()
         from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError
@@ -2294,6 +2351,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                     raise HTTPException(409, str(e)) from e
                 if "t" not in table:
                     turntable_connect(Connect(torque=False))
+                clear_estop(seen)
                 try:
                     return _plain(chain.start(None, stops=stops))
                 except StartStopped as e:

@@ -352,6 +352,63 @@ def test_stop_and_estop_release_a_hand_run_s_held_plate(client, monkeypatch, how
     assert not hand_run.alive() and not torque()
 
 
+def test_estop_latches_the_plate_until_the_operator_starts_or_moves_it(client, monkeypatch):
+    """A held move whose request was in flight when E-STOP landed (past its checks, not yet at the
+    turntable's lock) turned the torque back on after the release and held the plate up to the lease;
+    a run started from a terminal (not the console's child, so not killed) kept posting held moves.
+    E-STOP latches the plate first: the move in flight, a run's next moves and night.py's automatic
+    home are refused until the operator starts something or moves the plate on the page."""
+    import threading
+
+    from orca_ui.api import visual_calibration as vc
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 60.0)
+    plate, torque = _plate_through(client, monkeypatch)
+    state = lambda: client.get(f"{VC}/turntable").json()
+    assert plate.move(30.0)["torque"]                                  # the run holds its stop
+    from visual_calibration.rig_config import RigConfig
+    load, gate, entered = RigConfig.load, threading.Event(), threading.Event()
+
+    def in_flight(*a, **k):                                            # the move's handler, before the lock
+        if any(f.f_code.co_name == "turntable_move" for f in _frames()) and not entered.is_set():
+            entered.set()
+            gate.wait(10)
+        return load(*a, **k)
+    monkeypatch.setattr(RigConfig, "load", in_flight)
+    out = {}
+    w = threading.Thread(target=lambda: out.update(r=client.post(f"{VC}/turntable/move", json={"angle": 45, "hold": True})))
+    w.start()
+    assert entered.wait(10)
+    assert client.post("/api/estop").json()["report"]["turntable_released"] is True
+    gate.set()
+    w.join(10)
+    assert out["r"].status_code == 409 and "E-STOP is active" in out["r"].json()["detail"]
+    assert not torque() and abs(state()["angle"] - 30.0) < 0.5 and state()["estopped"] is True
+    for path, body in (("move", {"angle": 60, "hold": True}), ("home", {}), ("park", None),
+                       ("connect", {"torque": True})):              # a run's moves, night.py's home
+        r = client.post(f"{VC}/turntable/{path}", json=body)
+        assert r.status_code == 409 and "E-STOP is active" in r.json()["detail"], path
+    assert not torque()
+    r = client.post(f"{VC}/turntable/move", json={"angle": 40, "operator": True})   # the page's manual move
+    assert r.status_code == 200 and r.json()["estopped"] is False and not r.json()["torque"]
+    assert plate.move(50.0)["torque"]                                  # a run's held moves work again
+    client.post("/api/estop")
+    _hand_on_file(client)
+    client.app.state.visual.run_command = lambda check_of: SLEEPER
+    hand_run = client.app.state.visual.hand_run
+    try:
+        assert client.post(f"{VC}/hand-run/start", json={"dry": True}).status_code == 200   # a start clears it
+        assert state()["estopped"] is False and plate.move(60.0)["torque"]
+    finally:
+        hand_run.stop()
+
+
+def _frames():
+    f = sys._getframe(1)
+    while f is not None:
+        yield f
+        f = f.f_back
+
+
 def _check_hooked(client, monkeypatch, during):
     """A rig check whose stills run `during()` first (the check's own numbers faked)."""
     _experiment_on_path()
@@ -515,6 +572,7 @@ def test_a_stop_during_the_camera_check_cancels_the_start(client, monkeypatch):
     r = client.post(f"{VC}/hand-run/start", json={"dry": True})
     assert r.status_code == 409 and "was not started" in r.json()["detail"]
     assert client.get(f"{VC}/hand-run").json()["state"] == "idle"
+    assert client.get(f"{VC}/turntable").json()["estopped"] is True     # the start it cancelled cleared nothing
 
 
 def test_a_run_this_python_cannot_run_is_refused_before_the_cameras_open(client, monkeypatch):
