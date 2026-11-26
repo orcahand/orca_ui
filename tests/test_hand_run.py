@@ -351,7 +351,7 @@ def test_a_rig_check_drops_its_photos_when_a_run_started_during_them(client, mon
     hand_run = client.app.state.visual.hand_run
     rig_check = _check_hooked(client, monkeypatch, lambda: hand_run.alive() or hand_run.start("ser-0001", command=SLEEPER))
     r = client.post(f"{VC}/rig-check")
-    assert r.status_code == 409 and "hand run started" in r.json()["detail"]
+    assert r.status_code == 409 and "began during the check's photos" in r.json()["detail"]
     from visual_calibration.rig_config import RigConfig
     assert rig_check.history(RigConfig.load()) == []                       # nothing kept
     pid = hand_run.status()["pid"]

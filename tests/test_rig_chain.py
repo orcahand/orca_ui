@@ -356,7 +356,7 @@ def test_estop_ends_it_and_it_never_runs_beside_the_hands_runs(console, monkeypa
     r = console.post(f"{RC}/start")
     assert r.status_code == 409 and "a hand run is measuring" in r.json()["detail"]
     r = console.post(f"{VC}/turntable/torque-off?unload=1")
-    assert r.status_code == 409 and "the hand run is measuring" in r.json()["detail"], "a page closing never stops it"
+    assert r.status_code == 409 and "hand run is measuring" in r.json()["detail"], "a page closing never stops it"
     assert visual.hand_run.alive()
     visual.hand_run.stop("stopped")
     assert _wait_for(lambda: not visual.hand_run.alive())
@@ -380,3 +380,107 @@ def test_estop_ends_it_and_it_never_runs_beside_the_hands_runs(console, monkeypa
     end = _end(console)
     assert (end["state"], end["stopped"], end["failed_step"]) == ("stopped", "e-stop", "light")
     assert console.get(f"{VC}/turntable").json()["torque"] is False
+
+
+def _rig_chain_held(console, monkeypatch):
+    """Start the rig's one button in a thread and hold it inside its start, past its refusal (where it
+    checks the rig's calibration.yaml has a folder): (the thread, an Event that lets it go on)."""
+    from visual_calibration.rig_config import CALIBRATION_FILE, RigConfig
+    real, held, go = RigConfig.own_file, threading.Event(), threading.Event()
+    once = {"armed": True}
+
+    def own_file(self, name):
+        if name == CALIBRATION_FILE and once.pop("armed", False):
+            held.set()
+            go.wait(30)
+        return real(self, name)
+    monkeypatch.setattr(RigConfig, "own_file", own_file)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(r=console.post(f"{RC}/start")))
+    t.start()
+    assert held.wait(30)
+    t.result = result
+    return t, go
+
+
+def _rig_chain_ended(console, t, go):
+    go.set()
+    t.join(30)
+    console.app.state.visual.stop_rig_chain("stopped")
+    _end(console)
+
+
+def test_a_rig_check_waits_for_a_rig_calibration_being_started(console, monkeypatch):
+    t, go = _rig_chain_held(console, monkeypatch)
+    try:
+        r = console.post(f"{VC}/rig-check")
+        assert r.status_code == 409 and "rig calibration is starting" in r.json()["detail"], r.text
+    finally:
+        _rig_chain_ended(console, t, go)
+    assert t.result["r"].status_code == 200
+
+
+def test_a_hand_run_start_sees_a_rig_calibration_start_that_finishes_during_its_guard(console, monkeypatch):
+    """The handshake: the rig chain's start sets `starting` before its chain runs and clears it after;
+    the run's guard reads it before the chain's alive(), so a start finishing between the two reads
+    is never missed (the trap: the start finishes right after the guard's alive())."""
+    from tests.test_hand_run import _hand_on_file
+    from visual_calibration.rig_cameras import RigCameras
+    visual = console.app.state.visual
+    _hand_on_file(console)
+    console.post(f"{VC}/turntable/connect", json={})
+    monkeypatch.setattr(visual, "run_command", lambda check_of: SLEEPER)
+    held = {}
+    real_preflight, real_alive = RigCameras.preflight, visual.rig_chain.alive
+
+    def preflight(self, detector=None, write=True):  # between the run's first look and its guard
+        held["t"], held["go"] = _rig_chain_held(console, monkeypatch)
+        return real_preflight(self, detector, write)
+
+    def alive():
+        was = real_alive()
+        if "t" in held and not held.get("done"):      # the start finishes right after this read
+            held["done"] = True
+            held["go"].set()
+            held["t"].join(30)
+        return was
+    monkeypatch.setattr(RigCameras, "preflight", preflight)
+    monkeypatch.setattr(visual.rig_chain, "alive", alive)
+    try:
+        r = console.post(f"{VC}/hand-run/start", json={"dry": True})
+        assert r.status_code == 409 and "rig calibration is starting" in r.json()["detail"], r.text
+        assert not visual.hand_run.alive()
+    finally:
+        monkeypatch.setattr(visual.rig_chain, "alive", real_alive)
+        visual.hand_run.stop("stopped")
+        _rig_chain_ended(console, held["t"], held["go"])
+
+
+def test_a_refused_rig_calibration_start_never_stops_the_hand_chain_s_measure(console, monkeypatch):
+    """The hand chain's measure starts its run while a click on Calibrate the rig, refused, holds the
+    starts' lock: only a rig calibration start past its checks keeps a run from starting."""
+    from orca_ui.api import visual_calibration
+    from tests.test_hand_run import _hand_on_file
+    visual = console.app.state.visual
+    chain = visual.hand_chain
+    _hand_on_file(console)
+    monkeypatch.setattr(visual_calibration, "rig_dependencies", lambda: ("numpy",))
+    monkeypatch.setattr(visual, "run_command", lambda check_of: SLEEPER)
+    taken = threading.Event()
+
+    def calibrate(ch):                              # done; meanwhile a rig chain start is being refused
+        visual.rig_starting.acquire()
+        taken.set()
+        return {}
+    monkeypatch.setitem(chain.steps, "calibrate", calibrate)
+    try:
+        assert console.post(f"{VC}/hand-chain/start").status_code == 200
+        assert _wait_for(lambda: visual.hand_run.alive() or chain.status()["state"] != "running", timeout=30)
+        status = chain.status()
+        assert (status["state"], status["step"]) == ("running", "measure"), status
+        assert visual.hand_run.alive()
+    finally:
+        chain.stop("stopped")
+        if taken.wait(5):
+            visual.rig_starting.release()
+    assert _wait_for(lambda: chain.status()["ended"] is not None, timeout=30)

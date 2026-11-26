@@ -231,24 +231,62 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     lock = threading.Lock()                        # one solve / photo write at a time
     table: dict = {}                               # "t": the open Turntable, "hold_until": the hold's lease
     measure: dict = {"run": None}                  # the hand run (Measure joint ranges), once a hand service is attached
-    rig_run: dict = {"chain": None}                # the rig's one button (Calibrate the rig)
+    # The rig's one button (Calibrate the rig); `starting`: a start of it past its refusal, until it runs.
+    rig_run: dict = {"chain": None, "starting": False}
+    rig_starting = threading.Lock()                # the starts of the two one buttons, one at a time
+    router.rig_starting = rig_starting             # tests: a start holding it
+
+    def chain_user(chain, running: str, stopping: str) -> str | None:
+        if chain is None or not chain.alive():
+            return None
+        return stopping if chain.stopped() else running
+
+    def rig_chain_user() -> str | None:
+        if rig_run["starting"]:                    # read before alive(): set before the chain runs, cleared after
+            return "the rig calibration is starting (Calibrate the rig)"
+        return chain_user(rig_run["chain"], RIG_CHAIN_RUNNING, "the rig calibration is stopping")
+
+    def hand_run_user() -> str | None:
+        run = measure["run"]
+        return "a hand run is measuring on the rig (Measure joint ranges)" if run is not None and run.alive() else None
+
+    RIG_USERS = {
+        "rig_chain": rig_chain_user,
+        "hand_chain": lambda: chain_user(measure.get("chain"), "the hand's one button is running on the rig",
+                                         "the hand's one button is stopping"),
+        "hand_run": hand_run_user,
+        "checking": lambda: "the rig check is taking its photos" if table.get("checking") else None,
+        "moving": lambda: "the plate is turning" if table.get("moving") else None,
+        "sweep": lambda: (f"a sweep is holding the plate (up to {HOLD_LEASE_S:.0f} s after its last move)"
+                          if time.monotonic() < table.get("hold_until", 0.0) else None),
+        "lock": lambda: "the rig is busy (a photo stored, a solve or a rig check)" if lock.locked() else None,
+    }
+    RUNS = ("rig_chain", "hand_chain", "hand_run")  # what runs on the rig for minutes: a chain or a hand run
+    RUN_GUARD = ("rig_chain", "checking", "lock")   # what keeps a hand run from starting (it moves the plate itself)
+
+    def rig_user(*users: str) -> str | None:
+        """Who uses the rig right now, the first of `users` (every one of RIG_USERS by default) that
+        does: the rig's one button (running, or a start of it past its checks), the hand's one button,
+        a hand run (running or being started), a rig check at its photos, the plate turning, a sweep
+        holding it, a photo stored, a solve or a rig check (the rig lock). None: nobody."""
+        for who in users or RIG_USERS:
+            if why := RIG_USERS[who]():
+                return why
+        return None
+
+    def said(why: str | None, then: str) -> str | None:
+        """rig_user's `why` and what to do about it: a chain stopping is a few seconds' wait."""
+        return None if why is None else f"{why}: {'wait a few seconds' if why.endswith('stopping') else then}"
 
     def idle_rig() -> None:
         """The rig steps the hand run never takes wait while it runs (its photos, its plate), and
-        every manual rig step while the rig's one button runs."""
-        if measure["run"] is not None and measure["run"].alive():
-            raise HTTPException(409, "the hand run is measuring on the rig: this waits until the run ends "
-                                     "or is stopped (Measure joint ranges)")
-        rig_chain_idle()
-
-    def rig_chain_busy() -> str | None:
-        chain = rig_run.get("chain")
-        return (f"{RIG_CHAIN_RUNNING}: this waits until it ends or is stopped"
-                if chain is not None and chain.alive() else None)
+        every manual rig step while either one button runs."""
+        if why := said(rig_user(*RUNS), "this waits until it ends or is stopped"):
+            raise HTTPException(409, why)
 
     def rig_chain_idle() -> None:
-        if reason := rig_chain_busy():
-            raise HTTPException(409, reason)
+        if why := said(rig_user("rig_chain"), "this waits until it ends or is stopped"):
+            raise HTTPException(409, why)
 
     IDLE_RIG = [Depends(idle_rig)]
     RIG_CHAIN_IDLE = [Depends(rig_chain_idle)]
@@ -491,7 +529,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         t = turntable()
         if t.lock.locked():
             raise HTTPException(409, "the turntable is busy")
-        if moves and (reason := hand["blocker"]() or rig_check_guard()):
+        if moves and (reason := hand["blocker"]() or said(rig_user("checking"), "wait a moment")):
             raise HTTPException(409, reason)
         table["moving"] = moves
         try:
@@ -630,9 +668,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def preview_busy() -> bool:
         """The previews slow down while the rig works: a hand run or the one button, a sweep (the plate
         held between its stops), a photo stored or a solve, the live fit."""
-        run, chain = measure["run"], measure.get("chain")
-        return ((run is not None and run.alive()) or (chain is not None and chain.alive()) or bool(rig_chain_busy())
-                or time.monotonic() < table.get("hold_until", 0.0) or lock.locked() or fit_lock.locked())
+        return bool(rig_user()) or fit_lock.locked()
 
     def preview_tiles(img) -> dict:
         """The tiles in a preview frame (the preview's thread, ~2/s while the page asks)."""
@@ -828,24 +864,13 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             return t.state()
         return {**motor(run), "calibration": result}
 
-    def unload_refusal() -> str | None:
-        """Why a page closing (its unload beacon) must not let the plate go: a chain or a hand run uses it."""
-        rig_chain, chain, run = rig_run["chain"], measure.get("chain"), measure["run"]
-        if rig_chain is not None and rig_chain.alive():
-            return "the rig calibration is running"
-        if chain is not None and chain.alive():
-            return "the hand's one button is running"
-        if run is not None and run.alive():
-            return "the hand run is measuring"
-        return None
-
     @router.post("/turntable/torque-off")
     def turntable_torque_off(unload: bool = Query(False)) -> dict:
         """Torque off, still connected: the plate turns by hand and its angle is still read. While
         the rig's one button runs, this stops it (its next move would turn the torque on again).
         `unload`: a page's beacon as it closes, refused (409) while a chain or a hand run uses the plate:
         closing a page never stops them."""
-        if unload and (why := unload_refusal()):
+        if unload and (why := rig_user(*RUNS)):
             raise HTTPException(409, f"{why}: a page closing leaves the plate to it (Stop or E-STOP ends it)")
 
         def off(t):
@@ -913,21 +938,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """The quick check waits while the rig works: a hand run, the one button, the plate turning
         or held after a recent move, a photo stored, a solve or another check (the rig lock); its
         two stills must show one plate, at rest."""
-        idle_rig()
-        chain = measure.get("chain")
-        if chain is not None and chain.alive():
-            raise HTTPException(409, "the one button is running on the rig: check the rig once it has ended")
-        if table.get("moving"):
-            raise HTTPException(409, "the plate is turning: check the rig once it has stopped")
-        if time.monotonic() < table.get("hold_until", 0.0):
-            raise HTTPException(409, f"the plate was moved moments ago and is still held: check the rig once it "
-                                     f"has rested (up to {HOLD_LEASE_S:.0f} s)")
-        if lock.locked():
-            raise HTTPException(409, "the rig is busy (a photo stored, a solve or a rig check): try again in a moment")
-
-    def rig_check_guard() -> str | None:
-        """Why the plate may not turn and a run may not start now: a rig check is taking its photos."""
-        return "the rig check is taking its photos: wait a moment" if table.get("checking") else None
+        if why := said(rig_user(), "check the rig once that is over"):
+            raise HTTPException(409, why)
 
     @router.get("/rig-check")
     def rig_check_state() -> dict:
@@ -964,8 +976,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if not lock.acquire(blocking=False):
             raise HTTPException(409, "the rig is busy (a photo stored, a solve or a rig check): try again in a moment")
         try:
-            if table.get("moving") or (run_guard := run_busy()):
-                raise HTTPException(409, run_guard or "the plate is turning: check the rig once it has stopped")
+            if busy := said(rig_user(*RUNS, "moving"), "check the rig once that is over"):
+                raise HTTPException(409, busy)     # one that started after still_rig looked
             table["checking"] = True
 
             def take(cams) -> dict:
@@ -976,8 +988,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 frames = camera_call(take)
             finally:
                 table["checking"] = False
-            if busy := run_busy():                 # a run that started while the stills were taken: the
-                raise HTTPException(409, busy)     # plate or the hand may have moved in them, frames dropped
+            if busy := rig_user(*RUNS, "moving"):  # one that started while the stills were taken: the plate
+                raise HTTPException(409, f"{busy} (it began during the check's photos: they are dropped)")
             try:
                 record = rig_check.save(r, rig_check.check_frames(r, frames, detector))
             except (rig_check.RigCheckError, RigConfigError) as e:
@@ -985,13 +997,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             return _plain({**rig_check.status_line(r), "check": record})
         finally:
             lock.release()
-
-    def run_busy() -> str | None:
-        """A hand run or the one button that started after the guard above."""
-        run, chain = measure["run"], measure.get("chain")
-        if (run is not None and run.alive()) or (chain is not None and chain.alive()):
-            return "a hand run started on the rig: check the rig once it has ended"
-        return rig_chain_busy()
 
     @router.get("/twin")
     def twin() -> dict:
@@ -1501,7 +1506,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         run = runner()
         if run.alive():
             raise HTTPException(409, "a hand run is already running")
-        if reason := rig_check_guard() or rig_chain_busy():
+        if reason := said(rig_user(*RUN_GUARD), "try again once it has ended"):
             raise HTTPException(409, reason)
         if "t" not in table:
             raise HTTPException(409, "the rig's plate is not connected")
@@ -1514,11 +1519,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             manager = hand["service"].operation_manager       # meanwhile already sees the run
             if manager is not None and manager.active():
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
-            if reason := rig_chain_busy() or ("the rig calibration is starting" if rig_starting.locked() else None):
-                raise HTTPException(409, reason)
-            if table.get("checking") or lock.locked():           # a rig check, a photo stored, a solve
-                raise HTTPException(409, rig_check_guard() or "the rig is busy (a photo stored, a solve or a rig "
-                                                              "check): try again in a moment")
+            if reason := said(rig_user(*RUN_GUARD), "try again once it has ended"):
+                raise HTTPException(409, reason)   # only a rig chain start past its checks: a refused one never
         try:
             return run_view(run.start(hand_id, dry=dry, limit=limit, rig_id=table.get("rig_id"), guard=no_operation,
                                       stops=stops, check_of=check_of, command=router.run_command(check_of)))
@@ -1911,9 +1913,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         hand_id = hand_to_measure()
         with rig_starting:                         # against the rig's one button starting meanwhile
-            if measure["run"].alive():
-                raise HTTPException(409, "a hand run is already running: stop it first")
-            rig_chain_idle()
+            if reason := said(rig_user("rig_chain", "hand_run"), "stop it first"):
+                raise HTTPException(409, reason)
             manager = hand["service"].operation_manager
             if manager is not None and manager.active():
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
@@ -1938,8 +1939,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     # ---- the rig's one button (Calibrate the rig): cameras (identity, then focus and exposure tuned)
     # -> light -> camera sweep and solve (1a) -> rotation sweep and solve (1b) -> save (the gate), each
     # what the operator does by hand on the page, run by orca_ui.hand.hand_chain's runner (no hand).
-    rig_starting = threading.Lock()                # held while a rig chain start checks: a hand run waits
-
     def chain_camera(chain, fn, what: str):
         """fn(the camera service) for a rig step: StepFailed saying why it could not."""
         from orca_ui.hand.hand_chain import StepFailed
@@ -2196,25 +2195,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         on_stop=rig_chain_stop, summarize=rig_chain_summary, order=RIG_STEPS, labels=RIG_LABELS,
         on_end=rig_chain_end, name="rig chain")
 
-    def rig_chain_refusal() -> str | None:
-        """Why the rig's one button may not start now: it runs, a hand run or the hand's one button
-        runs, a rig check, a sweep holding the plate, a photo or solve, the hand moving."""
-        run, chain = measure["run"], measure.get("chain")
-        if rig_run["chain"].alive():
-            return "the rig calibration is already running: stop it first"
-        if run is not None and run.alive():
-            return "a hand run is measuring on the rig: stop it first"
-        if chain is not None and chain.alive():
-            return "the hand's one button is running on the rig: stop it first"
-        if table.get("checking"):
-            return rig_check_guard()
-        if table.get("moving"):
-            return "the plate is turning: wait until it stops"
-        if time.monotonic() < table.get("hold_until", 0.0):
-            return f"a sweep is holding the plate: wait until it ends (up to {HOLD_LEASE_S:.0f} s after its last move)"
-        if lock.locked():
-            return "the rig is busy (a photo stored, a solve or a rig check): try again in a moment"
-        return hand["blocker"]()
+    def rig_chain_refusal(*users: str) -> str | None:
+        """Why the rig's one button may not start now: anyone using the rig (rig_user, or `users`),
+        the hand moving."""
+        return said(rig_user(*users), "wait until it ends or stop it") or hand["blocker"]()
 
     @router.get("/rig-chain")
     def rig_chain_state() -> dict:
@@ -2232,22 +2216,28 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         vc()
         from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError
         with rig_starting:
-            if reason := rig_chain_refusal():
+            if reason := rig_chain_refusal():      # refused here, it never kept a hand run from starting
                 raise HTTPException(409, reason)
-            sessions_dir()                         # 409 when the rig has no id to keep its files under
+            rig_run["starting"] = True             # from here a hand run's start sees it...
             try:
-                rig_config().own_file(CALIBRATION_FILE)
-            except RigConfigError as e:
-                raise HTTPException(409, str(e)) from e
-            if "t" not in table:
-                turntable_connect(Connect(torque=False))
-            try:
-                return _plain(chain.start(None, stops=stops))
-            except StartStopped as e:
-                end_sweep()
-                raise HTTPException(409, f"{e}; plate torque off") from e
-            except RuntimeError as e:
-                raise HTTPException(409, str(e)) from e
+                if reason := rig_chain_refusal(*(u for u in RIG_USERS if u != "rig_chain")):
+                    raise HTTPException(409, reason)   # ...and this one sees a run that began meanwhile
+                sessions_dir()                     # 409 when the rig has no id to keep its files under
+                try:
+                    rig_config().own_file(CALIBRATION_FILE)
+                except RigConfigError as e:
+                    raise HTTPException(409, str(e)) from e
+                if "t" not in table:
+                    turntable_connect(Connect(torque=False))
+                try:
+                    return _plain(chain.start(None, stops=stops))
+                except StartStopped as e:
+                    end_sweep()
+                    raise HTTPException(409, f"{e}; plate torque off") from e
+                except RuntimeError as e:
+                    raise HTTPException(409, str(e)) from e
+            finally:
+                rig_run["starting"] = False        # the chain runs (alive) or was refused
 
     @router.post("/rig-chain/stop")
     def rig_chain_stop_now() -> dict:

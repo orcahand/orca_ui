@@ -96,7 +96,7 @@ def test_the_check_waits_while_a_sweep_holds_the_plate(console):
     c.post(f"{vc}/turntable/home")
     assert c.post(f"{vc}/turntable/move", json={"angle": 30, "hold": True}).status_code == 200
     r = c.post(API)
-    assert r.status_code == 409 and "moved moments ago" in r.json()["detail"] and cams.calls == []
+    assert r.status_code == 409 and "a sweep is holding the plate" in r.json()["detail"] and cams.calls == []
 
 
 def test_no_plate_move_or_hand_run_while_the_check_takes_its_photos(console):
@@ -114,7 +114,7 @@ def test_no_plate_move_or_hand_run_while_the_check_takes_its_photos(console):
     cams.stills = stills_and_try
     assert c.post(API).status_code == 200
     assert during["move"].status_code == 409 and "rig check is taking its photos" in during["move"].json()["detail"]
-    assert during["check"].status_code == 409 and "busy" in during["check"].json()["detail"]
+    assert during["check"].status_code == 409 and "rig check is taking its photos" in during["check"].json()["detail"]
     assert c.post(f"{vc}/turntable/move", json={"angle": 10}).status_code == 200          # free again after
 
 
