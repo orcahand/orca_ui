@@ -152,3 +152,35 @@ def test_a_hand_with_no_board_identity_is_not_judged_by_another_hands_slack_test
             assert not sup.config.hand_dir
             assert slack_tests.calibration_block(sup.config) is None
 
+
+
+def test_a_pinned_board_re_plugged_elsewhere_is_followed_by_its_usb_serial(monkeypatch):
+    """A replug moves a board to another device path; its USB serial (read from the system's
+    listing, no port opened) stays. The pin follows it; another board is never taken."""
+    sup, _ = build("orcahand-right")
+    listing = {"/dev/cu.usbmodem201": "HANDSERIAL", "/dev/cu.usbmodem203": "HANDSERIAL",
+               "/dev/cu.usbmodem301": "OTHERHAND"}
+    monkeypatch.setattr(supervisor_mod, "_board_serials", lambda: dict(listing))
+    probed = []
+    monkeypatch.setattr(supervisor_mod, "detect_pinned_board", lambda pin: probed.append(pin))
+    sup.select_board("/dev/cu.usbmodem201")
+    sup._try_connect()                                            # learns the board's serial
+    assert probed == ["/dev/cu.usbmodem201"] and sup._pinned_serial == "HANDSERIAL"
+
+    for k in ("/dev/cu.usbmodem201", "/dev/cu.usbmodem203"):     # unplugged ...
+        listing.pop(k)
+    sup._try_connect()
+    assert probed[-1] == "/dev/cu.usbmodem201" and sup.status().board_pinned == "/dev/cu.usbmodem201"
+    listing.update({"/dev/cu.usbmodem1101": "HANDSERIAL", "/dev/cu.usbmodem1103": "HANDSERIAL"})   # ... and back
+    sup._try_connect()
+    assert probed[-1] == "/dev/cu.usbmodem1101" and sup.status().board_pinned == "/dev/cu.usbmodem1101"
+    assert sup._probe_hardware().motor_port is None and probed[-1] == "/dev/cu.usbmodem1101"
+    statuses = []
+    sup._on_status = statuses.append
+    listing.pop("/dev/cu.usbmodem1101"), listing.pop("/dev/cu.usbmodem1103")
+    listing["/dev/cu.usbmodem201"] = "HANDSERIAL"
+    sup._try_connect()
+    assert any("moved from /dev/cu.usbmodem1101 to /dev/cu.usbmodem201" in s.message for s in statuses)
+    sup.select_board("/dev/cu.usbmodem301")                       # another board chosen: its own serial
+    sup._try_connect()
+    assert sup._pinned_serial == "OTHERHAND" and probed[-1] == "/dev/cu.usbmodem301"

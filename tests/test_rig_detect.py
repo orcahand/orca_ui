@@ -104,3 +104,74 @@ def test_rig_presence_park_tiles_and_interlock(tmp_path, monkeypatch):
     png = c.get(f"{base}/twin/tiles/tile_r1_s0.png")
     assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
     assert c.get(f"{base}/twin/tiles/nope.png").status_code == 404
+
+
+def test_a_rig_board_unplugged_or_re_plugged_is_found_again_by_its_usb_serial(tmp_path, monkeypatch):
+    """26 Nov: the turntable kept its dead /dev/cu.usbmodem101 until a restart. The watcher lets go
+    of a board whose port left the listing, or whose link stopped answering (re-plugged into the same
+    port), and finds it again by its USB serial; the presence says so."""
+    import threading
+
+    import serial.tools.list_ports
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from orca_core.constants import KNOWN_VIDS
+    from orca_core.hardware.sensing import serial_discovery
+    from orca_ui.api.visual_calibration import EXPERIMENT, build_router
+    if not (EXPERIMENT / "visual_calibration").is_dir():
+        pytest.skip("no visual calibration experiment")
+    vid = next(iter(KNOWN_VIDS["oh_board"]))
+    ports = {"/dev/cu.usbmodem101": RIG}
+    monkeypatch.setattr(serial.tools.list_ports, "comports", lambda: [
+        SimpleNamespace(device=d, serial_number=s, vid=vid) for d, s in ports.items()])
+    monkeypatch.setattr(serial_discovery, "port_in_use", lambda port: False)
+    monkeypatch.setattr(serial_discovery, "probe_orca_info", lambda port, **k: info("ser-3526"))
+    opened = []
+
+    class Table:
+        def __init__(self, port):
+            self.port, self.dead, self.closed = port, False, False
+            self.client = SimpleNamespace(port_name=port, read_position_velocity_current=self.read)
+            self.bus = SimpleNamespace(usb_serial=RIG, model="XC430-T240BB-T")
+            self.lock, self.torque, self.zero = threading.Lock(), False, None
+
+        def read(self):
+            if self.dead:
+                raise OSError("write failed: [Errno 6] Device not configured")
+
+        def state(self):
+            return SimpleNamespace(as_dict=lambda: {"connected": not self.closed, "port": self.port})
+
+        def close(self):
+            self.closed = True
+
+    import visual_calibration.turntable as T
+    monkeypatch.setattr(T.Turntable, "open", classmethod(lambda cls, cfg, port=None, **k: opened.append(Table(port)) or opened[-1]))
+    app = FastAPI()
+    app.include_router(build_router(tmp_path, mock=False))
+    scan = lambda: TestClient(app).post("/api/visual-calibration/rig/scan").json()      # one watcher tick
+
+    p = scan()
+    assert p["connected"] and p["port"] == "/dev/cu.usbmodem101" and p["lost"] is None
+    opened[-1].dead = True                                     # re-plugged into the same port: the old link is dead
+    assert scan()["connected"]                                 # one failed read is not yet a dead link
+    p = scan()
+    assert not p["connected"] and opened[-1].closed and "stopped answering" in p["warnings"][0]
+    assert p["lost"]["port"] == "/dev/cu.usbmodem101" and RIG[:12] in p["lost"]["why"]
+    p = scan()
+    assert p["connected"] and len(opened) == 2 and p["found_again"]["lost_port"] == "/dev/cu.usbmodem101"
+    assert "found again on /dev/cu.usbmodem101" in p["reason"] and p["lost"] is None
+
+    opened[-1].client.last_read_ok = False                     # reads that come back with nothing, twice
+    scan()
+    p = scan()
+    assert not p["connected"] and "no answer" in p["warnings"][0]
+    assert scan()["connected"] and len(opened) == 3
+
+    ports.clear()
+    ports["/dev/cu.usbmodem1101"] = RIG                        # re-plugged into another port
+    p = scan()
+    assert not p["connected"] and "left /dev/cu.usbmodem101 (unplugged?)" in p["warnings"][0] and opened[-1].closed
+    p = scan()
+    assert p["connected"] and p["port"] == "/dev/cu.usbmodem1101" and opened[-1].port == "/dev/cu.usbmodem1101"
+    assert p["found_again"]["lost_port"] == "/dev/cu.usbmodem101"

@@ -91,6 +91,15 @@ the late arrival. Bounded because the probe opens serial ports, and a hand
 that genuinely has no sensors would otherwise be probed forever."""
 
 
+def _board_serials() -> dict[str, str]:
+    """Every controller board CDC's USB serial by device path, from the system's listing (no port
+    is opened). A board re-plugged into another port keeps its serial, not its path."""
+    import serial.tools.list_ports
+    from orca_core.constants import KNOWN_VIDS
+    return {p.device: p.serial_number for p in serial.tools.list_ports.comports()
+            if p.vid in KNOWN_VIDS["oh_board"] and p.serial_number}
+
+
 def load_config(config_path: str):
     """Load the model config with the same class selection as the factory.
 
@@ -168,6 +177,9 @@ class HandSupervisor(threading.Thread):
         # GIL only (str swap), like _model_pinned.
         self._board_pinned: str | None = settings.board or None
         self._pinned_identity = None
+        # The pinned board's USB serial, learnt while it is on its path: where it is found
+        # again after a replug moved it to another port (_follow_pin).
+        self._pinned_serial: str | None = None
         # The connected hand's serial (or board id) from its last connect;
         # None in mock mode, without a board, and for boards that report no identity.
         self._hand_id: str | None = None
@@ -530,6 +542,7 @@ class HandSupervisor(threading.Thread):
             if device == self._board_pinned:
                 return
             self._board_pinned = device
+            self._pinned_serial = None
             # Naming a board is an ask to connect to it, so it also lifts a
             # disconnect hold — same contract as request_reconnect().
             self._released = False
@@ -592,7 +605,7 @@ class HandSupervisor(threading.Thread):
         when one is pinned — an operation drives the pinned hand or nothing.
         The global probe would happily resolve another console's hand the
         moment its ports were free, and calibration would then drive it."""
-        if self._board_pinned:
+        if self._follow_pin(say=False):
             return presence_from_detection(
                 self.config, detect_pinned_board(self._board_pinned),
                 fallback_motor_scan=False)
@@ -718,7 +731,40 @@ class HandSupervisor(threading.Thread):
         logger.info("hand state -> %s: %s", state.value, message)
         self._publish()
 
+    def _follow_pin(self, say: bool = True) -> str | None:
+        """The pinned board's path now. Its USB serial is learnt while it is there; once its path
+        is gone (unplugged, or re-plugged into another port), a board with that serial on another
+        path is the pinned board: the pin moves there, said in the log and (`say`; not during a
+        maintenance lease) the status line."""
+        pin = self._board_pinned
+        if not pin or self._settings.mock:
+            return pin
+        try:
+            serials = _board_serials()
+        except Exception:                      # no listing: the pin as it is
+            return pin
+        if pin in serials:
+            with self._lock:                   # learnt for this pin only: another chosen meanwhile is not it
+                if self._pinned_serial is None and self._board_pinned == pin:
+                    self._pinned_serial = serials[pin]
+            if serials[pin] == self._pinned_serial:
+                return pin
+        moved = sorted(d for d, s in serials.items() if s == self._pinned_serial and d != pin)
+        if not self._pinned_serial or not moved:
+            return pin
+        with self._lock:
+            if self._board_pinned != pin:      # changed meanwhile: that choice stands
+                return self._board_pinned
+            self._board_pinned = moved[0]
+        note = (f"pinned board (USB serial {self._pinned_serial[:12]}…) moved from {pin} to {moved[0]} "
+                "(re-plugged): following it")
+        logger.warning(note)
+        if say:
+            self._set_state(HandState.DETECTING, note)
+        return moved[0]
+
     def _try_connect(self) -> float:
+        self._follow_pin()
         pin = self._board_pinned
         self._set_state(HandState.DETECTING,
                         f"searching for board {pin}" if pin
