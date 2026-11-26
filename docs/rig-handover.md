@@ -24,10 +24,11 @@ board write already writing is left to end, about a second, and the window says 
 still starting is stopped before it lets go of the port, writing nothing), and one pressed while the
 button is starting refuses the start. Every step works on the hand the chain
 was started for: another hand connected ends the chain, torque off, and its board is not written.
-The motor calibration must calibrate every finger joint. A hand passes only with every joint
-measured and its board written: joints not measured set it aside; a write skipped (no firmware
-checkout, a plain adapter, a board firmware before 4) ends with "Measured, but the board was not
-written" and how to fix it. The check needs all 6 poses solved well (a pose that is not is taken
+The motor calibration must calibrate every finger joint. The window at the end names one of five
+verdicts: PASSED (every joint measured, the board written, the check passed), SET ASIDE (joints not
+measured), BOARD NOT WRITTEN (the write was skipped: no firmware checkout, a plain adapter, a board
+firmware before 4; it says how to fix it), FAILED (a step failed, named with why) and STOPPED (Stop or
+E-STOP). The check needs all 6 poses solved well (a pose that is not is taken
 again, up to twice) and the measurement's ranges in force. Each step keeps its own button after it
 (Calibrate, Measure, Results, Write to board, Check with the cameras), for running one again. Write
 to board refuses ranges that a successful run of the hand did not record (`service.board_write_guard`),
@@ -45,6 +46,7 @@ reconnects); a banner says when a unit is in force from the board while this com
 (`/api/hand/unit-choice`, `/api/hand/board-in-force/acknowledge`). Calibrate, Zero, Reset Zero and
 restore previous calibration each choose what they put in force. The touch zero is kept in
 `touch_zero.yaml` (the one it replaces as `touch_zero.previous.yaml`); `calibration.yaml` keeps a copy
-of the zero in force for orca_core 0.14, and a zero 0.14 writes there is dated by that file and wins
-or loses like any other. A board whose store cannot be read at connect is known by the copy last read
+of the zero in force for orca_core 0.14. A zero 0.14 writes there (or its Reset Zero) is dated by that
+file, wins or loses like any other, and moves into `touch_zero.yaml` at the next connect, keeping that
+date. A board whose store cannot be read at connect is known by the copy last read
 (`board.bin`), for every unit; the banner's OK holds for the board versions it showed.
