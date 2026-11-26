@@ -4,8 +4,9 @@
 
 import { useEffect, useState } from "react";
 import { api } from "../../api/rest";
-import type { BoardEntry, BoardsInfo } from "../../api/types";
+import type { BoardEntry } from "../../api/types";
 import { useAppStore } from "../../state/appStore";
+import { loadBoards, useBoards } from "../../state/boardsStore";
 import type { RigInfo } from "./api";
 
 const short = (d: string) => d.split("/").pop() || d;
@@ -17,7 +18,7 @@ const ROW = {
 } as const;
 
 export function HandBoard({ rig }: { rig: RigInfo | null }) {
-  const [info, setInfo] = useState<BoardsInfo | null>(null);
+  const [info, setInfo] = useBoards();
   const [scanning, setScanning] = useState(false);
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const status = useAppStore((s) => s.status);
@@ -28,7 +29,7 @@ export function HandBoard({ rig }: { rig: RigInfo | null }) {
   const scan = async () => {
     setScanning(true);
     try {
-      setInfo(await api.boards());
+      await loadBoards();
     } catch (e) {
       setNote({ text: (e as Error).message, bad: true });
     } finally {

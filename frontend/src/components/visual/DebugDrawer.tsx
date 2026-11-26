@@ -2,19 +2,20 @@
 // rig's steps with the tower on the plate, the hand's with the hand on it, the research extras with
 // --research-ui, and the boards on USB with their ports. Open shows the step's own page.
 
-import { useEffect, useRef, useState } from "react";
-import { api } from "../../api/rest";
-import type { BoardsInfo } from "../../api/types";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useAppStore, useResearchUi } from "../../state/appStore";
+import { loadBoards, useBoards } from "../../state/boardsStore";
 import type { HandRun, RigInfo, RigStatus } from "./api";
 import { ASSEMBLER_STEPS, STEPS, type StepDef, type StepId } from "./instructions";
 import { calibratedToday, runNote, runOfKind } from "./MeasureJointRanges";
 import { RigDoctor } from "./RigDoctor";
 import { checkText, when } from "./rigHandsModel";
+import { Note } from "./rigHandsUi";
 
 type Mark = "ok" | "warn" | "idle";
 const GLYPH: Record<Mark, string> = { ok: "✓", warn: "!", idle: "○" };
 const short = (d: string) => d.split("/").pop() || d;
+const FOCUSABLE = "button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
 
 function Row({
   mark,
@@ -56,7 +57,9 @@ export function DebugDrawer({
   run,
   check,
   checking,
+  checkError,
   checkBlocked,
+  returnFocus,
 }: {
   open: boolean;
   onClose: () => void;
@@ -66,26 +69,51 @@ export function DebugDrawer({
   run: HandRun | null;
   check: () => void;
   checking: boolean;
+  checkError: string | null;
   checkBlocked: string | null;
+  returnFocus?: RefObject<HTMLElement | null>; // where the focus goes back to on close
 }) {
   const research = useResearchUi();
   const hand = useAppStore((s) => s.handInfo?.hand ?? null);
   const handState = useAppStore((s) => s.status?.state ?? null);
-  const [boards, setBoards] = useState<BoardsInfo | null>(null);
+  const [boards] = useBoards();
   const [top, setTop] = useState(0); // under the header: its E-STOP stays in reach
   // Once per opening: the boards are a probe of the serial ports.
   useEffect(() => {
     if (!open) return;
     setTop(Math.max(0, document.querySelector("header")?.getBoundingClientRect().bottom ?? 0));
-    api.boards().then(setBoards, () => setBoards(null));
+    loadBoards().catch(() => undefined);
   }, [open]);
   const close = useRef(onClose);
   close.current = onClose;
+  const panel = useRef<HTMLElement>(null);
+  const back = useRef(returnFocus);
+  back.current = returnFocus;
+  // A modal dialog: the focus moves into it, Tab stays in it, Escape closes it, and the focus goes
+  // back to the button that opened it.
   useEffect(() => {
     if (!open) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    panel.current?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return close.current();
+      if (e.key !== "Tab" || !panel.current) return;
+      const all = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!all.length) return;
+      const [first, last] = [all[0], all[all.length - 1]];
+      const at = document.activeElement;
+      if (e.shiftKey && (at === first || at === panel.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", key);
+      back.current?.current?.focus();
+    };
   }, [open]);
   if (!open) return null;
 
@@ -134,10 +162,18 @@ export function DebugDrawer({
   return (
     <>
       <div className="rh-scrim" onClick={onClose} style={{ top }} />
-      <aside className="rh-drawer" aria-label="Debug steps" style={{ top }}>
+      <aside
+        ref={panel}
+        className="rh-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rh-drawer-title"
+        tabIndex={-1}
+        style={{ top }}
+      >
         <div className="rh-drawer-head">
           <div>
-            <h2>Debug steps</h2>
+            <h2 id="rh-drawer-title">Debug steps</h2>
             <p className="rh-hint">Each step on its own, for when a big button stops at one. The big buttons run them for you.</p>
           </div>
           <button className="rh-x" onClick={onClose} aria-label="Close">
@@ -160,6 +196,7 @@ export function DebugDrawer({
               onClick={check}
               disabled={checking || !!checkBlocked || !status?.calibrated_at}
             />
+            {checkError && <Note tone="err">The quick check failed: {checkError}</Note>}
           </section>
           <section className="rh-dgroup">
             <h3>Hand · hand on the plate</h3>

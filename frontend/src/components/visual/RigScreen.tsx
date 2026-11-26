@@ -9,20 +9,26 @@ import { clearPrep } from "./rigHandsData";
 import { LiveCameras } from "./LiveCameras";
 import {
   checkText,
+  degText,
   exposureMs,
   gateOf,
+  lostText,
+  mmss,
+  mmText,
   PRECISION_DEG,
   PRECISION_MM,
   precisionOk,
+  rigDial,
   rigNeedsWork,
+  rigVerdictName,
   rigVerdictOf,
   when,
   whenDay,
+  type ChainSeen,
 } from "./rigHandsModel";
-import { Check, Fact, FitGauge, itemOf, Note } from "./rigHandsUi";
+import { Check, Fact, FitGauge, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
 
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -75,18 +81,39 @@ const STEP_HINT: Record<string, string> = {
   save: "Saved when the fit and both cameras pass the gate.",
 };
 
-function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | null; onStop: () => void }) {
+function RigRunning({
+  chain,
+  rig,
+  onStop,
+  stopping,
+  error,
+  answering,
+  lastOk,
+}: {
+  chain: RigChain;
+  rig: RigInfo | null;
+  onStop: () => void;
+  stopping: boolean; // Stop is on its way, or the chain is stopping
+  error: string | null; // Stop's, Start's or the quick check's
+  answering: boolean; // the console answers its polls
+  lastOk: number | null; // when it last did (ms)
+}) {
   const p = chain.progress;
-  const now = Date.now() / 1000;
+  const now = !answering && lastOk ? lastOk / 1000 : Date.now() / 1000; // the clocks stop with the answers
   const stops = rig?.stops ?? [];
-  const current = p?.stop ? p.stop - 1 : null;
+  const dial = rigDial(chain, stops);
   return (
     <div className="rh-work">
       <div className="rh-card">
         <div>
           <p className="rh-kicker">Tower on the plate</p>
-          <h2 className="rh-title">Calibrating the rig</h2>
+          <h2 className="rh-title">{chain.state === "stopping" ? "Stopping the rig calibration…" : "Calibrating the rig"}</h2>
           <p className="rh-lead">Keep clear of the plate and don’t touch the cameras.</p>
+          {!answering && (
+            <div className="rh-state">
+              <Pill tone="err">Console not answering</Pill>
+            </div>
+          )}
         </div>
         <ol className="rh-checklist">
           {(chain.steps ?? []).map((s, i) => (
@@ -113,11 +140,13 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
           ))}
         </ol>
         <div className="rh-actions">
-          <button className="btn btn-stop" onClick={onStop}>
-            ■ Stop
+          <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
+            {stopping ? "Stopping…" : "■ Stop"}
           </button>
           <span className="rh-hint">E-STOP (top right) stops the plate at once.</span>
         </div>
+        {!answering && <NotAnswering lastOk={lastOk} />}
+        {error && <Note tone="err">{error}</Note>}
       </div>
       <div className="rh-camcol">
         <LiveCameras
@@ -136,8 +165,8 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
               travel={rig.travel}
               side0Stop={rig.side0_stop ?? 180}
               taken={new Map()}
-              done={current ?? 0}
-              current={current}
+              done={dial.done}
+              current={dial.current}
               angle={p?.angle ?? null}
               object
             />
@@ -162,10 +191,11 @@ function RigResult({
   onDebug: () => void;
 }) {
   const s = chain.summary;
-  const v = rigVerdictOf(s ?? { verdict: chain.state === "stopped" ? "stopped" : "failed", next: "" });
+  const verdict = rigVerdictName(chain);
+  const v = rigVerdictOf({ verdict });
   const gate = gateOf(s?.gate);
   const fit = s?.gate?.fit_px ?? null;
-  const saved = s?.verdict === "saved" || s?.verdict === "saved_with_warning";
+  const saved = verdict === "saved" || verdict === "saved_with_warning";
   const failed = chain.steps?.find((x) => x.name === chain.failed_step);
   return (
     <div className="rh-work">
@@ -188,10 +218,10 @@ function RigResult({
                 <Fact
                   key={c}
                   label={`Camera ${c.toUpperCase()} precision`}
-                  value={p.mm === null ? "unknown" : `±${p.mm.toFixed(1)} mm`}
+                  value={mmText(p.mm)}
                   sub={
                     <>
-                      <span className="rh-num">{p.deg === null ? "–" : `±${p.deg.toFixed(2)}°`}</span> · limit ±{PRECISION_MM} mm / ±
+                      <span className="rh-num">{degText(p.deg)}</span> · limit ±{PRECISION_MM} mm / ±
                       {PRECISION_DEG}° {ok ? "✓" : "✕"}
                     </>
                   }
@@ -200,14 +230,8 @@ function RigResult({
             })}
           </div>
         )}
-        {gate.why && !saved && <Note tone="err">Not saved: {gate.why}.</Note>}
-        {saved && !!s?.gate?.warnings?.length && <Note tone="warn">{s.gate.warnings.join("; ")}.</Note>}
-        {!!s?.gate?.retake?.length && (
-          <Note tone="idle">
-            Photos over 3 px: <span className="rh-num">{s.gate.retake.map((r) => `${r.photo} ${r.px.toFixed(1)} px`).join(", ")}</span>
-            . They never block; calibrate again if the fit is poor.
-          </Note>
-        )}
+        {/* The band's next line already says what blocked it, its warnings and the photos to retake. */}
+        {!s?.next && gate.why && !saved && <Note tone="err">Not saved: {gate.why}.</Note>}
         <div className="rh-actions">
           {saved ? (
             <>
@@ -266,6 +290,10 @@ export function RigScreen({
   rigBusy,
   chain,
   chainAvailable,
+  answering,
+  lastOk,
+  lost,
+  closeLost,
   refreshChain,
   seen,
   onSeen,
@@ -281,6 +309,10 @@ export function RigScreen({
   rigBusy: string | null; // why the rig can't be checked or calibrated now (a hand on it)
   chain: RigChain | null;
   chainAvailable: boolean | null;
+  answering: boolean; // the console answers the rig chain's polls
+  lastOk: number | null; // when it last did (ms)
+  lost: ChainSeen | null; // a rig calibration lost to a restart of the console
+  closeLost: () => void;
   refreshChain: () => void;
   seen: number | null; // the rig calibration whose result was closed
   onSeen: (started: number | null) => void;
@@ -290,12 +322,14 @@ export function RigScreen({
   const [cal, setCal] = useState<CalStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const calibratedAt = status?.calibrated_at ?? null;
   useEffect(() => {
     visualApi.status().then(setCal, () => setCal(null));
   }, [calibratedAt]);
 
   const start = () => {
+    closeLost();
     clearPrep(); // the tower goes on the plate: the hand's ticks start again after
     if (chainAvailable === false) return onDebug();
     setStarting(true);
@@ -309,13 +343,29 @@ export function RigScreen({
       });
   };
   const stop = () => {
+    setStopping(true);
+    setError(null);
     visualApi
       .rigChainStop()
       .catch((e: Error) => setError(e.message))
-      .finally(refreshChain);
+      .finally(() => {
+        setStopping(false);
+        refreshChain();
+      });
   };
 
-  if (chain && chain.state !== "idle" && !chain.ended) return <RigRunning chain={chain} rig={rig} onStop={stop} />;
+  if (chain && chain.state !== "idle" && !chain.ended)
+    return (
+      <RigRunning
+        chain={chain}
+        rig={rig}
+        onStop={stop}
+        stopping={stopping || chain.state === "stopping"}
+        error={error ?? checkError}
+        answering={answering}
+        lastOk={lastOk}
+      />
+    );
   if (chain?.ended && chain.started !== seen && chain.state !== "idle")
     return (
       <RigResult
@@ -361,7 +411,8 @@ export function RigScreen({
           : warned
             ? `${last!.warnings.join("; ")}. Check again with the tower on the plate, or calibrate the rig.`
             : `Calibrated ${when(status.calibrated_at)}. The next full calibration is due ${whenDay(status.due_at)}.`;
-  const calibrate = chainAvailable ? (
+  // Until /rig-chain has answered the one button is assumed (start() checks again).
+  const calibrate = chainAvailable !== false ? (
     <>
       Calibrate the rig <small>tower on the plate</small>
     </>
@@ -378,6 +429,14 @@ export function RigScreen({
             <p className="rh-lead">{lead}</p>
           </div>
         </div>
+        {lost && (
+          <Note tone="err">
+            {lostText(lost, "rig")}{" "}
+            <button className="rh-link" onClick={closeLost}>
+              OK
+            </button>
+          </Note>
+        )}
         {status?.calibrated_at && (
           <div className="rh-facts">
             {fit !== null && <Fact label="Fit" value={`${fit.toFixed(2)} px`} sub="limit 1.6 px" />}

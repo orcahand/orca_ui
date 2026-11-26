@@ -13,8 +13,9 @@
 
 import { useEffect, useState } from 'react'
 import { api, ApiError } from '../../api/rest'
-import type { BoardEntry, BoardsInfo } from '../../api/types'
+import type { BoardEntry } from '../../api/types'
 import { useAppStore } from '../../state/appStore'
+import { loadBoards, useBoards } from '../../state/boardsStore'
 
 const AUTO = ' auto' // leading space: never a device path, so no collision
 
@@ -44,11 +45,11 @@ function optionLabel(board: BoardEntry): string {
 export function BoardPicker() {
   const status = useAppStore((s) => s.status)
   const setError = useAppStore((s) => s.setError)
-  const [info, setInfo] = useState<BoardsInfo | null>(null)
+  const [info, setInfo] = useBoards()
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    api.boards().then(setInfo).catch(() => undefined)
+    loadBoards().catch(() => undefined)
   }, [])
 
   // Prefer the streamed pin over the fetched one, like the model picker: a
@@ -80,7 +81,7 @@ export function BoardPicker() {
   // The scan is a serial-port probe, so refresh it when the user reaches for
   // the menu rather than on a timer.
   function refresh() {
-    api.boards().then(setInfo).catch(() => undefined)
+    loadBoards().catch(() => undefined)
   }
 
   return (

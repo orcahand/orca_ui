@@ -5,19 +5,36 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  cameraLine,
+  chainBusy,
   chainProgress,
+  consoleAnswering,
   gateOf,
   handBoards,
+  handRunState,
+  lastRigEvent,
+  lostChain,
+  lostText,
+  measurePlan,
+  handStation,
+  mmss,
   opensOn,
   parkedAt,
   prepLeft,
+  prepOf,
+  prepStale,
+  prepTick,
+  rememberChain,
+  rigDial,
   rigStation,
+  rigVerdictName,
   rigVerdictOf,
   stopAt,
   trendLine,
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
-import { savable, saveBlocks } from '../src/components/visual/solve.ts'
+import { saveBlocks } from '../src/components/visual/solve.ts'
+import { oneAtATime } from '../src/components/visual/poll.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -49,6 +66,8 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   assert.equal(g(0.8, { a: { mm: 0.6, deg: 0.04 } }).tone, 'err')
   assert.equal(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).tone, 'err')
   assert.match(g(0.8, { b: { mm: 0.1, deg: 0.25 } }).why, /camera B/)
+  // Beside its limit a precision keeps its decimals: ±0.54 mm never reads as ±0.5.
+  assert.match(g(0.8, { a: { mm: 0.54, deg: 0.204 } }).why, /±0\.54 mm \/ ±0\.204°/)
   assert.equal(g(0.8, { a: { mm: null, deg: null } }).tone, 'err') // a precision that isn't finite
   // The backend's own judgement (visual_calibration.save_gate) wins.
   const blocked = gateOf({ verdict: 'block', fit_px: 0.9, blocks: ['the solve reports no camera precision'], precision: {} })
@@ -58,20 +77,40 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   // The step pages' Save to rig: the same gate as the backend's 409, precision included.
   const session = (px, gate) => ({ result: { fit: { reprojection_px: px } }, gate })
   assert.deepEqual(saveBlocks(session(0.8, { verdict: 'block', fit_px: 0.8, blocks: ['camera b is solved to ±0.70 mm'], precision: {} })), ['camera b is solved to ±0.70 mm'])
-  assert.equal(savable(session(1.4, { verdict: 'warn', fit_px: 1.4, blocks: [], warnings: ['fair'], precision: {} })), true)
-  assert.equal(savable(session(1.6)), true)
-  assert.equal(savable(session(1.61)), false)
+  assert.deepEqual(saveBlocks(session(1.4, { verdict: 'warn', fit_px: 1.4, blocks: [], warnings: ['fair'], precision: {} })), [])
+  assert.deepEqual(saveBlocks(session(1.6)), [])
+  assert.equal(saveBlocks(session(1.61)).length, 1)
 })
 
-test('the page opens on what runs, else on the rig when it wants doing, else on the hand', () => {
-  assert.equal(opensOn(null, null, null), null)
-  assert.equal(opensOn(status(), null, null), 'hand')
-  assert.equal(opensOn(status({ due: true }), null, null), 'rig')
-  assert.equal(opensOn(status({ calibrated_at: null, due: true }), null, null), 'rig')
-  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm']) }), null, null), 'rig')
-  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm'], true) }), null, null), 'hand') // an older calibration's
-  assert.equal(opensOn(status({ due: true }), { state: 'running' }, null), 'hand')
-  assert.equal(opensOn(status(), { state: 'running' }, { state: 'running' }), 'rig')
+test('the page opens on what runs, else an unseen hand verdict, else on the rig when it wants doing, else on the hand', () => {
+  const on = (st, hand = null, rig = null, run = null, handSeen = null) => opensOn({ status: st, hand, rig, run, handSeen })
+  assert.equal(on(null), null)
+  assert.equal(on(status()), 'hand')
+  assert.equal(on(status({ due: true })), 'rig')
+  assert.equal(on(status({ calibrated_at: null, due: true })), 'rig')
+  assert.equal(on(status({ last_check: check(['B moved 2 mm']) })), 'rig')
+  assert.equal(on(status({ last_check: check(['B moved 2 mm'], true) })), 'hand') // an older calibration's
+  assert.equal(on(status({ due: true }), { state: 'running' }), 'hand')
+  assert.equal(on(status(), { state: 'running' }, { state: 'running' }), 'rig')
+  // A debug step's hand run is running too.
+  assert.equal(on(status({ due: true }), { state: 'idle' }, null, { state: 'running', hand: 'ser-2161' }), 'hand')
+  // A hand verdict this browser hasn't closed wins over a rig that is due; a closed one doesn't.
+  const ended = { state: 'failed', started: 500, ended: 900 }
+  assert.equal(on(status({ due: true }), ended), 'hand')
+  assert.equal(on(null, ended), 'hand')
+  assert.equal(on(status({ due: true }), ended, null, null, 500), 'rig')
+})
+
+test('the hand station: the one button, a debug step\'s run, the unseen verdict, else not started', () => {
+  const idle = { state: 'idle' }
+  const debugRun = { state: 'running', kind: 'check', hand: 'ser-2161', progress: { eta_s: 240, steps: [{ name: 'check', poses: 6, taken: 2 }] } }
+  const st = handStation({ chain: idle, run: debugRun, op: null, verdict: null, now: 1000 })
+  assert.equal(st.tone, 'run')
+  assert.equal(st.word, 'Checking')
+  assert.match(st.meta, /pose 2 of 6/)
+  assert.equal(handStation({ chain: idle, run: null, op: null, verdict: null, now: 1000 }).word, 'Not started')
+  const ended = { state: 'done', hand: 'ser-2161', started: 1, ended: 2 }
+  assert.equal(handStation({ chain: ended, run: null, op: null, verdict: { verdict: 'pass', missing: [] }, now: 1000 }).word, 'Passed')
 })
 
 test('the rig station says due, not calibrated or ready', () => {
@@ -109,6 +148,11 @@ test('the five verdicts, and the rig calibration\'s', () => {
   assert.equal(rigVerdictOf({ verdict: 'saved_with_warning' }).tone, 'warn')
   assert.equal(rigVerdictOf({ verdict: 'failed' }).word, 'FAILED')
   assert.equal(rigVerdictOf({ verdict: 'not_saved' }).tone, 'err')
+  // A chain that ended without its summary: done is saved (its save step passed), never FAILED.
+  assert.equal(rigVerdictName({ state: 'done', summary: null }), 'saved')
+  assert.equal(rigVerdictName({ state: 'stopped', summary: null }), 'stopped')
+  assert.equal(rigVerdictName({ state: 'failed', summary: null }), 'failed')
+  assert.equal(rigVerdictName({ state: 'done', summary: { verdict: 'not_saved', next: '' } }), 'not_saved')
 })
 
 test('the one button\'s progress: poses and the run\'s own estimate, the later steps at their usual minutes', () => {
@@ -146,4 +190,120 @@ test('the plate\'s stop and the fit line', () => {
   const line = trendLine([0.6, null, 0.8], 0.6, 400, 80)
   assert.equal(line.points.split(' ').length, 2)
   assert.ok(line.baseY > 0 && line.baseY < 80)
+})
+
+test('m:ss rounds first: never 1:60', () => {
+  assert.equal(mmss(119.6), '2:00')
+  assert.equal(mmss(59.5), '1:00')
+  assert.equal(mmss(61.2), '1:01')
+  assert.equal(mmss(-3), '0:00')
+})
+
+test('the rig plate\'s dial: where the plate is, the stops done only during the sweeps', () => {
+  const stops = [0, 15, 30, 45]
+  const chain = (name, progress) => ({ state: 'running', steps: [{ name, state: 'running' }], progress })
+  // Light turns the plate without photos: the needle's stop, nothing done.
+  assert.deepEqual(rigDial(chain('light', { phase: 'light', angle: 30.4 }), stops), { current: 2, done: 0 })
+  assert.deepEqual(rigDial(chain('light', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 0 })
+  assert.deepEqual(rigDial(chain('camera_sweep', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 2 })
+  assert.deepEqual(rigDial(chain('rotation_sweep', { stop: 2, of: 4, angle: null }), stops), { current: 1, done: 1 })
+})
+
+test('a poll never stacks: a tick is skipped while one is pending, an asked-for refresh runs after it', async () => {
+  const calls = []
+  const got = []
+  const fetch = () => new Promise((resolve, reject) => calls.push({ resolve, reject }))
+  const p = oneAtATime(fetch, (v) => got.push(v), (e) => got.push(`error ${e}`))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  p.tick()
+  p.tick()
+  p.tick()
+  assert.equal(calls.length, 1) // a slow backend: one request, not three
+  p.refresh() // asked for while one is pending: once that one ends
+  assert.equal(calls.length, 1)
+  calls[0].resolve('old')
+  await settle()
+  assert.equal(calls.length, 2)
+  calls[1].reject('down')
+  await settle()
+  assert.deepEqual(got, ['old', 'error down'])
+  assert.equal(p.pending(), false)
+  p.tick()
+  assert.equal(calls.length, 3)
+})
+
+test('a chain that is stopping still holds the rig: the page stays on it and says Stopping', () => {
+  const stopping = { state: 'stopping', hand: 'ser-2161', stopped: 'stopped', started: 500, ended: null, steps: [] }
+  assert.equal(chainBusy(stopping), true)
+  assert.equal(chainBusy({ state: 'running' }), true)
+  assert.equal(chainBusy({ state: 'stopped', ended: 900 }), false)
+  assert.equal(chainBusy(null), false)
+  assert.equal(opensOn({ status: status({ due: true }), hand: stopping, rig: null, run: null, handSeen: null }), 'hand')
+  assert.equal(opensOn({ status: status(), hand: null, rig: { state: 'stopping' }, run: null, handSeen: null }), 'rig')
+  assert.equal(handStation({ chain: stopping, run: null, op: null, verdict: null, now: 1000 }).word, 'Stopping')
+  assert.equal(rigStation(status(), { state: 'stopping', stopped: 'e-stop' }, null).word, 'Stopping')
+})
+
+test('a console that stops answering reads so, not Running fine, and the time left goes', () => {
+  assert.equal(consoleAnswering(true, 0, 1), true)
+  assert.equal(consoleAnswering(true, 0, 2), false) // two polls in a row unanswered
+  assert.equal(consoleAnswering(false, 0, 0), false) // the live link down
+  assert.equal(handRunState({ dead_workers: [] }, 'ok', true).word, 'Running fine')
+  assert.equal(handRunState({ dead_workers: [] }, 'ok', false).word, 'Console not answering')
+  assert.equal(handRunState({ dead_workers: ['w1.log'] }, null, true).tone, 'err')
+  const chain = { state: 'running', hand: 'ser-2161', steps: [{ name: 'measure', label: 'Measure', state: 'running', started: 0 }] }
+  const down = handStation({ chain, run: null, op: null, verdict: null, now: 100, answering: false, lastOk: null })
+  assert.equal(down.word, 'Console not answering')
+  assert.doesNotMatch(down.meta, /left/)
+  assert.equal(rigStation(status(), { state: 'running', steps: [] }, null, new Date(), { answering: false, lastOk: null }).word, 'Console not answering')
+  assert.equal(rigStation(status(), { state: 'idle' }, null, new Date(), { answering: false, lastOk: null }).word, 'Ready') // nothing runs: nothing to say
+})
+
+test('a run the console\'s restart lost: seen running, then idle with no start', () => {
+  const running = { state: 'running', started: 1764175920, hand: 'ser-2161' }
+  let seen = rememberChain(null, running)
+  assert.deepEqual(seen, { started: 1764175920, hand: 'ser-2161' })
+  assert.equal(rememberChain(seen, null), seen) // not answering: keep it
+  assert.equal(lostChain(seen, running), null)
+  // It ended and the backend says how: nothing lost, nothing kept.
+  assert.equal(rememberChain(seen, { state: 'done', started: 1764175920, ended: 1764179000 }), null)
+  // The console restarted: it comes back idle, without a start.
+  const idle = { state: 'idle' }
+  seen = rememberChain(seen, idle)
+  assert.deepEqual(lostChain(seen, idle), { started: 1764175920, hand: 'ser-2161' })
+  assert.match(lostText(lostChain(seen, idle), 'hand'), /^The console restarted during hand ser-2161’s run \(started \d\d:\d\d[^)]*\)\. It did not finish\. Start again\.$/)
+  assert.match(lostText(seen, 'rig'), /during the rig calibration/)
+  assert.equal(lostChain(null, idle), null) // never seen running: nothing to say
+  // The page opens on it.
+  assert.equal(opensOn({ status: status({ due: true }), hand: idle, rig: null, run: null, handSeen: null, lostHand: true }), 'hand')
+  assert.equal(opensOn({ status: status(), hand: idle, rig: idle, run: null, handSeen: null, lostRig: true }), 'rig')
+})
+
+test('the hand\'s ticks start again once the tower went on the plate after the first of them, from anywhere', () => {
+  const t0 = Date.parse('2026-11-26T18:00:00')
+  let prep = prepTick(prepOf(null), 'tower', true, t0)
+  prep = prepTick(prep, 'mount', true, t0 + 60_000)
+  assert.equal(prep.since, t0) // dated by its first tick
+  const st = status({ calibrated_at: '2026-11-26T17:16:00', last_check: check([]) }) // the check at 17:40
+  assert.equal(prepStale(prep, lastRigEvent(st, null)), false)
+  // Calibrated again (from another tab or the CLI), or the rig's one button started: stale.
+  assert.equal(prepStale(prep, lastRigEvent(status({ calibrated_at: '2026-11-26T18:20:00' }), null)), true)
+  assert.equal(prepStale(prep, lastRigEvent(st, { state: 'running', started: t0 / 1000 + 300 })), true)
+  // A restart of the console forgets the rig chain: not a reason to start again.
+  assert.equal(prepStale(prep, lastRigEvent(st, { state: 'idle' })), false)
+  assert.deepEqual(prepOf({ tower: true }), { since: null, ticks: {} }) // the older shape: no ticks
+})
+
+test('a camera\'s trouble as one plain line: lost, stale, else its last note', () => {
+  assert.equal(cameraLine({ name: 'a', stale: null, lost: null, note: null }), null)
+  assert.equal(cameraLine({ name: 'a', lost: { since: '17:52:03', why: 'not on USB' }, stale: null, note: 'lost at 17:52:03: not on USB' }), 'Lost since 17:52:03: not on USB.')
+  assert.equal(cameraLine({ name: 'b', stale: 'no frame for 12 s', lost: null }), 'Its capture: no frame for 12 s.')
+  assert.match(cameraLine({ name: 'b', note: 'lost at 17:52:03 (not on USB); found again at index 1 at 17:53:10: run Check cameras' }), /^Lost at .*found again/)
+  assert.equal(cameraLine(undefined), null)
+})
+
+test('what a measurement takes, from its own blocks of poses', () => {
+  const run = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'short', poses: 72, taken: 3 }, { name: 'check', poses: 25, taken: 0 }, { name: 'ranges' }] } }
+  assert.match(measurePlan(run), /^72 poses, then 25 to check them; /)
+  assert.match(measurePlan(null), /^The poses, then a few more/)
 })

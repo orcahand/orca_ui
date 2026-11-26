@@ -542,7 +542,9 @@ export interface ChainSummary {
 
 /** The one button: calibrate, measure, write, check (orca_ui.hand.hand_chain). */
 export interface HandChain {
-  state: "idle" | "running" | "done" | "failed" | "stopped";
+  // stopping: Stop or E-STOP asked, the steps not ended yet (`stopped` says why); done, failed
+  // and stopped come with `summary` and `ended`, never before
+  state: "idle" | "running" | "stopping" | "done" | "failed" | "stopped";
   hand?: string;
   started?: number;
   ended?: number | null; // set once its summary is made
@@ -559,7 +561,7 @@ export type RigChainStepName = "cameras" | "light" | "camera_sweep" | "rotation_
 export interface RigChainStep {
   name: RigChainStepName;
   label: string;
-  state: "todo" | "running" | "done" | "failed" | "skipped";
+  state: "todo" | "running" | "done" | "failed" | "skipped" | "stopped";
   reason: string | null;
   result?: Record<string, unknown> | null;
   started: number | null;
@@ -583,9 +585,23 @@ export interface RigChainSummary {
   gate?: RigGate | null;
 }
 
+/** The rig's cameras as the backend holds them (GET /cameras, rig_cameras.status; opens nothing):
+ * `stale` a capture's trouble not yet healed, `lost` a camera closed until it is found again,
+ * `note` what was last done about it. */
+export interface CamerasState {
+  cameras: {
+    name: string;
+    stale?: string | null;
+    lost?: { since: string; why: string } | null;
+    note?: string | null;
+  }[];
+  checked?: boolean;
+  mock?: boolean;
+}
+
 /** The rig's one button: cameras, light, camera sweep, rotation sweep, save (shaped like the hand's). */
 export interface RigChain {
-  state: "idle" | "running" | "done" | "failed" | "stopped";
+  state: HandChain["state"]; // the same chain as the hand's (stopping, then the end with its summary)
   started?: number;
   ended?: number | null;
   step?: RigChainStepName | null;
@@ -681,6 +697,7 @@ export const visualApi = {
     call<Captured>(`/sessions/${id}/capture?stop=${stop}`, { method: "POST" }),
   cameraPreflight: (tiles: boolean) =>
     call<CameraPreflight>("/cameras/preflight", json({ tiles })),
+  cameras: () => call<CamerasState>("/cameras"),
   tiles: (cameras: string[]) =>
     call<Record<string, LiveTiles>>(`/cameras/tiles?cameras=${encodeURIComponent(cameras.join(","))}`),
   solve: (id: string) =>

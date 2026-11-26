@@ -7,6 +7,7 @@ import type { BoardEntry, OperationSnapshot } from "../../api/types";
 import { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX, PRECISION_DEG, PRECISION_MM } from "./solve.ts";
 import type {
   ChainStep,
+  CamerasState,
   ChainSummary,
   HandChain,
   HandRun,
@@ -36,6 +37,11 @@ export function precisionOk(p: { mm: number | null; deg: number | null }): boole
   return p.mm !== null && p.deg !== null && p.mm <= PRECISION_MM && p.deg <= PRECISION_DEG;
 }
 
+/** A precision where it is compared to its limit: mm to 2 decimals, degrees to 3, so ±0.54 mm
+ * never reads as the limit's ±0.5. */
+export const mmText = (v: number | null): string => (v === null ? "unknown" : `±${v.toFixed(2)} mm`);
+export const degText = (v: number | null): string => (v === null ? "–" : `±${v.toFixed(3)}°`);
+
 /** The gate as the backend judged it (its blocks), else from the numbers. */
 export function gateOf(g: RigGate | null | undefined): Gate {
   if (g?.blocks?.length) return { tone: "err", word: "blocked", why: g.blocks.join("; ") };
@@ -46,7 +52,7 @@ export function gateOf(g: RigGate | null | undefined): Gate {
     .map(([c, p]) =>
       p.mm === null || p.deg === null
         ? `camera ${c.toUpperCase()}'s precision is unknown`
-        : `camera ${c.toUpperCase()} is only good to ±${p.mm.toFixed(1)} mm / ±${p.deg.toFixed(2)}°`,
+        : `camera ${c.toUpperCase()} is only good to ${mmText(p.mm)} / ${degText(p.deg)}`,
     );
   if (worse.length) return { tone: "err", word: "blocked", why: `${worse.join(", ")} (limit ±${PRECISION_MM} mm / ±${PRECISION_DEG}°)` };
   const fit = g?.fit_px ?? null;
@@ -64,8 +70,15 @@ const RIG_VERDICTS: Record<RigChainSummary["verdict"], { word: string; tone: Ton
   stopped: { word: "STOPPED", tone: "idle", mark: "■" },
 };
 
-export function rigVerdictOf(s: RigChainSummary) {
+export function rigVerdictOf(s: Pick<RigChainSummary, "verdict">) {
   return RIG_VERDICTS[s.verdict] ?? RIG_VERDICTS.failed;
+}
+
+/** A rig calibration's verdict: its summary's, else its own state's (done is saved: the save step
+ * passed, only the summary failed). */
+export function rigVerdictName(chain: Pick<RigChain, "state" | "summary">): RigChainSummary["verdict"] {
+  if (chain.summary?.verdict) return chain.summary.verdict;
+  return chain.state === "done" ? "saved" : chain.state === "stopped" ? "stopped" : "failed";
 }
 
 /** The connected hand's one button summary as one of the five verdicts. */
@@ -87,15 +100,66 @@ export function rigNeedsWork(status: RigStatus): boolean {
   return !status.calibrated_at || status.due || checkWarns(status);
 }
 
-/** The screen the page opens on: whatever runs, else the rig when it needs doing, else the hand.
- * null until the rig's status is known. */
-export function opensOn(
-  status: RigStatus | null,
-  hand: HandChain | null,
-  rig: RigChain | null,
-): Screen | null {
-  if (rig?.state === "running") return "rig";
-  if (hand?.state === "running") return "hand";
+/** A one button still using the rig: running, or stopping (its steps not ended yet). */
+export function chainBusy(c: { state: string } | null | undefined): boolean {
+  return c?.state === "running" || c?.state === "stopping";
+}
+
+/** A one button this browser saw running: its start, and the hand. */
+export interface ChainSeen {
+  started: number;
+  hand: string | null;
+}
+
+/** What to remember of a one button: the start of one seen running, until the backend says how it
+ * ended; an idle chain without a start (the backend forgot it: it restarted) keeps what was seen. */
+export function rememberChain(
+  prev: ChainSeen | null,
+  chain: Pick<HandChain, "state" | "started" | "hand"> | null,
+): ChainSeen | null {
+  if (!chain) return prev; // not read yet, or not answering
+  if (chainBusy(chain) && chain.started) return { started: chain.started, hand: chain.hand ?? null };
+  if (chain.started) return null; // the backend has it: ended (its verdict says how), or another one
+  return prev;
+}
+
+/** A one button lost to a restart of the console: seen running, and now idle with no start. */
+export function lostChain(
+  prev: ChainSeen | null,
+  chain: Pick<HandChain, "state" | "started"> | null,
+): ChainSeen | null {
+  return prev && chain?.state === "idle" && !chain.started ? prev : null;
+}
+
+/** A hand chain that ended and whose verdict this browser has not closed (`seen`: its started). */
+export function verdictUnseen(hand: HandChain | null, seen: number | null): boolean {
+  return !!hand?.ended && hand.state !== "idle" && hand.started !== seen;
+}
+
+/** The screen the page opens on: whatever runs (the one buttons, or a debug step's hand run), else
+ * a hand verdict not yet seen, else the rig when it needs doing, else the hand. null until the
+ * rig's status is known. */
+export function opensOn({
+  status,
+  hand,
+  rig,
+  run,
+  handSeen,
+  lostHand = false,
+  lostRig = false,
+}: {
+  status: RigStatus | null;
+  hand: HandChain | null;
+  rig: RigChain | null;
+  run: HandRun | null;
+  handSeen: number | null;
+  lostHand?: boolean; // a hand chain lost to a restart of the console, not yet closed
+  lostRig?: boolean; // the rig's
+}): Screen | null {
+  if (chainBusy(rig)) return "rig";
+  if (chainBusy(hand) || run?.state === "running") return "hand";
+  if (verdictUnseen(hand, handSeen) || lostHand) return "hand";
+  if (lostRig) return "rig";
   if (!status) return null;
   return rigNeedsWork(status) ? "rig" : "hand";
 }
@@ -124,13 +188,32 @@ export function when(iso: string | null | undefined, now = new Date()): string {
   return `${whenDay(iso, now)} ${new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
+/** Polls in a row unanswered before the console counts as not answering. */
+export const MISSES_DOWN = 2;
+
+/** Whether the console answers: its live link is up and no poll has gone MISSES_DOWN unanswered. */
+export function consoleAnswering(wsConnected: boolean, ...misses: number[]): boolean {
+  return wsConnected && misses.every((m) => m < MISSES_DOWN);
+}
+
+/** What a station says while a run goes on and the console doesn't answer: no time left, only
+ * when it last answered (`lastOk`: ms). */
+function notAnswering(lastOk: number | null): Station {
+  return { tone: "err", word: "Console not answering", meta: lastOk ? `last answer ${clock(lastOk / 1000)}` : "" };
+}
+
 /** The rig's tile in the station bar. */
 export function rigStation(
   status: RigStatus | null,
   chain: RigChain | null,
   drift: RunDrift | null | undefined,
   now = new Date(),
+  answer: { answering: boolean; lastOk: number | null } = { answering: true, lastOk: null },
+  lost: ChainSeen | null = null,
 ): Station {
+  if (chainBusy(chain) && !answer.answering) return notAnswering(answer.lastOk);
+  if (lost) return { tone: "err", word: "Did not finish", meta: `the console restarted during the calibration started ${clock(lost.started)}` };
+  if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: chain.stopped ?? "" };
   if (chain?.state === "running") {
     const step = chain.steps?.find((s) => s.state === "running");
     const p = chain.progress;
@@ -152,9 +235,112 @@ export function rigStation(
 
 // ---- the hand
 
+const RUNNING_WORD: Record<string, string> = {
+  calibrate: "Calibrating",
+  measure: "Measuring",
+  write: "Writing",
+  check: "Checking",
+};
+
+/** The hand's tile in the station bar: the one button running, else a debug step's hand run, else
+ * the verdict not yet seen (`verdict`), else not started. `now`: s. */
+export function handStation({
+  chain,
+  run,
+  op,
+  verdict,
+  now,
+  answering = true,
+  lastOk = null,
+  lost = null,
+}: {
+  chain: HandChain | null;
+  run: HandRun | null;
+  op: Pick<OperationSnapshot, "kind" | "progress"> | null;
+  verdict: ChainSummary | null;
+  now: number;
+  answering?: boolean;
+  lastOk?: number | null; // ms
+  lost?: ChainSeen | null; // a chain lost to a restart of the console
+}): Station {
+  const running = run?.state === "running" ? run : null;
+  if ((chainBusy(chain) || running) && !answering) return notAnswering(lastOk);
+  if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: [`hand ${chain.hand}`, chain.stopped].filter(Boolean).join(" · ") };
+  if (chain && chain.state !== "idle" && !chain.ended) {
+    const p = chainProgress(chain, running, op, now);
+    return {
+      tone: "run",
+      word: RUNNING_WORD[p.step?.name ?? ""] ?? "Starting",
+      meta: [p.poses ? `pose ${p.poses.taken} of ${p.poses.total}` : p.step?.label, p.leftS !== null ? `about ${duration(p.leftS)} left` : ""]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (running) {
+    const poses = posesOf(running);
+    const eta = running.progress?.eta_s ?? null;
+    return {
+      tone: "run",
+      word: running.kind === "check" ? "Checking" : "Measuring",
+      meta: [
+        running.hand ? `hand ${running.hand}` : "",
+        poses ? `pose ${poses.taken} of ${poses.total}` : "",
+        eta !== null ? `about ${duration(eta)} left` : "",
+        "from the debug steps",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (lost) return { tone: "err", word: "Did not finish", meta: `the console restarted during hand ${lost.hand ?? "?"}’s run` };
+  if (verdict && chain) {
+    const v = verdictOf(verdict);
+    return { tone: v.tone, word: v.word.toLowerCase().replace(/^./, (c) => c.toUpperCase()), meta: `hand ${chain.hand}` };
+  }
+  return { tone: "idle", word: "Not started", meta: "next: put the hand on the plate" };
+}
+
 export type PrepId = "parked" | "tower" | "mount" | "cables" | "connected";
 export const PREP: PrepId[] = ["parked", "tower", "mount", "cables", "connected"];
 export const MANUAL: PrepId[] = ["tower", "mount", "cables"];
+
+/** The assembler's ticks on the hand's list, and when the first of them was made (ms). */
+export interface Prep {
+  since: number | null;
+  ticks: Partial<Record<PrepId, boolean>>;
+}
+
+export const NO_PREP: Prep = { since: null, ticks: {} };
+
+/** The list as this browser kept it (anything else, an older shape included, is no ticks). */
+export function prepOf(saved: unknown): Prep {
+  const p = saved as Partial<Prep> | null;
+  return p && typeof p === "object" && typeof p.since === "number" && p.ticks && typeof p.ticks === "object"
+    ? { since: p.since, ticks: p.ticks }
+    : NO_PREP;
+}
+
+/** The list with one more tick (the first one dates it). */
+export function prepTick(p: Prep, id: PrepId, on: boolean, now = Date.now()): Prep {
+  return { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
+}
+
+/** The last time the tower went on the plate, as far as the backend says (ms): the rig
+ * calibration's start, the calibration's date, the last quick check's. */
+export function lastRigEvent(status: RigStatus | null, chain: RigChain | null): number | null {
+  const at = [
+    chain?.started ? chain.started * 1000 : NaN,
+    status?.calibrated_at ? Date.parse(status.calibrated_at) : NaN,
+    status?.last_check?.at ? Date.parse(status.last_check.at) : NaN,
+  ].filter((t) => Number.isFinite(t));
+  return at.length ? Math.max(...at) : null;
+}
+
+/** Ticks made before the tower last went on the plate (from this page or any other): the hand's
+ * list starts again. */
+export function prepStale(p: Prep, lastEvent: number | null): boolean {
+  return p.since !== null && lastEvent !== null && lastEvent > p.since;
+}
 
 /** What is left to tick before Start. */
 export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
@@ -191,11 +377,25 @@ export interface ChainProgress {
   poses: { taken: number; total: number } | null; // the run of the step running
 }
 
+/** A hand run's blocks of poses (the measurement's, then the poses that check it). */
+function poseBlocks(run: HandRun | null) {
+  return run?.progress?.steps.filter((s) => s.poses) ?? [];
+}
+
 /** The poses of a hand run: every block's taken and total, summed. */
 export function posesOf(run: HandRun | null): { taken: number; total: number } | null {
-  const blocks = run?.progress?.steps.filter((s) => s.poses) ?? [];
+  const blocks = poseBlocks(run);
   const total = blocks.reduce((n, s) => n + (s.poses ?? 0), 0);
   return total ? { taken: blocks.reduce((n, s) => n + (s.taken ?? 0), 0), total } : null;
+}
+
+/** What a measurement takes, from its run's own blocks of poses ("72 poses, then 25 to check
+ * them"); before its run has listed them, in words. */
+export function measurePlan(run: HandRun | null): string {
+  const [first, ...rest] = poseBlocks(run).map((s) => s.poses ?? 0);
+  const turn = "at each pose the plate turns through its stops.";
+  if (!first || !posesOf(run)) return `The poses, then a few more to check them; ${turn}`;
+  return rest.length ? `${first} poses, then ${rest.join(" + ")} to check them; ${turn}` : `${first} poses; ${turn}`;
 }
 
 /** The one button's progress by step, with the time left: a run step from its poses and the run's
@@ -235,6 +435,25 @@ export function chainProgress(
   return { segments, step: running, leftS: chain.state === "running" ? Math.round(leftS) : null, poses };
 }
 
+/** A hand run's state in one word: the console not answering, a solve worker dead, the fit rising,
+ * else running fine. */
+export function handRunState(
+  run: Pick<HandRun, "dead_workers"> | null,
+  driftTone: Drift["tone"] | null,
+  answering: boolean,
+): { tone: Tone; word: string } {
+  if (!answering) return { tone: "err", word: "Console not answering" };
+  if (run?.dead_workers?.length) return { tone: "err", word: "Poses not being solved" };
+  if (driftTone === "warn") return { tone: "warn", word: "Check the cameras" };
+  return { tone: "ok", word: "Running fine" };
+}
+
+/** What to say of a one button lost to a restart of the console. */
+export function lostText(lost: ChainSeen, what: "hand" | "rig"): string {
+  const run = what === "rig" ? "the rig calibration" : `hand ${lost.hand ?? "?"}’s run`;
+  return `The console restarted during ${run} (started ${clock(lost.started)}). It did not finish. Start again.`;
+}
+
 /** "31 min", "45 s", "1 h 14 min". */
 export function duration(s: number | null | undefined): string {
   if (s === null || s === undefined) return "–";
@@ -251,6 +470,12 @@ export function durationParts(s: number | null | undefined): [string, string] {
   return m < 90 ? [String(m), "min"] : [`${Math.floor(m / 60)} h ${m % 60}`, "min"];
 }
 
+/** Seconds as m:ss, rounded first: 119.6 s is 2:00, never 1:60. */
+export function mmss(s: number): string {
+  const t = Math.max(0, Math.round(s));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
 /** A wall-clock time from epoch seconds: 19:07. */
 export function clock(epochS: number): string {
   return new Date(epochS * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -261,6 +486,20 @@ export function stopAt(stops: number[], angle: number | null | undefined, tolera
   if (angle === null || angle === undefined) return null;
   const i = stops.findIndex((s) => Math.abs(s - angle) <= tolerance);
   return i < 0 ? null : i;
+}
+
+const SWEEPS = new Set(["camera_sweep", "rotation_sweep"]);
+
+/** The plate's dial while the rig calibrates: the stop the plate is at, from its angle (during
+ * Light too); the stops done only during the two sweeps, which take a photo at each. */
+export function rigDial(chain: RigChain, stops: number[]): { current: number | null; done: number } {
+  const p = chain.progress;
+  const step = chain.steps?.find((s) => s.state === "running")?.name ?? chain.step ?? null;
+  const sweeping = !!step && SWEEPS.has(step) && !!p?.stop;
+  return {
+    current: stopAt(stops, p?.angle) ?? (sweeping ? p!.stop! - 1 : null),
+    done: sweeping ? p!.stop! - 1 : 0,
+  };
 }
 
 export interface Drift {
@@ -316,6 +555,15 @@ export function driftText(d: RunDrift | null | undefined): string {
   if (d.baseline_px === null)
     return `fit ${d.current_px?.toFixed(1) ?? "–"} px over ${d.poses} poses (a baseline after ${d.window} good ones)`;
   return `fit ${d.baseline_px.toFixed(1)} px at the start, ${d.current_px?.toFixed(1) ?? "–"} px over the last ${d.window} poses`;
+}
+
+/** A camera's trouble as the backend holds it, in one plain line: lost (until found again), its
+ * capture stale, else the last note about it; null when there is nothing to say. */
+export function cameraLine(c: CamerasState["cameras"][number] | null | undefined): string | null {
+  if (!c) return null;
+  if (c.lost) return `Lost since ${c.lost.since}: ${c.lost.why}.`;
+  if (c.stale) return `Its capture: ${c.stale}.`;
+  return c.note ? `${c.note.replace(/^./, (x) => x.toUpperCase())}.` : null;
 }
 
 /** The camera exposure as the rig config gives it (in 100 µs, 300 = 30 ms), in ms. */

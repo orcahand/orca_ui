@@ -5,7 +5,7 @@
 // per joint with the hand's accuracy before and after, writing them to the hand's board, and the
 // short camera check with the ranges written.
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/rest";
 import { useAppStore } from "../../state/appStore";
 import { isOperationActive, useOperationStore } from "../../state/operationStore";
@@ -23,7 +23,8 @@ import {
   type HandRun,
   type HandRunResults,
 } from "./api";
-import { driftText } from "./rigHandsModel";
+import { usePoll, type PollHealth } from "./rigHandsData";
+import { chainBusy, driftText } from "./rigHandsModel";
 
 const POLL_MS = 2000;
 const SWAPPED = /swapped/i; // the camera check found camera A where B should be, or the other way round
@@ -33,20 +34,12 @@ export function calibratedToday(at: string | null | undefined): boolean {
   return !!at && new Date(at).toDateString() === new Date().toDateString();
 }
 
-/** The hand run, polled while `on` (every 2 s while it runs, else every 10 s). */
-export function useHandRun(on: boolean): [HandRun | null, () => void] {
+/** The hand run, polled while `on` (every 2 s while it runs, else every 10 s), one request at a time. */
+export function useHandRun(on: boolean): [HandRun | null, () => void, PollHealth] {
   const [run, setRun] = useState<HandRun | null>(null);
-  const refresh = useCallback(() => {
-    visualApi.handRun().then(setRun, () => undefined);
-  }, []);
   const running = run?.state === "running";
-  useEffect(() => {
-    if (!on) return;
-    refresh();
-    const id = window.setInterval(refresh, running ? POLL_MS : 5 * POLL_MS);
-    return () => window.clearInterval(id);
-  }, [on, running, refresh]);
-  return [run, refresh];
+  const { refresh, health } = usePoll(visualApi.handRun, { onValue: setRun, ms: running ? POLL_MS : 5 * POLL_MS, on });
+  return [run, refresh, health];
 }
 
 const minutes = (s: number | null | undefined) =>
@@ -653,18 +646,11 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
   );
 }
 
-/** The one button's state, polled while `on` (every 2 s while it runs, else every 10 s). */
-export function useHandChain(on: boolean): [HandChain | null, () => void] {
+/** The one button's state, polled while `on` (every 2 s while it runs, else every 10 s), one
+ * request at a time. */
+export function useHandChain(on: boolean): [HandChain | null, () => void, PollHealth] {
   const [chain, setChain] = useState<HandChain | null>(null);
-  const refresh = useCallback(() => {
-    visualApi.handChain().then(setChain, () => undefined);
-  }, []);
-  const running = chain?.state === "running" || (!!chain && chain.state !== "idle" && !chain.ended);
-  useEffect(() => {
-    if (!on) return;
-    refresh();
-    const id = window.setInterval(refresh, running ? POLL_MS : 5 * POLL_MS);
-    return () => window.clearInterval(id);
-  }, [on, running, refresh]);
-  return [chain, refresh];
+  const running = chainBusy(chain) || (!!chain && chain.state !== "idle" && !chain.ended);
+  const { refresh, health } = usePoll(visualApi.handChain, { onValue: setChain, ms: running ? POLL_MS : 5 * POLL_MS, on });
+  return [chain, refresh, health];
 }

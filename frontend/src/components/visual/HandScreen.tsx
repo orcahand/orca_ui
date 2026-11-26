@@ -5,8 +5,9 @@
 
 import { useEffect, useState } from "react";
 import { api } from "../../api/rest";
-import type { BoardEntry, BoardsInfo, OperationSnapshot } from "../../api/types";
+import type { BoardEntry, OperationSnapshot } from "../../api/types";
 import { useAppStore } from "../../state/appStore";
+import { loadBoards, useBoards } from "../../state/boardsStore";
 import { isOperationActive } from "../../state/operationStore";
 import { visualApi, type ChainSummary, type ErrorStats, type HandChain, type HandRun, type RigInfo, type Turntable } from "./api";
 import type { StepId } from "./instructions";
@@ -21,16 +22,23 @@ import {
   duration,
   durationParts,
   handBoards,
+  handRunState,
   MANUAL,
+  measurePlan,
+  mmss,
+  NO_PREP,
   parkedAt,
   prepLeft,
+  prepOf,
+  prepStale,
+  prepTick,
   stopAt,
   trendLine,
   verdictOf,
+  type Prep,
   type PrepId,
-  type Tone,
 } from "./rigHandsModel";
-import { Check, itemOf, Note, Pill } from "./rigHandsUi";
+import { Check, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
 
 
@@ -50,7 +58,6 @@ const RUNNING_TITLE: Record<string, string> = {
 };
 
 const short = (d: string) => d.split("/").pop() || d;
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const side = (b: BoardEntry) => (b.side === "left" ? "Left hand" : b.side === "right" ? "Right hand" : "Hand");
 
 /** The plate from above: the thumb and index side toward camera A, the little finger away. */
@@ -100,8 +107,10 @@ export function HandPrepare({
   blocked,
   rigNote,
   onStarted,
+  onStartError,
   onDebug,
   onRig,
+  rigEvent,
 }: {
   rig: RigInfo | null;
   tt: Turntable | null;
@@ -109,37 +118,48 @@ export function HandPrepare({
   blocked: string | null; // why nothing may start now (a run, an operation, the rig's own calibration)
   rigNote: string | null; // the rig wants doing first (said, not enforced)
   onStarted: () => void;
+  onStartError: (message: string) => void; // also shown once the page has turned to a chain that holds the rig
   onDebug: (step: StepId) => void;
   onRig: () => void;
+  rigEvent: number | null; // the last time the tower went on the plate (ms): ticks from before are stale
 }) {
   const status = useAppStore((s) => s.status);
   const hand = useAppStore((s) => s.handInfo?.hand ?? null);
   const handSide = useAppStore((s) => s.handInfo?.side ?? null);
   const missing = useRigMissing((s) => s.missing);
-  const [ticks, setTicks] = useState<Partial<Record<PrepId, boolean>>>(() => stored(PREP_KEY, {}));
-  const [boards, setBoards] = useState<BoardsInfo | null>(null);
+  const [prep, setPrep] = useState<Prep>(() => prepOf(stored<unknown>(PREP_KEY, null)));
+  const ticks = prep.ticks;
+  const [boards, setBoards] = useBoards();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const tick = (id: PrepId, on = true) =>
-    setTicks((t) => {
-      const next = { ...t, [id]: on };
+    setPrep((p) => {
+      const next = prepTick(p, id, on);
       store(PREP_KEY, next);
       return next;
     });
+  // The tower went on the plate since the first tick (a rig check or calibration, here or from
+  // anywhere else): the list starts again.
+  useEffect(() => {
+    if (prepStale(prep, rigEvent)) {
+      clearPrep();
+      setPrep(NO_PREP);
+    }
+  }, [prep, rigEvent]);
 
   const swap = rig?.swap_angle ?? 180;
   const atPark = !!tt?.connected && !tt.torque && parkedAt(tt.angle, swap);
   useEffect(() => {
     if (atPark && !ticks.parked) tick("parked");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atPark]);
+  }, [atPark, ticks.parked]);
 
   // The boards are probed when the hand settles (connected or gone), not on every step between.
   const settled = status?.state === "connected" || status?.state === "disconnected" ? status.state : null;
   useEffect(() => {
-    if (settled) api.boards().then(setBoards, () => setBoards(null));
+    if (settled) loadBoards().catch(() => undefined);
   }, [settled]);
   const candidates = boards?.available ? handBoards(boards.boards, rig?.rig_board.devices ?? []) : [];
   const pinned = status?.board_pinned ?? boards?.selected ?? null;
@@ -179,10 +199,11 @@ export function HandPrepare({
     try {
       await visualApi.handChainStart();
       clearPrep();
-      setTicks({});
+      setPrep(NO_PREP);
       onStarted();
     } catch (e) {
       setError((e as Error).message);
+      onStartError((e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -351,12 +372,6 @@ export function HandPrepare({
   );
 }
 
-function stateOf(run: HandRun | null, drift: ReturnType<typeof driftOf>): { tone: Tone; word: string } {
-  if (run?.dead_workers?.length) return { tone: "err", word: "Poses not being solved" };
-  if (drift?.tone === "warn") return { tone: "warn", word: "Check the cameras" };
-  return { tone: "ok", word: "Running fine" };
-}
-
 function Trend({ run }: { run: HandRun | null }) {
   const fits = run?.progress?.fits ?? [];
   const drift = run?.progress?.drift ?? null;
@@ -391,6 +406,10 @@ export function HandRunning({
   tt,
   op,
   onStop,
+  stopping,
+  error,
+  answering,
+  lastOk,
 }: {
   chain: HandChain;
   run: HandRun | null;
@@ -398,19 +417,25 @@ export function HandRunning({
   tt: Turntable | null;
   op: OperationSnapshot | null;
   onStop: () => void;
+  stopping: boolean; // Stop is on its way, or the chain is stopping
+  error: string | null; // Stop's or Start's
+  answering: boolean; // the console answers its polls
+  lastOk: number | null; // when it last did (ms)
 }) {
   const [, setNow] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setNow((n) => n + 1), 5000);
     return () => window.clearInterval(id);
   }, []);
-  const now = Date.now() / 1000;
+  // Not answering: everything as it was at the last answer, and no time left (it isn't known).
+  const now = !answering && lastOk ? lastOk / 1000 : Date.now() / 1000;
   const mine = run && run.hand === chain.hand && run.state === "running" ? run : null;
   const active = isOperationActive(op) ? op : null;
-  const p = chainProgress(chain, mine, active, now);
+  const progress = chainProgress(chain, mine, active, now);
+  const p = answering ? progress : { ...progress, leftS: null };
   const left = durationParts(p.leftS);
   const drift = driftOf(mine?.progress?.drift);
-  const state = stateOf(mine, drift);
+  const state = handRunState(mine, drift?.tone ?? null, answering);
   const stops = rig?.stops ?? [];
   const at = stopAt(stops, tt?.angle);
   const step = p.step?.name ?? null;
@@ -424,7 +449,8 @@ export function HandRunning({
           ? "Every finger joint found its stops."
           : "Every joint driven to its stops.";
     if (name === "measure" || name === "check") {
-      const n = name === "check" ? "6 poses with the ranges now on the board, about 5 min." : "72 poses, then 25 to check them; at each pose the plate turns through its stops.";
+      const measuring = mine && (mine.kind ?? "measure") === "measure" ? mine : null;
+      const n = name === "check" ? "6 poses with the ranges now on the board, about 5 min." : measurePlan(measuring);
       if (s.state === "running" && p.poses)
         return (
           <>
@@ -448,7 +474,7 @@ export function HandRunning({
             Hand <span className="rh-num">{chain.hand}</span>
             {chain.started ? ` · started ${clock(chain.started)}` : ""}
           </p>
-          <h2 className="rh-title">{step ? RUNNING_TITLE[step] : chain.state === "running" ? "Starting…" : "Finishing…"}</h2>
+          <h2 className="rh-title">{chain.state === "stopping" ? "Stopping…" : step ? RUNNING_TITLE[step] : chain.state === "running" ? "Starting…" : "Finishing…"}</h2>
           <div className="rh-state">
             <Pill tone={state.tone}>{state.word}</Pill>
           </div>
@@ -509,6 +535,7 @@ export function HandRunning({
             </Check>
           ))}
         </ol>
+        {!answering && <NotAnswering lastOk={lastOk} />}
         {drift && (
           <Note tone={drift.tone === "idle" ? "idle" : drift.tone} icon="≈">
             <b>{drift.title}:</b> <span className="rh-num">{drift.text}</span>
@@ -518,11 +545,12 @@ export function HandRunning({
           <Note tone="err">A solve worker died: the poses are not being solved. Stop the run and tell Diego.</Note>
         )}
         <div className="rh-actions">
-          <button className="btn btn-stop" onClick={onStop}>
-            ■ Stop the run
+          <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
+            {stopping ? "Stopping…" : "■ Stop the run"}
           </button>
           <span className="rh-hint">It can’t be resumed: Start begins a new one. You can close this page, but keep the console app open.</span>
         </div>
+        {error && <Note tone="err">{error}</Note>}
       </div>
       <div className="rh-camcol">
         <LiveCameras

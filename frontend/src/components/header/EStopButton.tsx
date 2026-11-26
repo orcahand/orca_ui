@@ -20,6 +20,11 @@ export function EStopButton() {
         .map(([key, value]) => `${key}=${String(value)}`)
         .join(' ')
       useEventLogStore.getState().pushEvent('operation', `E-STOP: ${summary}`)
+      // The rig's one button (Rig & hands) ends too: say so in words, not only as a key.
+      if (report.rig_chain_stopped)
+        useEventLogStore
+          .getState()
+          .pushEvent('operation', 'E-STOP stopped the rig calibration (Setup › Rig & hands).')
     } catch (error) {
       setError(String((error as Error).message ?? error))
     }

@@ -2,9 +2,14 @@
 // as the step pages last turned it (the same stored turn), with its letter, a live mark and an
 // optional line over the bottom of the image. No overlay: the debug steps draw the model.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePageVisible } from "../common/usePageVisible";
+import { visualApi, type CamerasState } from "./api";
 import { useCameraFeeds, type CameraFeed } from "./backendCamera";
+import { usePoll } from "./rigHandsData";
+import { cameraLine } from "./rigHandsModel";
+
+const CAMERAS_MS = 5000;
 
 const ROTATIONS_KEY = "orca-ui.visual-calibration.rotations"; // per camera (VisualCalibrationView.tsx)
 const ROTATION_KEY = "orca-ui.visual-calibration.rotation"; // the single turn of before
@@ -70,11 +75,15 @@ export function LiveCameras({
 }) {
   const visible = usePageVisible();
   const { feeds, sizes, errors } = useCameraFeeds(cameras, on && visible);
+  // What the backend says of each camera (lost, stale, found again), as a line under it.
+  const [held, setHeld] = useState<CamerasState | null>(null);
+  usePoll(visualApi.cameras, { onValue: setHeld, ms: CAMERAS_MS, on: on && visible && cameras.length > 0 });
   if (!cameras.length) return null;
   return (
     <div className="rh-cams">
       {cameras.map((c) => {
         const live = !!feeds[c] && !!sizes[c] && !errors[c];
+        const line = cameraLine(held?.cameras.find((x) => x.name === c));
         return (
           <figure key={c} className="rh-cam">
             <div className="rh-cam-view">
@@ -90,6 +99,7 @@ export function LiveCameras({
             </div>
             <figcaption className="rh-cam-cap">
               {caption ? caption(c) : `Camera ${c.toUpperCase()}, ${CAMERA_PLACE[c] ?? ""}`}
+              {line && <span className="rh-cam-note">{line}</span>}
             </figcaption>
           </figure>
         );
