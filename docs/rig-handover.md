@@ -20,8 +20,9 @@ then one button, "Calibrate, measure, write, check" (`/api/visual-calibration/ha
 `orca_ui/hand/hand_chain.py`): the console's calibrate operation, the hand run, the board_write
 operation and the camera check (`run_hand --check`), in that order, then a window with the results.
 A failed step ends the chain, saying which and why; Stop and E-STOP end it with its running step (a
-board write already writing is left to end, about a second, and the window says what it did), and
-one pressed while the button is starting refuses the start. Every step works on the hand the chain
+board write already writing is left to end, about a second, and the window says what it did; one
+still starting is stopped before it lets go of the port, writing nothing), and one pressed while the
+button is starting refuses the start. Every step works on the hand the chain
 was started for: another hand connected ends the chain, torque off, and its board is not written.
 The motor calibration must calibrate every finger joint. A hand passes only with every joint
 measured and its board written: joints not measured set it aside; a write skipped (no firmware

@@ -416,6 +416,38 @@ def test_stop_during_the_board_write_lets_it_end_and_says_what_it_did(console, m
     assert "The board write had begun and was left to end: the board was written and read back as written." in s["next"]
 
 
+def test_a_stop_while_the_board_write_is_starting_stops_it_before_it_writes(console, monkeypatch, tmp_path):
+    from orca_ui.hand.operations.board_write import BoardWriteOperation
+    visual = console.app.state.visual
+    manager = console.app.state.service.operation_manager
+    pushed = _board(console, monkeypatch, tmp_path)
+    _runs(console, missing=False)
+    start, stop, run, stopped = manager.start, manager.stop, BoardWriteOperation.run, threading.Event()
+
+    def starting(kind, params=None):               # the Stop lands while the write is being started
+        if kind == "board_write":
+            visual.hand_chain.stop("stopped")
+        return start(kind, params)
+
+    def stopping(*a, **kw):
+        out = stop(*a, **kw)
+        if out:                                    # an operation was stopped: the write
+            stopped.set()
+        return out
+
+    def held(self, ctx):                           # the write's thread waits for the chain's stop
+        stopped.wait(3)
+        return run(self, ctx)
+    monkeypatch.setattr(manager, "start", starting)
+    monkeypatch.setattr(manager, "stop", stopping)
+    monkeypatch.setattr(BoardWriteOperation, "run", held)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("stopped", "write")
+    assert pushed == [], "stopped before it let go of the port: nothing written"
+    assert end["steps"][2]["result"] == {"written": False, "reason": "stopped before the write began"}
+
+
 def test_stop_while_an_operation_start_is_refused_is_a_stop_not_a_failure(console, monkeypatch):
     from orca_ui.hand.service import ServiceError
     visual = console.app.state.visual

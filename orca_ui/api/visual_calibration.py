@@ -1339,8 +1339,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def chain_operation(chain, kind: str, params: dict) -> dict:
         """Start operation `kind` and wait for it to end: its result, or StepFailed / ChainStopped. A
-        Stop or E-STOP ends it (a board write, short and with the torque off, is left to end, keeping
-        what it did); the console's own Stop of the operation ends the chain as its Stop does."""
+        Stop or E-STOP ends it, also one that lands while it is being started (a board write stops
+        only before it lets go of the port; one under way, short and with the torque off, is left to
+        end, keeping what it did); the console's own Stop of the operation ends the chain as its Stop does."""
         from orca_ui.hand.hand_chain import ChainStopped, StepFailed
         from orca_ui.hand.service import ServiceError
         manager = hand["service"].operation_manager
@@ -1366,10 +1367,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             chain.wait(ended, kind)
         except ChainStopped as e:
             why = str(e)
+            if snap() is not None:                 # ours, even one still starting when the stop came
+                manager.stop(estop=why == "e-stop")   # a write honours it only before it lets go of the port
             if kind != "board_write":
-                manager.stop(estop=why == "e-stop")
                 raise
-            t0 = time.monotonic()                  # not stop-aware: the write ends by itself
+            t0 = time.monotonic()                  # a write under way ends by itself, with its real result
             while not ended() and time.monotonic() - t0 < BOARD_WRITE_END_S:
                 time.sleep(0.2)
             got = snap() or {}
