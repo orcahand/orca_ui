@@ -106,7 +106,7 @@ def test_a_stop_says_stopping_at_once_and_the_end_comes_with_its_summary():
     st = chain.status()
     assert (st["state"], st["summary"], st["ended"]) == ("stopping", None, None), "not published before its summary"
     ending.set()
-    assert _wait_for(lambda: not chain.alive())
+    assert chain.join(5)
     st = chain.status()
     assert (st["state"], st["stopped"], st["summary"]) == ("stopped", "stopped", {"verdict": "stopped"}) and st["ended"]
 

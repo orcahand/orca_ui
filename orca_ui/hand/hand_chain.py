@@ -119,6 +119,13 @@ class HandChain:
     def stopped(self) -> str | None:
         return self._why if self._stop.is_set() else None
 
+    def join(self, timeout: float | None = None) -> bool:
+        """Wait until the chain's thread ended (its step, on_end, the summary); True if it has."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+        return not self.alive()
+
     def check_stop(self) -> None:
         if self._stop.is_set():
             raise ChainStopped(self._why or "stopped")

@@ -555,3 +555,24 @@ def test_a_refused_rig_calibration_start_never_stops_the_hand_chain_s_measure(co
             visual.rig_starting.release()
     assert _wait_for(lambda: chain.status()["ended"] is not None, timeout=30)
 
+
+def test_shutdown_waits_for_the_rig_chain_s_step_under_way(monkeypatch):
+    """The console shutting down stops the rig chain and waits for its thread: a step under way that
+    cannot be cut (a save) completes before the console is gone, and none starts after it."""
+    monkeypatch.setenv("ORCA_RIG_AUTODETECT", "0")
+    done, entered = [], threading.Event()
+
+    def saving(chain):
+        entered.set()
+        time.sleep(0.5)                            # writing its files: not stopped half-way
+        done.append("cameras")
+        return {}
+    with _console() as c:
+        visual = c.app.state.visual
+        monkeypatch.setitem(visual.rig_chain.steps, "cameras", saving)
+        monkeypatch.setitem(visual.rig_chain.steps, "light", lambda chain: done.append("light"))
+        assert c.post(f"{RC}/start").status_code == 200
+        assert entered.wait(10)
+    assert done == ["cameras"] and not visual.rig_chain.alive()
+    end = visual.rig_chain.status()
+    assert (end["state"], end["stopped"]) == ("stopped", "the console shut down") and end["summary"]

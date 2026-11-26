@@ -2241,6 +2241,15 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     from orca_ui.hand.hand_chain import HandChain
     router.stop_rig_chain = lambda why="stopped": rig_run["chain"].stop(why)   # E-STOP, shutdown: True if it ran
+
+    def join_chains(timeout: float) -> bool:
+        """Shutdown, after their stop: wait for both one buttons' threads (a save under way completes;
+        after a stop none starts). True if both ended within `timeout` s."""
+        deadline = time.monotonic() + timeout
+        chains = [c for c in (rig_run["chain"], measure.get("chain")) if c is not None]
+        return all(c.join(max(deadline - time.monotonic(), 0.0)) for c in chains)
+
+    router.join_chains = join_chains
     rig_run["chain"] = router.rig_chain = HandChain(
         {"cameras": rig_cameras_step, "light": rig_light_step,
          "camera_sweep": lambda chain: rig_sweep(chain, "camera"),

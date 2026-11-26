@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from orca_ui.settings import UiSettings
 from orca_ui.streaming import topics as T
 from orca_ui.streaming.hub import StreamHub
 
+logger = logging.getLogger(__name__)
 WEBUI_DIR = os.path.join(os.path.dirname(__file__), "webui")
 
 
@@ -63,6 +65,9 @@ def create_app(settings: UiSettings) -> FastAPI:
                 teleop.shutdown()
             visual.stop_rig_chain("the console shut down")
             visual.stop_hand_run("the console shut down")
+            # Their steps end at their next look; a save under way completes, none starts after the stop.
+            if not visual.join_chains(timeout=15.0):
+                logger.warning("a one button was still running 15 s after the shutdown's stop")
             operations.shutdown()
             telemetry.stop()
             service.stop()
