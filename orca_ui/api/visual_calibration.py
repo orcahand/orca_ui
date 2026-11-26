@@ -18,7 +18,9 @@ Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 operation) and what the board held when last read. ``/hand-chain`` is the assemblers' one button:
 calibrate, measure, write, check in order, each the step above (orca_ui.hand.hand_chain), and what
 came of it for the pop-up at its end. ``/doctor`` runs orca_core's rig doctor
-(visual_calibration.doctor: what this computer has for the rig).
+(visual_calibration.doctor: what this computer has for the rig). ``/rig-check`` is the quick rig
+check (visual_calibration.rig_check: the tower in one still per camera against the rig calibration,
+kept in the rig's folder) and the page's status line (the calibration's age, the last check).
 Sessions live in the rig's folder, ``<ORCA_HOME>/rigs/<rig id>/sessions/<id>/``,
 beside its calibrations (visual_calibration.session, visual_calibration.rig_home); the rig id
 comes from the board the watcher found, else from the USB serial turntable.yaml pins. The
@@ -752,6 +754,48 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         vc()
         from visual_calibration.status import calibration_status
         return {**calibration_status(rig_config(), sessions_dir()), "turntable": turntable_state()}
+
+    # ---- the quick rig check (visual_calibration.rig_check): the tower in one still per camera
+    def still_rig() -> None:
+        """The quick check waits while the rig works: a hand run, the one button, a sweep (the plate
+        held between its stops) or the plate turning; its two stills must show one plate, at rest."""
+        idle_rig()
+        chain = measure.get("chain")
+        if chain is not None and chain.alive():
+            raise HTTPException(409, "the one button is running on the rig: check the rig once it has ended")
+        if table.get("moving") or time.monotonic() < table.get("hold_until", 0.0):
+            raise HTTPException(409, "a sweep is turning the plate: check the rig once it has ended")
+
+    @router.get("/rig-check")
+    def rig_check_state() -> dict:
+        """The page's status line (rig_check.status_line): when the rig was calibrated, when that is
+        due again, the last quick check (`last_check`, None before one), whether thresholds are on."""
+        vc()
+        from visual_calibration import rig_check
+        return _plain(rig_check.status_line(rig_config()))
+
+    @router.post("/rig-check", dependencies=[Depends(still_rig)])
+    def rig_check_run() -> dict:
+        """Check the rig: the tower on the plate, one full-resolution still per camera at the plate's
+        angle now (nothing turns; the camera preflight first if it has not passed), the tower's tiles
+        against the rig calibration (rig_check.check), kept in the rig's folder. The status line with
+        `check` the new result; 409 when it cannot run (no tower in view, the rig not calibrated)."""
+        vc()
+        from visual_calibration import rig_check
+        from visual_calibration.rig_config import RigConfigError
+        r, detector = rig_config(), preview_detector()
+
+        def take(cams) -> dict:
+            if not cams.ok:
+                cams.preflight(detector, write=True)
+            return cams.stills(after=time.monotonic())
+        frames = camera_call(take)
+        try:
+            record = rig_check.check_frames(r, frames, detector)
+            rig_check.save(r, record)
+        except (rig_check.RigCheckError, RigConfigError) as e:
+            raise HTTPException(409, str(e)) from e
+        return _plain({**rig_check.status_line(r), "check": record})
 
     @router.get("/twin")
     def twin() -> dict:

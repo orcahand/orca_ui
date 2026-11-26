@@ -281,7 +281,7 @@ def test_stop_ends_the_run_and_the_rig_steps_wait_for_it(client):
     hand_run = client.app.state.visual.hand_run
     hand_run.start("ser-0001", command=SLEEPER)
     pid = hand_run.status()["pid"]
-    for path in ("/sessions", "/turntable/park", "/turntable/calibrate", "/live-fit/reset"):
+    for path in ("/sessions", "/turntable/park", "/turntable/calibrate", "/live-fit/reset", "/rig-check"):
         r = client.post(VC + path, json={})
         assert r.status_code == 409 and "hand run is measuring" in r.json()["detail"], path
     run = client.post(f"{VC}/hand-run/stop").json()
