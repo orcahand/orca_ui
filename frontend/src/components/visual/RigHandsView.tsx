@@ -15,7 +15,7 @@ import { STEPS, type StepId } from "./instructions";
 import { useHandChain, useHandRun } from "./MeasureJointRanges";
 import { useRigMissing } from "./missing";
 import { clearPrep, store, stored, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
-import { chainBusy, handStation, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
+import { chainBusy, consoleAnswering, handStation, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
 import { Pill } from "./rigHandsUi";
 import { RigScreen } from "./RigScreen";
 import { VisualCalibrationView } from "./VisualCalibrationView";
@@ -81,8 +81,13 @@ export function RigHandsView() {
   const rigStatus = useRigStatus();
   const { status } = rigStatus;
   const rigChain = useRigChain(visible);
-  const [chain, refreshChain] = useHandChain(visible);
-  const [run, refreshRun] = useHandRun(visible);
+  const [chain, refreshChain, chainHealth] = useHandChain(visible);
+  const [run, refreshRun, runHealth] = useHandRun(visible);
+  // Two polls in a row unanswered, or the live link down: a run's view says so and stops its clock.
+  const wsConnected = useAppStore((s) => s.wsConnected);
+  const handAnswering = consoleAnswering(wsConnected, chainHealth.misses, runHealth.misses);
+  const handLastOk = chainHealth.lastOk;
+  const rigAnswering = consoleAnswering(wsConnected, rigChain.health.misses);
   const [screen, setScreen] = useState<Screen | null>(null);
   const [debugStep, setDebugStep] = useState<StepId | null>(null);
   const [drawer, setDrawer] = useState(false);
@@ -141,13 +146,18 @@ export function RigHandsView() {
     handRunning || run?.state === "running"
       ? "A hand is being measured on the rig: check or calibrate the rig once that has ended."
       : null;
-  const rig1 = rigStation(status, rigChain.chain, run?.state === "running" ? run.progress?.drift : null);
+  const rig1 = rigStation(status, rigChain.chain, run?.state === "running" ? run.progress?.drift : null, new Date(), {
+    answering: rigAnswering,
+    lastOk: rigChain.health.lastOk,
+  });
   const hand2: Station = handStation({
     chain,
     run,
     op: isOperationActive(op) ? op : null,
     verdict: verdictShown ? summary : null,
     now: Date.now() / 1000,
+    answering: handAnswering,
+    lastOk: handLastOk,
   });
 
   const [stopping, setStopping] = useState(false);
@@ -250,6 +260,8 @@ export function RigHandsView() {
             rigBusy={rigBusy}
             chain={rigChain.chain}
             chainAvailable={rigChain.available}
+            answering={rigAnswering}
+            lastOk={rigChain.health.lastOk}
             refreshChain={() => {
               rigChain.refresh();
               rigStatus.refresh();
@@ -272,6 +284,8 @@ export function RigHandsView() {
             onStop={stopChain}
             stopping={stopping || chain.state === "stopping"}
             error={handError}
+            answering={handAnswering}
+            lastOk={handLastOk}
           />
         ) : verdictShown && chain ? (
           <Verdict

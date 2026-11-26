@@ -22,6 +22,7 @@ import {
   duration,
   durationParts,
   handBoards,
+  handRunState,
   MANUAL,
   mmss,
   parkedAt,
@@ -30,9 +31,8 @@ import {
   trendLine,
   verdictOf,
   type PrepId,
-  type Tone,
 } from "./rigHandsModel";
-import { Check, itemOf, Note, Pill } from "./rigHandsUi";
+import { Check, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
 
 
@@ -355,12 +355,6 @@ export function HandPrepare({
   );
 }
 
-function stateOf(run: HandRun | null, drift: ReturnType<typeof driftOf>): { tone: Tone; word: string } {
-  if (run?.dead_workers?.length) return { tone: "err", word: "Poses not being solved" };
-  if (drift?.tone === "warn") return { tone: "warn", word: "Check the cameras" };
-  return { tone: "ok", word: "Running fine" };
-}
-
 function Trend({ run }: { run: HandRun | null }) {
   const fits = run?.progress?.fits ?? [];
   const drift = run?.progress?.drift ?? null;
@@ -397,6 +391,8 @@ export function HandRunning({
   onStop,
   stopping,
   error,
+  answering,
+  lastOk,
 }: {
   chain: HandChain;
   run: HandRun | null;
@@ -406,19 +402,23 @@ export function HandRunning({
   onStop: () => void;
   stopping: boolean; // Stop is on its way, or the chain is stopping
   error: string | null; // Stop's or Start's
+  answering: boolean; // the console answers its polls
+  lastOk: number | null; // when it last did (ms)
 }) {
   const [, setNow] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setNow((n) => n + 1), 5000);
     return () => window.clearInterval(id);
   }, []);
-  const now = Date.now() / 1000;
+  // Not answering: everything as it was at the last answer, and no time left (it isn't known).
+  const now = !answering && lastOk ? lastOk / 1000 : Date.now() / 1000;
   const mine = run && run.hand === chain.hand && run.state === "running" ? run : null;
   const active = isOperationActive(op) ? op : null;
-  const p = chainProgress(chain, mine, active, now);
+  const progress = chainProgress(chain, mine, active, now);
+  const p = answering ? progress : { ...progress, leftS: null };
   const left = durationParts(p.leftS);
   const drift = driftOf(mine?.progress?.drift);
-  const state = stateOf(mine, drift);
+  const state = handRunState(mine, drift?.tone ?? null, answering);
   const stops = rig?.stops ?? [];
   const at = stopAt(stops, tt?.angle);
   const step = p.step?.name ?? null;
@@ -517,6 +517,7 @@ export function HandRunning({
             </Check>
           ))}
         </ol>
+        {!answering && <NotAnswering lastOk={lastOk} />}
         {drift && (
           <Note tone={drift.tone === "idle" ? "idle" : drift.tone} icon="≈">
             <b>{drift.title}:</b> <span className="rh-num">{drift.text}</span>

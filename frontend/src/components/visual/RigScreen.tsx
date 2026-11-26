@@ -24,7 +24,7 @@ import {
   when,
   whenDay,
 } from "./rigHandsModel";
-import { Check, Fact, FitGauge, itemOf, Note } from "./rigHandsUi";
+import { Check, Fact, FitGauge, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
 
 
@@ -85,15 +85,19 @@ function RigRunning({
   onStop,
   stopping,
   error,
+  answering,
+  lastOk,
 }: {
   chain: RigChain;
   rig: RigInfo | null;
   onStop: () => void;
   stopping: boolean; // Stop is on its way, or the chain is stopping
   error: string | null; // Stop's, Start's or the quick check's
+  answering: boolean; // the console answers its polls
+  lastOk: number | null; // when it last did (ms)
 }) {
   const p = chain.progress;
-  const now = Date.now() / 1000;
+  const now = !answering && lastOk ? lastOk / 1000 : Date.now() / 1000; // the clocks stop with the answers
   const stops = rig?.stops ?? [];
   const dial = rigDial(chain, stops);
   return (
@@ -103,6 +107,11 @@ function RigRunning({
           <p className="rh-kicker">Tower on the plate</p>
           <h2 className="rh-title">{chain.state === "stopping" ? "Stopping the rig calibration…" : "Calibrating the rig"}</h2>
           <p className="rh-lead">Keep clear of the plate and don’t touch the cameras.</p>
+          {!answering && (
+            <div className="rh-state">
+              <Pill tone="err">Console not answering</Pill>
+            </div>
+          )}
         </div>
         <ol className="rh-checklist">
           {(chain.steps ?? []).map((s, i) => (
@@ -134,6 +143,7 @@ function RigRunning({
           </button>
           <span className="rh-hint">E-STOP (top right) stops the plate at once.</span>
         </div>
+        {!answering && <NotAnswering lastOk={lastOk} />}
         {error && <Note tone="err">{error}</Note>}
       </div>
       <div className="rh-camcol">
@@ -284,6 +294,8 @@ export function RigScreen({
   rigBusy,
   chain,
   chainAvailable,
+  answering,
+  lastOk,
   refreshChain,
   seen,
   onSeen,
@@ -299,6 +311,8 @@ export function RigScreen({
   rigBusy: string | null; // why the rig can't be checked or calibrated now (a hand on it)
   chain: RigChain | null;
   chainAvailable: boolean | null;
+  answering: boolean; // the console answers the rig chain's polls
+  lastOk: number | null; // when it last did (ms)
   refreshChain: () => void;
   seen: number | null; // the rig calibration whose result was closed
   onSeen: (started: number | null) => void;
@@ -347,6 +361,8 @@ export function RigScreen({
         onStop={stop}
         stopping={stopping || chain.state === "stopping"}
         error={error ?? checkError}
+        answering={answering}
+        lastOk={lastOk}
       />
     );
   if (chain?.ended && chain.started !== seen && chain.state !== "idle")

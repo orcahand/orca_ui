@@ -156,13 +156,29 @@ export function when(iso: string | null | undefined, now = new Date()): string {
   return `${whenDay(iso, now)} ${new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
+/** Polls in a row unanswered before the console counts as not answering. */
+export const MISSES_DOWN = 2;
+
+/** Whether the console answers: its live link is up and no poll has gone MISSES_DOWN unanswered. */
+export function consoleAnswering(wsConnected: boolean, ...misses: number[]): boolean {
+  return wsConnected && misses.every((m) => m < MISSES_DOWN);
+}
+
+/** What a station says while a run goes on and the console doesn't answer: no time left, only
+ * when it last answered (`lastOk`: ms). */
+function notAnswering(lastOk: number | null): Station {
+  return { tone: "err", word: "Console not answering", meta: lastOk ? `last answer ${clock(lastOk / 1000)}` : "" };
+}
+
 /** The rig's tile in the station bar. */
 export function rigStation(
   status: RigStatus | null,
   chain: RigChain | null,
   drift: RunDrift | null | undefined,
   now = new Date(),
+  answer: { answering: boolean; lastOk: number | null } = { answering: true, lastOk: null },
 ): Station {
+  if (chainBusy(chain) && !answer.answering) return notAnswering(answer.lastOk);
   if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: chain.stopped ?? "" };
   if (chain?.state === "running") {
     const step = chain.steps?.find((s) => s.state === "running");
@@ -200,14 +216,19 @@ export function handStation({
   op,
   verdict,
   now,
+  answering = true,
+  lastOk = null,
 }: {
   chain: HandChain | null;
   run: HandRun | null;
   op: Pick<OperationSnapshot, "kind" | "progress"> | null;
   verdict: ChainSummary | null;
   now: number;
+  answering?: boolean;
+  lastOk?: number | null; // ms
 }): Station {
   const running = run?.state === "running" ? run : null;
+  if ((chainBusy(chain) || running) && !answering) return notAnswering(lastOk);
   if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: [`hand ${chain.hand}`, chain.stopped].filter(Boolean).join(" · ") };
   if (chain && chain.state !== "idle" && !chain.ended) {
     const p = chainProgress(chain, running, op, now);
@@ -323,6 +344,19 @@ export function chainProgress(
     return { name: s.name, label: s.label, state: s.state, frac: Math.max(0, Math.min(1, frac)), minutes };
   });
   return { segments, step: running, leftS: chain.state === "running" ? Math.round(leftS) : null, poses };
+}
+
+/** A hand run's state in one word: the console not answering, a solve worker dead, the fit rising,
+ * else running fine. */
+export function handRunState(
+  run: Pick<HandRun, "dead_workers"> | null,
+  driftTone: Drift["tone"] | null,
+  answering: boolean,
+): { tone: Tone; word: string } {
+  if (!answering) return { tone: "err", word: "Console not answering" };
+  if (run?.dead_workers?.length) return { tone: "err", word: "Poses not being solved" };
+  if (driftTone === "warn") return { tone: "warn", word: "Check the cameras" };
+  return { tone: "ok", word: "Running fine" };
 }
 
 /** "31 min", "45 s", "1 h 14 min". */

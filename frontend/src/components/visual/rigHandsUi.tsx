@@ -83,6 +83,18 @@ export function Note({
   );
 }
 
+/** A run goes on and the console does not answer: what shows is from its last answer. */
+export function NotAnswering({ lastOk }: { lastOk: number | null }) {
+  const at = lastOk ? new Date(lastOk).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
+  return (
+    <Note tone="err">
+      <b>Console not answering{at ? ` since ${at}` : ""}.</b> What shows here is from its last answer, and the time left is
+      not known. The run may still be going: keep the console app open. This page picks it up again when the console
+      answers.
+    </Note>
+  );
+}
+
 const SCALE = 2.5; // px across the gauge
 
 /** The fit against the save gate: good, usable, blocked. */

@@ -7,8 +7,10 @@ import { test } from 'node:test'
 import {
   chainBusy,
   chainProgress,
+  consoleAnswering,
   gateOf,
   handBoards,
+  handRunState,
   handStation,
   mmss,
   opensOn,
@@ -231,4 +233,19 @@ test('a chain that is stopping still holds the rig: the page stays on it and say
   assert.equal(opensOn({ status: status(), hand: null, rig: { state: 'stopping' }, run: null, handSeen: null }), 'rig')
   assert.equal(handStation({ chain: stopping, run: null, op: null, verdict: null, now: 1000 }).word, 'Stopping')
   assert.equal(rigStation(status(), { state: 'stopping', stopped: 'e-stop' }, null).word, 'Stopping')
+})
+
+test('a console that stops answering reads so, not Running fine, and the time left goes', () => {
+  assert.equal(consoleAnswering(true, 0, 1), true)
+  assert.equal(consoleAnswering(true, 0, 2), false) // two polls in a row unanswered
+  assert.equal(consoleAnswering(false, 0, 0), false) // the live link down
+  assert.equal(handRunState({ dead_workers: [] }, 'ok', true).word, 'Running fine')
+  assert.equal(handRunState({ dead_workers: [] }, 'ok', false).word, 'Console not answering')
+  assert.equal(handRunState({ dead_workers: ['w1.log'] }, null, true).tone, 'err')
+  const chain = { state: 'running', hand: 'ser-2161', steps: [{ name: 'measure', label: 'Measure', state: 'running', started: 0 }] }
+  const down = handStation({ chain, run: null, op: null, verdict: null, now: 100, answering: false, lastOk: null })
+  assert.equal(down.word, 'Console not answering')
+  assert.doesNotMatch(down.meta, /left/)
+  assert.equal(rigStation(status(), { state: 'running', steps: [] }, null, new Date(), { answering: false, lastOk: null }).word, 'Console not answering')
+  assert.equal(rigStation(status(), { state: 'idle' }, null, new Date(), { answering: false, lastOk: null }).word, 'Ready') // nothing runs: nothing to say
 })
