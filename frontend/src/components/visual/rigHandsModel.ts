@@ -358,6 +358,13 @@ export function parkedAt(angle: number | null | undefined, swap: number, toleran
   return angle !== null && angle !== undefined && Math.abs(angle - swap) <= tolerance;
 }
 
+/** What the page says where it shows the plate once an E-STOP latched it (GET /turntable's
+ * `estopped`), or null: a run's moves stay refused until the operator starts or moves it. */
+export const PLATE_ESTOP_NOTE = "E-STOP active — the next start or manual move clears it";
+export function plateEstopNote(t: { estopped?: boolean } | null | undefined): string | null {
+  return t?.estopped ? PLATE_ESTOP_NOTE : null;
+}
+
 /** Minutes each of the one button's steps takes, about (the run's own estimate replaces measure's). */
 export const CHAIN_MINUTES: Record<string, number> = { calibrate: 4, measure: 65, write: 1, check: 5 };
 export const CHAIN_TOTAL_MIN = Object.values(CHAIN_MINUTES).reduce((a, b) => a + b, 0);

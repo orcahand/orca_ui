@@ -22,6 +22,7 @@ import {
   mmss,
   opensOn,
   parkedAt,
+  plateEstopNote,
   prepLeft,
   prepOf,
   prepStale,
@@ -363,4 +364,26 @@ test('the debug drawer\'s Tab goes round it and the header\'s E-STOP, never lock
   const src = readFileSync(new URL('../src/components/visual/DebugDrawer.tsx', import.meta.url), 'utf8')
   assert.match(src, /\.btn-estop/)
   assert.doesNotMatch(src, /aria-modal="true"/) // the header outside it stays live
+})
+
+test('after E-STOP the plate says so, and only the operator\'s own clicks clear its latch', () => {
+  // E-STOP latches the plate: a run's or a loop's moves are refused until a start or a manual
+  // move, home, park or connect on the page (operator: true) clears it.
+  assert.equal(plateEstopNote({ estopped: true }), 'E-STOP active — the next start or manual move clears it')
+  assert.equal(plateEstopNote({ estopped: false }), null)
+  assert.equal(plateEstopNote(null), null)
+  const read = (f) => readFileSync(new URL(`../src/components/${f}`, import.meta.url), 'utf8')
+  const api = read('visual/api.ts')
+  for (const [name, body] of [['connect', 'torque, operator'], ['home', 'hold, operator'], ['move', 'angle, hold, operator'], ['park', 'operator']])
+    assert.match(api, new RegExp(`${name}: \\([^)]*operator = false\\)[^\\n]*\\n?[^\\n]*json\\(\\{ ${body} \\}\\)`), name)
+  const panel = read('rig/RigPanel.tsx')
+  assert.match(panel, /visualApi\.move\(a, false, true\)/)
+  assert.match(panel, /visualApi\.park\(true\)/)
+  assert.match(panel, /visualApi\.home\(false, true\)/)
+  assert.match(panel, /plateEstopNote\(t\)/)
+  const view = read('visual/VisualCalibrationView.tsx')
+  assert.match(view, /visualApi\.home\(true, true\)/)                       // the sweep's click
+  assert.match(view, /setTt\(await visualApi\.move\(stop, true\)\);\n\s+s = await shoot/)   // its loop: never
+  assert.match(view, /prev\.estopped === next\.estopped/)
+  assert.doesNotMatch(read('visual/RigHandsView.tsx'), /visualApi\.connect\([^)]*true/)   // an effect's connect
 })

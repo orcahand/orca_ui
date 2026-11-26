@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { Panel } from '../common/Panel'
 import { refreshRig, rigConnected, useRig } from '../../state/rigStore'
 import { visualApi } from '../visual/api'
+import { plateEstopNote } from '../visual/rigHandsModel'
 
 export function RigPanel() {
   const presence = useRig((s) => s.presence)
@@ -42,7 +43,7 @@ export function RigPanel() {
   const go = () => {
     const a = Number(target)
     if (!Number.isFinite(a) || a < 0 || a > travel) return setNote(`angle 0…${travel}°`)
-    void run(`to ${a}°`, () => visualApi.move(a))
+    void run(`to ${a}°`, () => visualApi.move(a, false, true))
   }
   const disabled = busy || t.busy || !connected
 
@@ -78,6 +79,7 @@ export function RigPanel() {
         </div>
         {presence.warnings.map((w) => <div key={w} className="rig-warning">{w}</div>)}
         {blocked && <div className="rig-warning">{blocked}</div>}
+        {plateEstopNote(t) && <div className="rig-warning">{plateEstopNote(t)}</div>}
         <div className="rig-row">
           <input
             className="rig-input"
@@ -93,12 +95,12 @@ export function RigPanel() {
             style={{ width: 90 }}
           />
           <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked || target === ''} onClick={go}>Go</button>
-          <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked} onClick={() => run('park', visualApi.park)}
+          <button className="btn btn-secondary" disabled={disabled || !t.homed || !!blocked} onClick={() => run('park', () => visualApi.park(true))}
             title={`To the swap angle (${swap}°), torque off after`}>
             Park / swap {swap}°
           </button>
           {!t.homed && (
-            <button className="btn btn-secondary" disabled={disabled || !!blocked} onClick={() => run('homing', () => visualApi.home())}
+            <button className="btn btn-secondary" disabled={disabled || !!blocked} onClick={() => run('homing', () => visualApi.home(false, true))}
               title="Slowly into the hard stop: that is 0°">
               Home
             </button>

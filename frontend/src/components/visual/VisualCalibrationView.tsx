@@ -69,7 +69,7 @@ import { fitOf, saveBlocks, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
 import { StopDial } from "./StopDial";
-import { chainBusy } from "./rigHandsModel";
+import { chainBusy, plateEstopNote } from "./rigHandsModel";
 import { ControlSandbox } from "./ControlSandbox";
 import { latest } from "../../state/streamStore";
 
@@ -717,6 +717,7 @@ function TurntableBar({
         <i />
         turntable{tt?.mock && !byHand ? " (simulated)" : ""} · {state}
       </span>
+      {!byHand && plateEstopNote(tt) && <span className="visual-cal-chip warn">{plateEstopNote(tt)}</span>}
       {!byHand &&
         (tt?.connected ? (
           <>
@@ -1009,6 +1010,7 @@ export function VisualCalibrationView({
         prev.connected === next.connected &&
         prev.angle === next.angle &&
         prev.torque === next.torque &&
+        prev.estopped === next.estopped &&
         prev.busy === next.busy &&
         prev.homed === next.homed
           ? prev
@@ -1166,7 +1168,7 @@ export function VisualCalibrationView({
 
   const connect = () =>
     run("connecting…", async () => {
-      setTt(await visualApi.connect());
+      setTt(await visualApi.connect(false, true));
     });
   const calibrateMotor = () =>
     run("calibrating the motor…", async () => {
@@ -1185,7 +1187,7 @@ export function VisualCalibrationView({
     run("parking for the swap…", async () => {
       if (!rig) return;
       if (!tt?.connected) setTt(await visualApi.connect());
-      setTt(await visualApi.move(rig.swap_angle));
+      setTt(await visualApi.move(rig.swap_angle, false, true));
       setTt(await visualApi.torqueOff());
       confirm("swap");
       say(
@@ -1198,7 +1200,7 @@ export function VisualCalibrationView({
       if (!tt?.connected) setTt(await visualApi.connect());
       const at = tt?.angle ?? -1;
       const next = rig.stops.find((a) => a > at + 0.5) ?? rig.stops[0];
-      setTt(await visualApi.move(next));
+      setTt(await visualApi.move(next, false, true));
       say(`at ${next}°: compare the overlay`);
     });
   // The hand's joint angles for the debug fit: live from the hand session, else zeros (and why).
@@ -1337,7 +1339,7 @@ export function VisualCalibrationView({
       let s = await visualApi.createSession(kind, false);
       setSession(kind, s);
       setNote("homing…");
-      setTt(await visualApi.home(true));
+      setTt(await visualApi.home(true, true)); // the click: the stops after it never clear an E-STOP
       for (let i = 0; i < rig.stops.length && !abort.current; i++) {
         const stop = rig.stops[i];
         setStopIdx(i);
@@ -1373,7 +1375,7 @@ export function VisualCalibrationView({
         (e: Error) => e.message,
       );
       const held = motorReady && Math.abs((tt?.angle ?? -1) - stop) > 0.5;
-      if (held) setTt(await visualApi.move(stop, true));
+      if (held) setTt(await visualApi.move(stop, true, true));
       const s = await shoot(kind, stop, session).finally(
         () => held && visualApi.torqueOff().then(setTt, () => undefined),
       );
@@ -1400,7 +1402,7 @@ export function VisualCalibrationView({
     setPicked(true);
     if (motorReady && rig)
       void run("moving…", async () => {
-        setTt(await visualApi.move(rig.stops[i]));
+        setTt(await visualApi.move(rig.stops[i], false, true));
       });
   };
 

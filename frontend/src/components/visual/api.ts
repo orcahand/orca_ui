@@ -279,6 +279,9 @@ export interface Turntable {
   calibrated: boolean; // turntable_calibration.yaml exists: motor position ↔ plate angle known
   zero_from: "homing" | "calibration" | null;
   torque?: boolean; // off after any error: the plate turns freely, its angle is kept
+  temperature_c?: number | null; // the motor's; a held move is refused above 60 °C
+  hardware_error?: string[] | null; // latched faults by name: the motor keeps its torque off
+  estopped?: boolean; // E-STOP latched the plate: the next start or manual move clears it
 }
 
 /** The motor calibration (turntable_calibration.yaml). */
@@ -706,13 +709,15 @@ export const visualApi = {
     call<{ path: string; gate?: RigGate | null; camera_settings?: string | null }>(`/sessions/${id}/apply`, { method: "POST" }),
   turntable: () => call<Turntable>("/turntable"),
   // The torque is off whenever the plate stops; hold: only a sweep's (or a capture's) stop keeps it
-  // on, and the server drops it soon if no next move comes.
-  connect: (torque = false) =>
-    call<Turntable>("/turntable/connect", json({ torque })),
+  // on, and the server drops it soon if no next move comes. operator: the operator's own click (a
+  // manual move, home, park or connect, a sweep's first request): it clears an E-STOP's latch on the
+  // plate. Never for a step a loop or an effect takes by itself: those stay refused after E-STOP.
+  connect: (torque = false, operator = false) =>
+    call<Turntable>("/turntable/connect", json({ torque, operator })),
   torqueOff: () => call<Turntable>("/turntable/torque-off", { method: "POST" }),
-  home: (hold = false) => call<Turntable>("/turntable/home", json({ hold })),
-  move: (angle: number, hold = false) =>
-    call<Turntable>("/turntable/move", json({ angle, hold })),
+  home: (hold = false, operator = false) => call<Turntable>("/turntable/home", json({ hold, operator })),
+  move: (angle: number, hold = false, operator = false) =>
+    call<Turntable>("/turntable/move", json({ angle, hold, operator })),
   calibrateMotor: () =>
     call<Turntable & { calibration: MotorCalibration }>(
       "/turntable/calibrate",
@@ -749,7 +754,7 @@ export const visualApi = {
   twin: () => call<TwinInfo>("/twin"),
   rigPresence: () => call<RigPresence>("/rig/presence"),
   rigScan: () => call<RigPresence>("/rig/scan", { method: "POST" }),
-  park: () => call<Turntable>("/turntable/park", { method: "POST" }),
+  park: (operator = false) => call<Turntable>("/turntable/park", json({ operator })),
   handRun: () => call<HandRun>("/hand-run"),
   handRunStart: (dry = false, check = false) => call<HandRun>("/hand-run/start", json({ dry, check })),
   handCheck: () =>
