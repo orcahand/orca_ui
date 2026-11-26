@@ -95,6 +95,7 @@ def create_app(settings: UiSettings) -> FastAPI:
     service.estop = estop
     visual.attach_service(service, f"http://127.0.0.1:{settings.port}")
     service.hand_run_active = visual.hand_run_active
+    service.board_write_guard = visual.board_write_guard
 
     def hand_ports() -> set[str]:
         """The hand's ports and pinned board: never probed or opened as the rig."""

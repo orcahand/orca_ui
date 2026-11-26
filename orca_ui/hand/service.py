@@ -226,6 +226,7 @@ class HandService:
         self.plate_motion_guard: Callable[[], str | None] | None = None
         # The rig's hand run (orca_ui.hand.hand_run) drives the hand over REST: no operation meanwhile.
         self.hand_run_active: Callable[[], bool] | None = None
+        self.board_write_guard: Callable[[object], str | None] | None = None  # the rig console: why a board write is refused
         self._sweeper = None  # mock-only dev sweeper, for estop
         self._teleop_manager = None  # attached post-construction (server.py)
         self._telemetry = None  # attached in server.py

@@ -156,34 +156,65 @@ def test_estop_kills_the_whole_hand_run_and_operations_wait_for_it(client, tmp_p
     assert _wait_for(lambda: gone(grandchild), timeout=5)
 
 
+def successful_run(hand_obj, roms: dict, state: dict | None = None) -> Path:
+    """A measurement of the hand on this rig that succeeded (run_hand.outcome) and recorded `roms` as its
+    joint_ranges.yaml, named in the file's source as hardstops.measured_by names it."""
+    import json
+    from orca_core import hand_store
+    _experiment_on_path()
+    from hand_study import paths, run_hand
+    run = paths.new_run(run_hand.the_rig(), hand_obj.hand_id, protocol="night_quick", tag="t")
+    (run / "night").mkdir()
+    (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": []}))
+    (run / "night" / "t.state.json").write_text(json.dumps(state or {"state": "done", "done": {}}))
+    (run / "proposed").mkdir()
+    stops = {j: {"old": [-30.0, 30.0], "new": r, "n": 70, "rms": 1.0, "t_span": [0.0, 1.0], "identifiable": True}
+             for j, r in roms.items()}
+    stops["wrist"] = {"old": [-30.0, 30.0], "new": [-30.0, 30.0], "n": 70, "rms": 1.0, "t_span": [0.4, 0.5],
+                      "identifiable": False}
+    (run / "proposed" / "hardstops.json").write_text(json.dumps({"n": 70, "min_span": 0.4, "stops": stops, "joint_ranges": {
+        "path": str(Path(hand_obj.hand_dir) / "joint_ranges.yaml"), "recorded": sorted(roms), "rejected": {}, "gone": []}}))
+    hand_store.write_joint_ranges(hand_obj.hand_dir, roms, source=f"camera rig {paths.run_info(run)['rig']}, run "
+                                  f"{run.name}, sessions t-N07-short, calibration q{run.name}")
+    return run
+
+
 def test_write_to_board_releases_the_port_writes_and_reads_back(client, monkeypatch, tmp_path):
     """With a firmware checkout: the hand lets go of its port, orca_core packs and writes, the board is
-    read back, the hand reconnects. A refused push comes back with orca_core's reason."""
-    from orca_core import board_push, hand_store
+    read back, the hand reconnects. A refused push comes back with orca_core's reason, and when the
+    board's ranges are newer, the operator's override goes through to orca_core."""
+    from orca_core import board_push
     from orca_core.board_store import BoardIdentity
     hand = client.app.state.service.session.hand
     monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: "ser-0001"))
     monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
-    hand_store.write_joint_ranges(hand.hand_dir, {"index_mcp": [-12.0, 95.5]}, source="camera rig")
-    states = []
+    successful_run(hand, {"index_mcp": [-12.0, 95.5]})
+    states, asked = [], []
 
-    def push(h):
+    def push(h, replace_newer=False):
         states.append(client.get("/api/status").json()["state"])
-        return board_push.PushResult(False, "the joint ranges on the board were measured later")
+        asked.append(replace_newer)
+        return board_push.PushResult(False, "the joint ranges on the board were measured later",
+                                     newer_on_board="2026-11-27T10:00:00+00:00")
     monkeypatch.setattr(board_push, "push_for_hand", push)
 
-    def write() -> dict:
-        assert client.post("/api/operation/board_write/start", json={"params": {}}).status_code == 200
+    def write(params=None) -> dict:
+        assert client.post("/api/operation/board_write/start", json={"params": params or {}}).status_code == 200
         assert _wait_for(lambda: client.get("/api/operation").json()["operation"]["state"] in ("done", "error"))
         return client.get("/api/operation").json()["operation"]
 
     assert client.get(f"{VC}/board-write").json()["available"] is True
     op = write()
     assert op["result"]["written"] is False and "measured later" in op["result"]["reason"]
+    assert op["result"]["newer_on_board"] == "2026-11-27T10:00:00+00:00" and asked == [False]
     assert states == ["maintenance"]
     assert _wait_for(lambda: client.get("/api/status").json()["state"] == "connected")
+    write({"replace_newer": True})
+    assert asked == [False, True], "the operator's explicit override, never on its own"
+    assert _wait_for(lambda: client.get("/api/status").json()["state"] == "connected")
 
-    monkeypatch.setattr(board_push, "push_for_hand", lambda h: board_push.PushResult(True, sequence=4, size=300))
+    monkeypatch.setattr(board_push, "push_for_hand",
+                        lambda h, replace_newer=False: board_push.PushResult(True, sequence=4, size=300))
     held = board_push.BoardContents(BoardIdentity(side="right", hw_version=2, config=1, serial="ser-0001"), 4,
                                     {"measured_at": "2026-11-23T20:00:00", "joint_roms": {"index_mcp": [-12.0, 95.5]}})
     monkeypatch.setattr(board_push, "board_contents", lambda port: held)
@@ -353,3 +384,52 @@ def test_no_board_write_with_an_orca_core_that_cannot_keep_the_ranges(client, mo
     monkeypatch.delattr(board_push, "board_contents")
     writer = client.get(f"{VC}/board-write").json()
     assert writer["available"] is False and "can't keep the measured ranges on the board" in writer["reason"]
+
+
+def test_only_a_successful_run_s_ranges_are_written(client, monkeypatch, tmp_path):
+    """The manual Write to board refuses ranges that a successful measurement of this hand did not record;
+    with no measured ranges on this computer it writes the calibration only."""
+    from orca_core import board_push, hand_store
+    hand = client.app.state.service.session.hand
+    monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: "ser-0001"))
+    monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
+
+    def start():
+        return client.post("/api/operation/board_write/start", json={"params": {}})
+    monkeypatch.setattr(board_push, "push_for_hand", lambda h, replace_newer=False: board_push.PushResult(False, "x"))
+    assert client.get(f"{VC}/board-write").json()["allowed"] is True, "no ranges here: the calibration only"
+    assert start().status_code == 200
+    assert _wait_for(lambda: client.get("/api/operation").json()["operation"]["state"] in ("done", "error"))
+    assert _wait_for(lambda: client.get("/api/status").json()["state"] == "connected")
+    hand_store.write_joint_ranges(hand.hand_dir, {"index_mcp": [-12.0, 95.5]}, source="by hand")
+    assert "not measured by a run on a camera rig" in start().json()["detail"]
+    failed = successful_run(hand, {"index_mcp": [-12.0, 95.5]}, state={"state": "aborted", "error": "x", "done": {}})
+    r = start()
+    assert r.status_code == 409 and f"{failed.name}, did not succeed" in r.json()["detail"]
+    successful_run(hand, {"index_mcp": [-12.0, 95.5]})
+    assert client.get(f"{VC}/board-write").json()["allowed"] is True
+    assert start().status_code == 200
+
+
+def test_the_write_step_says_what_the_board_held_when_last_read(client, monkeypatch, tmp_path):
+    """Never asked again (the hand holds its port): what it said at connect, beside the file's date."""
+    from orca_core import board_push
+    hand = client.app.state.service.session.hand
+    kind = type(hand)
+    monkeypatch.setattr(kind, "board_hand_id", property(lambda self: "ser-0001"))
+    monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
+    monkeypatch.setattr(board_push, "board_contents", lambda *a: pytest.fail("the board was asked"))
+    held = {"known": False, "ranges": None}
+    monkeypatch.setattr(kind, "board_store_known", property(lambda self: held["known"]), raising=False)
+    monkeypatch.setattr(kind, "board_joint_ranges", property(lambda self: held["ranges"]), raising=False)
+    successful_run(hand, {"index_mcp": [-12.0, 95.5]})
+    board = client.get(f"{VC}/board-write").json()["board"]
+    assert board["known"] is False and board["file_ranges"] == ["index_mcp"]
+    held["known"] = True
+    board = client.get(f"{VC}/board-write").json()["board"]
+    assert board["known"] and board["ranges"] == [] and board["ranges_measured_at"] is None
+    held["ranges"] = {"measured_at": "2020-01-01T00:00:00+00:00", "joint_roms": {"wrist": [-30.0, 30.0]}}
+    board = client.get(f"{VC}/board-write").json()["board"]
+    assert board["ranges"] == ["wrist"] and board["newer_than_file"] is False
+    held["ranges"]["measured_at"] = "2099-01-01T00:00:00+00:00"
+    assert client.get(f"{VC}/board-write").json()["board"]["newer_than_file"] is True

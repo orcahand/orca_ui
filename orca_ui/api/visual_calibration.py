@@ -12,7 +12,8 @@ preview (``/cameras/{cam}/preview.jpg``), and the hand run takes its stills from
 ``/cameras/stills``. Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 "Measure joint ranges" starts that run for the connected hand as a child process
 (``/hand-run``, orca_ui.hand.hand_run); ``/board-write`` says whether this computer can then
-write the hand's board (the ``board_write`` operation). ``/doctor`` runs orca_core's rig doctor
+write the hand's board (the ``board_write`` operation) and what the board held when last read.
+``/doctor`` runs orca_core's rig doctor
 (visual_calibration.doctor: what this computer has for the rig).
 Sessions live in the rig's folder, ``<ORCA_HOME>/rigs/<rig id>/sessions/<id>/``,
 beside its calibrations (visual_calibration.session, visual_calibration.rig_home); the rig id
@@ -1193,11 +1194,52 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return {"hand": hand_id, "latest": str(latest) if latest else None,
                 "results": _plain(rh.results(run)) if run else None}
 
+    def board_write_guard(hand_obj) -> str | None:
+        """Why the hand's ranges may not be written to its board (service.board_write_guard): only the
+        ranges a successful measurement of this hand recorded are (run_hand.ranges_run). A hand with no
+        measured ranges on this computer writes its calibration only (the board keeps its ranges)."""
+        from orca_core import hand_store
+        if not getattr(hand_obj, "hand_dir", None):
+            return "the hand has no folder on this computer"
+        doc = hand_store.read_joint_ranges(hand_obj.hand_dir, hand_obj.config.joint_ids)
+        if not (doc or {}).get("joint_roms"):
+            return None                            # TODO(decision): a calibration-only write stays allowed
+        try:
+            _, why = run_hand_module().ranges_run(hand_obj.hand_id, doc)
+        except Exception as e:                     # never a write on a guess
+            return f"the ranges' run could not be checked ({type(e).__name__}: {e})"
+        return why
+
+    router.board_write_guard = board_write_guard
+
+    def board_held(hand_obj) -> dict:
+        """What the hand's board held when last read (at connect, or the last write), never asked
+        again: the connected hand holds its port. Beside this computer's joint_ranges.yaml."""
+        from orca_core import board_push, hand_store
+        known = bool(getattr(hand_obj, "board_store_known", False))
+        on_board = getattr(hand_obj, "board_joint_ranges", None) if known else None
+        doc = (hand_store.read_joint_ranges(hand_obj.hand_dir, hand_obj.config.joint_ids)
+               if getattr(hand_obj, "hand_dir", None) else {}) or {}
+        return {"known": known,
+                "ranges_measured_at": (on_board or {}).get("measured_at"),
+                "ranges": sorted((on_board or {}).get("joint_roms") or {}),
+                "file_measured_at": doc.get("measured_at"), "file_ranges": sorted(doc.get("joint_roms") or {}),
+                "newer_than_file": bool(on_board and doc and board_push.newer_on_board(on_board, doc))}
+
     @router.get("/board-write")
     def board_write_state() -> dict:
-        """Whether this computer can write a hand's board (an orca_firmware checkout), and why not."""
+        """Whether this computer can write a hand's board (an orca_firmware checkout), and why not; for
+        the connected hand: what its board held when last read (`board`) and whether its ranges may be
+        written (`allowed`, `why_not`: only a successful measurement's)."""
         from orca_ui.hand.operations.board_write import board_writer
-        return board_writer()
+        out = board_writer()
+        service = hand["service"]
+        session = service.session if service is not None else None
+        if out["available"] and session is not None and session.caps.motors and \
+                getattr(session.hand, "board_hand_id", None):
+            why = board_write_guard(session.hand)
+            out.update(hand=session.hand.hand_id, board=board_held(session.hand), allowed=why is None, why_not=why)
+        return out
 
     def doctor_module():
         """visual_calibration.doctor, or None with an orca_core that has none."""

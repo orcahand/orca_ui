@@ -1,10 +1,13 @@
 """Write to board: the connected hand's calibration and joint ranges onto its own board.
 
 orca_core packs them (``board_push.push_for_hand``: the calibration file in force, the hand's
-``joint_ranges.yaml``, and refuses a push that would lose newer ranges on the board) and writes them
-with the store tool of a private orca_firmware checkout. Without that checkout nothing is offered:
-writing a board is an internal step of the assemblers' rig flow, never a customer's. The hand lets
-go of its port under a maintenance lease, the board is written and read back, and the hand reconnects.
+``joint_ranges.yaml``, and refuses a push that would replace newer ranges on the board unless the
+operator chose to: ``replace_newer``) and writes them with the store tool of a private orca_firmware
+checkout. Without that checkout nothing is offered: writing a board is an internal step of the
+assemblers' rig flow, never a customer's. Only ranges a successful rig measurement of this hand
+recorded are written: the rig console's ``service.board_write_guard`` says why not (without a rig
+console nothing is written). The hand lets go of its port under a maintenance lease, the board is
+written and read back, and the hand reconnects.
 """
 
 from __future__ import annotations
@@ -23,7 +26,8 @@ def board_writer() -> dict:
         return {"available": False, "tool": None,
                 "reason": "the installed orca_core cannot write a hand's board"}
     if not (hasattr(board_push, "board_contents") and hasattr(board_store, "SEC_JOINT_RANGES")
-            and "joint_ranges" in inspect.signature(board_store.pack).parameters):
+            and "joint_ranges" in inspect.signature(board_store.pack).parameters
+            and "replace_newer" in inspect.signature(board_push.push_for_hand).parameters):
         return {"available": False, "tool": None,
                 "reason": "this orca_core can't keep the measured ranges on the board (it predates store "
                           "section 16): update orca_core"}
@@ -54,7 +58,13 @@ class BoardWriteOperation(Operation):
             raise ServiceError("this hand has no board to write", status_code=409)
         if service.supervisor.status().torque_enabled:
             raise ServiceError("turn torque off before writing the board", status_code=409)
-        return {}
+        guard = getattr(service, "board_write_guard", None)
+        if guard is None:
+            raise ServiceError("the board is written from the rig console only", status_code=409)
+        why = guard(session.hand)
+        if why:
+            raise ServiceError(f"not written: {why}", status_code=409)
+        return {"replace_newer": bool(params.get("replace_newer", False))}
 
     def run(self, ctx: OpContext) -> dict:
         from orca_core import board_push, hand_store
@@ -69,7 +79,7 @@ class BoardWriteOperation(Operation):
         supervisor.enter_maintenance(self.kind, probe=False)
         try:
             ctx.set_phase("writing", f"calibration and joint ranges to the board on {port}")
-            result = board_push.push_for_hand(hand)
+            result = board_push.push_for_hand(hand, replace_newer=self.params.get("replace_newer", False))
             held = None
             if result.written:
                 ctx.set_phase("reading back", f"what the board on {port} holds now")
@@ -78,7 +88,7 @@ class BoardWriteOperation(Operation):
             supervisor.exit_maintenance()
         ranges = (hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids) if hand.hand_dir else {})
         out = {"hand": hand.hand_id, "written": result.written, "reason": result.reason or None, "sequence": result.sequence,
-               "size": result.size, "port": port,
+               "size": result.size, "port": port, "newer_on_board": getattr(result, "newer_on_board", None),
                "file_ranges": sorted((ranges.get("joint_roms") or {})), "board": None, "confirmed": False}
         if held is not None:
             board_roms = (held.joint_ranges or {}).get("joint_roms") or {}
@@ -88,6 +98,9 @@ class BoardWriteOperation(Operation):
                             "ranges_measured_at": (held.joint_ranges or {}).get("measured_at")}
             out["confirmed"] = held.sequence == result.sequence and \
                 all(list(board_roms.get(j) or []) == list(r) for j, r in file_roms.items())
+        if result.written and out["newer_on_board"]:
+            ctx.log(f"board write: replaced ranges on the board measured {out['newer_on_board']}, as the "
+                    "operator chose")
         ctx.log(f"board write: {'written' if result.written else 'not written'}"
                 + (f" ({result.reason})" if result.reason else "")
                 + (f", read back: sequence {held.sequence}, ranges of {len(out['board']['ranges'])} joints"
