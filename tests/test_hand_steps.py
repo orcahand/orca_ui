@@ -125,7 +125,7 @@ state = {{"state": "done", "done": {{}}}} if ok else {{"state": "aborted", "erro
 if of:
     after = json.loads((Path(of) / "proposed" / "accuracy.json").read_text())["after"]
     (run / "proposed" / "check.json").write_text(json.dumps({{"n": 6 if ok else 5, "n_all": 6, "poses": 6, "min_solved": 6,
-        "ok": ok, "unsolved": [] if ok else ["v-random-2"],
+        "ok": ok, "unsolved": [] if ok else ["v-random-2"], "attempts": {{"v-random-2": 1 if ok else 3}},
         "accuracy": {{"index_mcp": {{"rms": 1.5, "max": 3.0}}, "all": {{"rms": 1.5, "max": 3.0}}}},
         "measured_after": after, "differs": differs, "of": of}}))
 else:
@@ -535,4 +535,4 @@ def test_a_check_that_solved_too_few_poses_fails_the_chain_naming_them(console):
     console.post(f"{VC}/hand-chain/start")
     end = _chain_end(console)
     assert (end["state"], end["failed_step"]) == ("failed", "check")
-    assert "solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2" in end["reason"]
+    assert end["reason"] == "the check solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2 (3 attempts)"

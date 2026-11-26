@@ -1130,7 +1130,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             else:
                 state = "failed"
                 last = next((x for x in reversed(status.get("log_tail") or []) if x.strip()), None)
-                reason = (p.get("error")
+                reason = ((o and o["why"] if p.get("check") else None)   # a check names its poses and attempts
+                          or p.get("error")
                           or (p.get("cut_short") and f"the run reached its deadline before {p['cut_short']}")
                           or (p.get("state") == "done" and o and o["why"])
                           or last or f"the run exited with {status.get('returncode')}")
@@ -1537,7 +1538,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                            else f"the board was not written ({r.get('reason')})."))
             nxt += " Run that step on its own, or the one button again."
         else:
-            nxt = f"{steps[failed]['label']} failed: {reason} " + NEXT.get(failed, "")
+            nxt = f"{steps[failed]['label']} failed: {str(reason).rstrip('.')}. " + NEXT.get(failed, "")
             if failed == "write" and (write.get("result") or {}).get("newer_on_board"):
                 nxt += (" The board holds ranges measured later than this run: Write to board on its own can "
                         "replace them, after a warning.")
