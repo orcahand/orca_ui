@@ -130,7 +130,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Calibrate, measure, write, check',
     copy: () =>
-      'One button for the hand on the plate, about 75 minutes: the motors are calibrated (orca_core’s normal calibration), the joint ranges measured (about 65 minutes), the ranges written to the hand’s board and read back, then a short check with the cameras (about 5 minutes). A big window shows the results at the end. A step that fails stops the rest and says which and why: run that step again on its own (the steps below). Keep clear of the rig; E-STOP or Stop ends it at once.',
+      'One button for the hand on the plate, about 75 minutes: the motors are calibrated (orca_core’s normal calibration), the joint ranges measured (about 65 minutes), the ranges written to the hand’s board and read back, then a short check with the cameras (about 5 minutes). A big window shows the results at the end. A step that fails stops the rest and says which and why: run that step again on its own (the steps below). A hand passes only with its board written and every joint measured. Keep clear of the rig; E-STOP or Stop ends it at once.',
     items: () => [
       'The hand on the plate, cables free for the plate’s full turn, the tower off.',
       'The hand connected (the step before).',
@@ -179,7 +179,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Results',
     copy: () =>
-      'Per joint the range in force before and the measured one, and the hand’s accuracy on the 25-pose check before and after. The measured ranges are recorded in the hand’s joint_ranges.yaml on this computer and are in force here.',
+      'Per joint the range in force before and the measured one, and the hand’s accuracy on the 25-pose check before and after. Once the run succeeded, the measured ranges are the hand’s joint_ranges.yaml on this computer and in force here; a run that did not succeed leaves the hand’s ranges as they were.',
   },
   {
     id: 'hand-write',
@@ -193,7 +193,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Check with the cameras',
     copy: () =>
-      'On its own: about 5 minutes. The hand takes 6 poses of the measurement’s check with the ranges now in force (after Write to board, the board’s), and the cameras photograph each. The result is the accuracy, beside the measurement’s own. It fails only when too few poses can be solved; there is no accuracy pass mark yet.',
+      'On its own: about 5 minutes. The hand takes 6 poses of the measurement’s check with the ranges now in force (after Write to board, the board’s), and the cameras photograph each. The result is the accuracy, beside the measurement’s own. Every pose must be solved well: one that is not is taken again, up to twice; if it still is not, the check fails, naming it. It also fails when the ranges in force are not the measurement’s. There is no accuracy pass mark yet.',
   },
   {
     id: 'hand-capture',

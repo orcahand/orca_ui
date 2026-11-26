@@ -87,11 +87,15 @@ export function HandCalibrate() {
   );
 }
 
-/** The console's run as a step of `kind` sees it: its own kind's, else none (a check is not a
- * measurement); `busy`: a run of the other kind still running on the rig. */
+/** The console's run as a step of `kind` sees it: its own kind's; for Measure during or after a
+ * check, the measurement before it (a check is not a measurement); `busy`: a run of the other kind
+ * still running on the rig. */
 export function runOfKind(run: HandRun | null, kind: "measure" | "check"): { run: HandRun | null; busy: HandRun | null } {
   if (!run || run.state === "idle" || (run.kind ?? "measure") === kind) return { run, busy: null };
-  return { run: null, busy: run.state === "running" ? run : null };
+  return {
+    run: kind === "measure" ? (run.measurement ?? null) : null,
+    busy: run.state === "running" ? run : null,
+  };
 }
 
 export function MeasureRun({
@@ -222,7 +226,7 @@ export function MeasureRun({
                   : run.state === "ended"
                     ? "dry run: the steps below were planned, nothing moved"
                     : `failed: ${run.reason ?? "see the log"}`}
-            {kind === "measure" && partly(run) && " The joint ranges were recorded before that (see Results)."}
+            {kind === "measure" && partly(run) && " The ranges were fitted before that, but not made the hand’s."}
           </p>
           {total > 0 && (
             <div className="setup-progress" title={`${taken} of ${total} poses`}>
@@ -273,6 +277,12 @@ const err = (e: ErrorStats | null | undefined) => (e ? `${e.rms.toFixed(1)} / ${
 
 const runName = (path: string | null | undefined) => (path ?? "").split("/").pop() || "?";
 
+/** The check's retakes, said after its count of poses ("" without any). */
+const retakes = (check: Partial<CheckResults>) => {
+  const again = Object.entries(check.attempts ?? {}).filter(([, n]) => n > 1);
+  return again.length ? ` (taken again: ${again.map(([p, n]) => `${p} ${n}×`).join(", ")})` : "";
+};
+
 /** A run that failed or was stopped after its fit had recorded the ranges (the accuracy check left). */
 const partly = (run: HandRun | null) =>
   !!run && ["failed", "stopped"].includes(run.state) && !!run.progress?.recorded;
@@ -320,17 +330,14 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
     <div style={{ display: "grid", gap: 8 }}>
       {partly(run) && (
         <p className="visual-cal-note warn">
-          Ranges recorded on this computer (in force once the hand reconnects); the accuracy check didn’t
-          finish: {why(run!)}.{" "}
-          <button className="btn btn-secondary btn-sm" onClick={() => void api.reconnect().catch(() => undefined)}>
-            Reconnect the hand
-          </button>
+          The ranges were fitted, but the run did not finish ({why(run!)}): they stay in this run’s folder and
+          the hand keeps the ranges it had. Measure again.
         </p>
       )}
       {res.outcome && !res.outcome.successful && (
         <p className="visual-cal-note warn">
-          This run did not succeed ({res.outcome.why}): its ranges are in force on this computer, but Write to board
-          refuses them.
+          This run did not succeed ({res.outcome.why}): its ranges were not made the hand’s (they stay in the run’s
+          folder), and Write to board refuses them.
         </p>
       )}
       {res.outcome?.successful && !!res.outcome.missing?.length && (
@@ -341,15 +348,19 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
       <p className={`visual-cal-note${thisRun ? "" : " warn"}`}>
         {thisRun ? "This run" : "An earlier run"}, {runName(res.run)} ({res.started ? shortDate(res.started) : "?"}, rig{" "}
         {res.rig}): {measured} of {Object.keys(res.joints).length} joints measured from {res.poses} poses.{" "}
-        {res.joint_ranges ? `Recorded in ${res.joint_ranges}.` : "No joint measured: nothing recorded."}
+        {res.joint_ranges
+          ? `Now the hand’s ranges, in ${res.joint_ranges}.`
+          : res.staged
+            ? "Not made the hand’s ranges: the run did not succeed."
+            : "No joint measured: nothing recorded."}
         {!thisRun && got?.latest && got.latest !== res.run
           ? ` The hand’s newest run, ${runName(got.latest)}, recorded no ranges.`
           : ""}
       </p>
       {res.joint_ranges && (
         <p className="visual-cal-hint">
-          The hand’s joint_ranges.yaml was replaced whole: a joint not measured in this run has no measured range
-          on this computer, it uses the model’s range here. For a hand whose ranges came from its board, those
+          Once the run succeeded, its ranges replaced the hand’s joint_ranges.yaml whole: a joint not measured in
+          this run has no measured range on this computer, it uses the model’s range here. For a hand whose ranges came from its board, those
           joints fall back to the model’s range here too, and the next Write to board would drop them from the
           board.
           {res.gone.length
@@ -408,7 +419,8 @@ const fullDate = (iso: string | null | undefined) =>
     ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
     : "?";
 
-/** One plain line: what a write would replace on the board, as the board said when last read. */
+/** One plain line: what a write would replace on the board, as sure as what is known of it (read at
+ * this connect, written since, the copy last read, or unreadable at connect). */
 export function boardLine(board: BoardWriter["board"]): { text: string; warn: boolean } | null {
   if (!board) return null;
   if (!board.known)
@@ -416,13 +428,24 @@ export function boardLine(board: BoardWriter["board"]): { text: string; warn: bo
       text: "What the board holds was not read when the hand connected: the write reads it first, and asks before replacing newer ranges.",
       warn: false,
     };
+  if (board.source === "unreadable")
+    return {
+      text: "The board could not be read at connect; the write reads it first, and asks before replacing newer ranges.",
+      warn: true,
+    };
+  const when =
+    board.source === "copy"
+      ? `Last known (copy from ${fullDate(board.copy_from)}): the board held`
+      : board.source === "written"
+        ? "Since the last write the board holds"
+        : "At connect the board held";
   if (!board.file_ranges.length)
     return {
-      text: `No measured ranges for this hand on this computer: the write carries its calibration only, and the board keeps ${board.ranges.length ? `its ranges measured ${fullDate(board.ranges_measured_at)}` : "holding no ranges"}.`,
+      text: `No measured ranges for this hand on this computer: the write carries its calibration only. ${when} ${board.ranges.length ? `ranges measured ${fullDate(board.ranges_measured_at)}; it keeps them.` : "no ranges."}`,
       warn: false,
     };
-  if (!board.ranges.length) return { text: "Nothing on the board yet; this writes the first ranges.", warn: false };
-  const base = `The board holds ranges measured ${fullDate(board.ranges_measured_at)} (${board.ranges.length} joints); writing replaces them.`;
+  if (!board.ranges.length) return { text: `${when} no ranges; this writes the first ones.`, warn: false };
+  const base = `${when} ranges measured ${fullDate(board.ranges_measured_at)} (${board.ranges.length} joints); writing replaces them.`;
   return board.newer_than_file
     ? {
         text: `${base} Careful: they are newer than this computer’s (measured ${fullDate(board.file_measured_at)}), so writing replaces newer ranges with older ones.`,
@@ -583,8 +606,8 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
     <>
       <p className={`visual-cal-note${failed ? " warn" : ""}`}>
         {failed
-          ? `The check failed: ${check.outcome?.why ?? `only ${check.n} of ${check.poses} poses solved well (needs ${check.min_solved})`}.`
-          : `Check ${runName(check.check)}: ${check.n} of ${check.poses} poses solved well (needs ${check.min_solved}). RMS / max: ${err(acc.all)}° with the ranges in force; the measurement’s own check after: ${err(own.all)}°. No pass mark for accuracy yet.`}
+          ? `The check failed: ${check.outcome?.why ?? `only ${check.n} of ${check.poses} poses solved well (needs all ${check.min_solved})`}.`
+          : `Check ${runName(check.check)}: all ${check.n} poses solved well${retakes(check)}. RMS / max: ${err(acc.all)}° with the ranges in force; the measurement’s own check after: ${err(own.all)}°. No pass mark for accuracy yet.`}
       </p>
       {!!check.differs?.length && (
         <p className="visual-cal-note warn">
@@ -717,11 +740,17 @@ export function HandChainPanel({
       {note && <p className="visual-cal-note warn">{note}</p>}
       {mine && mine.state !== "idle" && (
         <>
-          <p className={`visual-cal-note${["failed", "stopped"].includes(mine.state) ? " warn" : ""}`}>
+          <p
+            className={`visual-cal-note${["failed", "stopped"].includes(mine.state) || (mine.summary && (mine.summary.verdict !== "pass" || mine.summary.missing.length)) ? " warn" : ""}`}
+          >
             {running
               ? `${step?.label ?? "starting"}${step?.name === "measure" || step?.name === "check" ? (total ? ` · ${taken} / ${total} poses` : "") + (p?.eta_s ? ` · about ${minutes(p.eta_s)} left` : "") : ""}`
               : mine.state === "done"
-                ? "done: see the results"
+                ? mine.summary?.verdict === "not_written"
+                  ? "measured and checked, but the board was not written: see the results"
+                  : mine.summary?.missing.length
+                    ? "done, but joints were not measured: see the results"
+                    : "done: see the results"
                 : mine.state === "stopped"
                   ? `stopped (${mine.stopped}): hand and plate torque off`
                   : `${mine.steps?.find((s) => s.name === mine.failed_step)?.label ?? "a step"} failed: ${mine.reason}`}
@@ -750,7 +779,17 @@ export function ChainPopup({ chain, onClose }: { chain: HandChain; onClose: () =
   const board = s.board ?? null;
   const acc = check?.accuracy ?? {};
   const own = check?.measured_after ?? res?.accuracy?.after ?? {};
-  const verdict = s.verdict === "pass" ? "PASSED" : s.verdict === "stopped" ? "STOPPED" : "FAILED";
+  const verdict =
+    s.verdict === "pass"
+      ? s.missing.length
+        ? "SET ASIDE"
+        : "PASSED"
+      : s.verdict === "stopped"
+        ? "STOPPED"
+        : s.verdict === "not_written"
+          ? "BOARD NOT WRITTEN"
+          : "FAILED";
+  const good = s.verdict === "pass" && !s.missing.length;
   const failedLabel = chain.steps?.find((x) => x.name === s.failed_step)?.label;
   return (
     <div className="gt-overlay" role="dialog" aria-modal="true" aria-label="Hand results">
@@ -765,12 +804,20 @@ export function ChainPopup({ chain, onClose }: { chain: HandChain; onClose: () =
           </button>
         </div>
         <div style={{ display: "grid", gap: 12, padding: 16, overflow: "auto" }}>
-          <p
-            className={`visual-cal-note${s.verdict === "pass" ? "" : " warn"}`}
-            style={{ fontSize: 16, fontWeight: 700, whiteSpace: "normal" }}
-          >
-            {s.next}
-          </p>
+          {s.verdict === "not_written" ? (
+            <div className="setup-alert error" role="alert">
+              <div className="setup-alert-title">The board was not written</div>
+              <p style={{ fontSize: 16, fontWeight: 700 }}>{s.next}</p>
+              <p>Every hand leaves the bench with its board written: don’t take the next hand yet.</p>
+            </div>
+          ) : (
+            <p
+              className={`visual-cal-note${good ? "" : " warn"}`}
+              style={{ fontSize: 16, fontWeight: 700, whiteSpace: "normal" }}
+            >
+              {s.next}
+            </p>
+          )}
           {failedLabel && s.verdict !== "pass" && (
             <p className="visual-cal-note warn" style={{ whiteSpace: "normal" }}>
               {s.verdict === "stopped" ? "Stopped during" : "Failed at"} {failedLabel}: {s.reason}
@@ -782,7 +829,10 @@ export function ChainPopup({ chain, onClose }: { chain: HandChain; onClose: () =
                 Not measured: {s.missing.length} joint{s.missing.length > 1 ? "s" : ""}
               </div>
               <p style={{ fontSize: 15, fontWeight: 700 }}>{s.missing.join(", ")}</p>
-              <p>These joints keep the model’s range; only the measured ones were written.</p>
+              <p>
+                These joints keep the model’s range, here and on the board; only the measured ones were written. Set this
+                hand aside and tell Diego.
+              </p>
             </div>
           )}
           <p className={`visual-cal-note${board && board.state !== "done" ? " warn" : ""}`} style={{ whiteSpace: "normal" }}>
@@ -791,23 +841,35 @@ export function ChainPopup({ chain, onClose }: { chain: HandChain; onClose: () =
               ? "not written (the steps stopped before)."
               : board.state === "skipped"
                 ? `${board.reason}.`
+                : board.state === "stopped" && board.written === undefined
+                  ? "stopped before the write began: not written."
+                  : board.state === "stopped"
+                    ? `stopped while writing; the write was left to end: ${board.written ? (board.confirmed ? "written and read back as written." : "written, but the read-back differs.") : `not written (${board.reason ?? "?"}).`}`
                 : board.written && board.confirmed && board.board
                   ? `written and read back: calibration ${board.board.sequence}, the ranges of ${board.board.ranges.length} joints, as written.`
                   : board.written
                     ? `WRITTEN, BUT THE READ-BACK DIFFERS: ${board.reason ?? ""}`
                     : `not written: ${board.reason ?? board.state}.`}
           </p>
-          <p
-            className={`visual-cal-note${check && check.state !== "done" ? " warn" : ""}`}
-            style={{ whiteSpace: "normal" }}
-          >
-            Check with the cameras:{" "}
-            {!check || check.state === "todo"
-              ? "not run (the steps stopped before)."
-              : check.state !== "done"
-                ? `${check.state}: ${check.reason}`
-                : `${check.n} of ${check.poses} poses solved well (needs ${check.min_solved}). RMS / max ${err(acc.all)}°, beside the measurement’s own ${err(own.all)}°. No pass mark for accuracy yet.`}
-          </p>
+          {check?.state === "failed" ? (
+            <div className="setup-alert error" role="alert">
+              <div className="setup-alert-title">The check with the cameras failed</div>
+              <p style={{ fontSize: 15, fontWeight: 700 }}>{check.reason}</p>
+              <p>Every check pose must be solved well (each is taken up to 3 times).</p>
+            </div>
+          ) : (
+            <p
+              className={`visual-cal-note${check && check.state !== "done" ? " warn" : ""}`}
+              style={{ whiteSpace: "normal" }}
+            >
+              Check with the cameras:{" "}
+              {!check || check.state === "todo"
+                ? "not run (the steps stopped before)."
+                : check.state !== "done"
+                  ? `${check.state}: ${check.reason}`
+                  : `all ${check.n} poses solved well${retakes(check)}. RMS / max ${err(acc.all)}°, beside the measurement’s own ${err(own.all)}°. No pass mark for accuracy yet.`}
+            </p>
+          )}
           {res && (
             <table className="visual-cal-joints">
               <thead>

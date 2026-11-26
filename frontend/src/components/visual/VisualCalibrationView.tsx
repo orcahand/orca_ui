@@ -58,6 +58,7 @@ import {
   HandCalibrate,
   MeasureResults,
   MeasureRun,
+  runOfKind,
   useHandChain,
   runNote,
   useHandRun,
@@ -1508,9 +1509,9 @@ export function VisualCalibrationView() {
         const at = mine?.steps?.find((x) => x.state === "running");
         return {
           state:
-            mine?.state === "done"
+            mine?.state === "done" && mine.summary?.verdict === "pass" && !mine.summary.missing.length
               ? "done"
-              : mine?.state === "failed" || mine?.state === "stopped"
+              : mine?.state === "done" || mine?.state === "failed" || mine?.state === "stopped"
                 ? "warn"
                 : "todo",
           note:
@@ -1521,14 +1522,18 @@ export function VisualCalibrationView() {
                 : mine?.state === "stopped"
                   ? "stopped"
                   : mine?.state === "done"
-                    ? "done"
+                    ? mine.summary?.verdict === "not_written"
+                      ? "board not written"
+                      : mine.summary?.missing.length
+                        ? "joints not measured"
+                        : "done"
                     : "~75 min",
         };
       }
       case "hand-measure":
       case "hand-verify": {
         const kind = s.id === "hand-verify" ? "check" : "measure";
-        const r = myRun && (myRun.kind ?? "measure") === kind ? myRun : null;
+        const r = runOfKind(myRun, kind).run;
         return {
           state:
             r?.state === "done"
@@ -2174,7 +2179,7 @@ export function VisualCalibrationView() {
                 {step.id === "hand-measure" && (
                   <MeasureRun run={myRun} other={otherRun} refresh={refreshHandRun} chainRunning={chainRunning} />
                 )}
-                {step.id === "hand-results" && <MeasureResults run={myRun?.kind === "check" ? null : myRun} />}
+                {step.id === "hand-results" && <MeasureResults run={runOfKind(myRun, "measure").run} />}
                 {step.id === "hand-write" && <BoardWrite chainRunning={chainRunning} />}
                 {step.id === "hand-verify" && (
                   <>

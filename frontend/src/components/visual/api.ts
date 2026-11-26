@@ -375,6 +375,7 @@ export interface HandRun {
   dry?: boolean;
   kind?: "measure" | "check"; // a measurement, or the camera check of one (check_of: its run folder)
   check_of?: string | null;
+  measurement?: HandRun | null; // beside a check: the hand's measurement before it, as it ended
   started?: number;
   ended?: number | null;
   returncode?: number | null;
@@ -422,7 +423,8 @@ export interface HandRunResults {
   started: string | null;
   poses: number;
   min_span: number | null; // share of a joint's range the motor must have covered to be measured
-  joint_ranges: string | null; // the joint_ranges.yaml written, or null when no joint was measured
+  joint_ranges: string | null; // the hand's joint_ranges.yaml the run's ranges became (null unless it succeeded)
+  staged?: string | null; // the run's own copy of its ranges (proposed/joint_ranges.yaml)
   gone: string[]; // joints the hand's joint_ranges.yaml held before and no longer does (model range again)
   joints: Record<
     string,
@@ -454,8 +456,10 @@ export interface CheckResults {
   n: number; // poses solved well
   n_all: number;
   poses: number; // poses taken
-  min_solved: number; // fewer solved well: the check fails
+  min_solved: number; // fewer solved well: the check fails (all of them)
   ok: boolean;
+  unsolved?: string[]; // poses not solved well, after their retakes
+  attempts?: Record<string, number>; // how often each pose was taken (a retake for one not solved well)
   accuracy: Record<string, ErrorStats | null>; // per joint, and "all"
   measured_after: Record<string, ErrorStats | null> | null; // the measurement's own check, after
   differs: string[]; // joints in force otherwise than measured
@@ -469,13 +473,14 @@ export interface ChainStep {
   label: string;
   state: "todo" | "running" | "done" | "skipped" | "failed" | "stopped";
   reason: string | null;
+  result?: Record<string, unknown> | null;
   started: number | null;
   ended: number | null;
 }
 
 /** What the pop-up at the end of the one button shows (visual_calibration.chain_summary). */
 export interface ChainSummary {
-  verdict: "pass" | "fail" | "stopped";
+  verdict: "pass" | "fail" | "stopped" | "not_written"; // not_written: measured and checked, the board not written
   failed_step: ChainStepName | null;
   reason: string | null;
   next: string;
@@ -535,6 +540,10 @@ export interface BoardWriter {
   why_not?: string | null;
   board?: {
     known: boolean; // what the board held was read when the hand connected (or last written)
+    // where that comes from: read at this connect, written since, the copy last read (board.bin, from
+    // copy_from), or a store that could not be read at connect (its ranges the copy's, if any)
+    source: "connect" | "written" | "copy" | "unreadable" | null;
+    copy_from: string | null;
     ranges_measured_at: string | null;
     ranges: string[];
     file_measured_at: string | null;
