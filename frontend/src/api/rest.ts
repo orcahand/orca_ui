@@ -12,6 +12,7 @@ import type {
   DirectMotorSnapshot,
   HandInfo,
   HandStoreInfo,
+  HandUnit,
   ModelMetadata,
   MotorModelInfo,
   ModelsInfo,
@@ -113,8 +114,10 @@ export const api = {
   // Both reconnect the hand on the calibration they put in force.
   restorePreviousCalibration: () =>
     post<{ written: string }>('/api/hand/calibration/restore_previous'),
-  boardCalibration: (choice: 'use_board' | 'keep_session' | 'keep_until_change') =>
-    post<{ written: string | null }>('/api/hand/calibration/board', { choice }),
+  // Use this computer's or the board's version of a unit: chosen now; the hand reconnects on it.
+  chooseUnitVersion: (unit: HandUnit, version: 'computer' | 'board') =>
+    post<{ written: unknown }>('/api/hand/unit-choice', { unit, version }),
+  acknowledgeBoardInForce: () => post<HandStoreInfo>('/api/hand/board-in-force/acknowledge'),
   dismissLegacyFiles: () => post<HandStoreInfo>('/api/hand/legacy_files/dismiss'),
   // Clears a latched hardware error. The motor's torque is restored if the hand has torque.
   rebootMotor: (id: number) =>

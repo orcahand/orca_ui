@@ -1279,17 +1279,28 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         again: the connected hand holds its port. Beside this computer's joint_ranges.yaml. `source`:
         where that comes from (orca_core's board_store_source: "connect", "written", "copy" of
         `copy_from`, "unreadable" at connect); None when nothing is known."""
-        from orca_core import board_push, hand_store
+        from orca_core import hand_store
         known = bool(getattr(hand_obj, "board_store_known", False))
         source = (getattr(hand_obj, "board_store_source", None) if known else None) or {}
         on_board = getattr(hand_obj, "board_joint_ranges", None) if known else None
         doc = (hand_store.read_joint_ranges(hand_obj.hand_dir, hand_obj.config.joint_ids)
                if getattr(hand_obj, "hand_dir", None) else {}) or {}
+        units = (getattr(hand_obj, "units_info", None) or {}).get("ranges") or {}
         return {"known": known, "source": source.get("source"), "copy_from": source.get("copy_from"),
                 "ranges_measured_at": (on_board or {}).get("measured_at"),
+                "ranges_chosen_at": (units.get("board") or {}).get("chosen_at"),
                 "ranges": sorted((on_board or {}).get("joint_roms") or {}),
                 "file_measured_at": doc.get("measured_at"), "file_ranges": sorted(doc.get("joint_roms") or {}),
-                "newer_than_file": bool(on_board and doc and board_push.newer_on_board(on_board, doc))}
+                # Chosen later than this computer's file (orca_core.hand_units): a write replaces them only
+                # on the operator's override.
+                "newer_than_file": bool(on_board and doc and newer_than_file(units, on_board, doc))}
+
+    def newer_than_file(units: dict, on_board: dict, doc: dict) -> bool:
+        from orca_core import board_push, hand_units
+        if units.get("board") and units.get("computer"):
+            return hand_units.winner(hand_units.Version(**units["computer"]),
+                                     hand_units.Version(**units["board"])) == hand_units.BOARD
+        return board_push.newer_on_board(on_board, doc)
 
     @router.get("/board-write")
     def board_write_state() -> dict:

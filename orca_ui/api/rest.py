@@ -205,9 +205,14 @@ def build_router(service: HandService) -> APIRouter:
     def hand_restore_previous_calibration():
         return guard(service.restore_previous_calibration)
 
-    @router.post("/hand/calibration/board")
-    def hand_board_calibration(body: schemas.BoardCalibrationRequest):
-        return guard(service.board_calibration_choice, body.choice)
+    @router.post("/hand/unit-choice")
+    def hand_unit_choice(body: schemas.UnitChoiceRequest):
+        """Use this computer's or the board's version of a unit (chosen now); the hand reconnects."""
+        return guard(service.choose_unit_version, body.unit, body.version)
+
+    @router.post("/hand/board-in-force/acknowledge")
+    def hand_board_in_force_acknowledge():
+        return guard(service.acknowledge_board_in_force)
 
     @router.post("/hand/legacy_files/dismiss")
     def hand_legacy_files_dismiss():

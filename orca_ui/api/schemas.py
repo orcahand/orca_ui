@@ -47,11 +47,12 @@ class NicknameRequest(BaseModel):
     nickname: Optional[str] = Field(default=None, max_length=64)
 
 
-class BoardCalibrationRequest(BaseModel):
-    """Answer to "the board's calibration is newer": take it, keep this
-    computer's until the next connect, or until either calibration changes."""
+class UnitChoiceRequest(BaseModel):
+    """Use this computer's or the board's version of one of the hand's units:
+    it is chosen now, so it stays in force at every connect until another is."""
 
-    choice: Literal["use_board", "keep_session", "keep_until_change"]
+    unit: Literal["motor", "touch", "ranges"]
+    version: Literal["computer", "board"]
 
 
 class TorqueRequest(BaseModel):

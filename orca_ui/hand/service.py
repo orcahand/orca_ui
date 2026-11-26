@@ -703,8 +703,11 @@ class HandService:
         session = self.session
         hand = session.hand if session is not None and session.caps.motors else None
         state = hand_store.details(hand, self._last_hand_id)
-        newer = hand_store.board_calibration_newer(hand) if hand is not None else None
-        state["board_calibration_newer"] = None if self._kept_over_board else newer
+        # The banner: units in force from the board while this computer holds its own version
+        # (hidden for the session once acknowledged).
+        state["board_in_force"] = [] if self._kept_over_board else [
+            unit for unit, u in state["units"].items()
+            if u["in_force"] == "board" and u["computer"] is not None]
         state["legacy_files"] = hand_store.legacy_files(hand)
         return state
 
@@ -723,22 +726,19 @@ class HandService:
         return self._replace_calibration(
             "restore the previous calibration", hand_store.restore_previous_calibration)
 
-    def board_calibration_choice(self, choice: str) -> dict:
-        """Answer the "board's calibration is newer" banner.
+    def choose_unit_version(self, unit: str, version: str) -> dict:
+        """Make this computer's or the board's version of a unit the one in force
+        (chosen now), and reconnect so the hand runs on it."""
+        label = {"motor": "calibration", "touch": "touch zero", "ranges": "joint ranges"}.get(unit, unit)
+        whose = "the board's" if version == "board" else "this computer's"
+        return self._replace_calibration(
+            f"use {whose} {label}", lambda hand: hand_store.choose_version(hand, unit, version))
 
-        ``use_board`` takes the board's calibration; ``keep_session`` hides the
-        banner until a Disconnect or another hand connects; ``keep_until_change`` has orca_core
-        remember the choice until either side's calibration changes.
-        """
-        if choice == "use_board":
-            return self._replace_calibration(
-                "take the board's calibration", hand_store.adopt_board_calibration)
-        hand = self._store_hand("keep this computer's calibration")
-        if choice == "keep_until_change":
-            self._store_call(hand_store.keep_computer_calibration, hand)
-            return {"written": None}
+    def acknowledge_board_in_force(self) -> dict:
+        """Hide the "in force from the board" banner until a Disconnect or another hand connects."""
+        self._store_hand("acknowledge the notice")
         self._kept_over_board = True
-        return {"written": None}
+        return self.hand_store_state()
 
     def dismiss_legacy_notice(self) -> dict:
         self._store_call(hand_store.dismiss_legacy_files, self._store_hand("dismiss the notice"))

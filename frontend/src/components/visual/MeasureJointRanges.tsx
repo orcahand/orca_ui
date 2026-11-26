@@ -448,7 +448,7 @@ export function boardLine(board: BoardWriter["board"]): { text: string; warn: bo
   const base = `${when} ranges measured ${fullDate(board.ranges_measured_at)} (${board.ranges.length} joints); writing replaces them.`;
   return board.newer_than_file
     ? {
-        text: `${base} Careful: they are newer than this computer’s (measured ${fullDate(board.file_measured_at)}), so writing replaces newer ranges with older ones.`,
+        text: `${base} Careful: they were chosen after this computer’s (measured ${fullDate(board.file_measured_at)}) and are the ones in force, so writing replaces them with this computer’s.`,
         warn: true,
       }
     : { text: base, warn: false };
@@ -495,7 +495,7 @@ export function BoardWrite({ chainRunning = false }: { chainRunning?: boolean })
   const replaceRefused = () => {
     if (
       window.confirm(
-        `The board's ranges were measured ${fullDate(result?.newer_on_board)}, after this computer's. Writing replaces those newer ranges with this computer's older ones.\n\nReplace them anyway?`,
+        `The board's ranges (measured ${fullDate(result?.newer_on_board)}) were chosen after this computer's. Writing replaces them with this computer's, chosen now.\n\nReplace them anyway?`,
       )
     )
       write(true);

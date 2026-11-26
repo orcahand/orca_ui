@@ -49,8 +49,11 @@ def test_hand_info_and_geometry(client):
     # The hand menu, Calibrate step and notices read these.
     hand = info["hand"]
     assert {"id", "folder", "nickname", "calibration", "joint_ranges",
-            "board_calibration_newer", "legacy_files"} <= set(hand)
-    assert {"calibrated_at", "path", "previous_available", "previous_at"} <= set(hand["calibration"])
+            "units", "board_in_force", "legacy_files"} <= set(hand)
+    assert {"calibrated_at", "chosen_at", "stored_on", "path", "previous_available", "previous_at"} <= \
+        set(hand["calibration"])
+    assert set(hand["units"]) == {"motor", "touch", "ranges"}
+    assert all({"in_force", "computer", "board"} == set(u) for u in hand["units"].values())
     assert hand["joint_ranges"]["source"] in ("model", "measured")
     assert hand["joint_ranges"]["stored_on"] in (None, "file", "board")
     # The menu's tooltips name the hand's folder and its joint ranges file.
@@ -273,7 +276,25 @@ def test_a_calibration_is_never_swapped_under_a_driven_hand(client):
     assert client.post("/api/torque/enable").status_code == 200
     refused = client.post("/api/hand/calibration/restore_previous")
     assert refused.status_code == 409 and "torque" in refused.json()["detail"]
-    assert client.post("/api/hand/calibration/board", json={"choice": "use_board"}).status_code == 409
+    assert client.post("/api/hand/unit-choice", json={"unit": "motor", "version": "board"}).status_code == 409
     assert client.post("/api/torque/disable").status_code == 200
     # Torque off, but no previous calibration is kept for this hand.
     assert client.post("/api/hand/calibration/restore_previous").status_code == 409
+    # Nor a board calibration to choose (a mock hand has no board): refused, saying why.
+    assert _wait_for(lambda: client.get("/api/status").json()["state"] == "connected")
+    refused = client.post("/api/hand/unit-choice", json={"unit": "motor", "version": "board"})
+    assert refused.status_code == 409 and "board held no motor calibration" in refused.json()["detail"]
+
+
+def test_a_unit_in_force_from_the_board_is_said_until_acknowledged(client, monkeypatch):
+    hand = client.app.state.service.session.hand
+    dates = {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z", "how": None}
+    units = {"motor": {"in_force": "board", "computer": {**dates, "chosen_at": "2026-11-19T00:00:00Z"},
+                       "board": dates},
+             "touch": {"in_force": "board", "computer": None, "board": dates},
+             "ranges": {"in_force": None, "computer": None, "board": None}}
+    monkeypatch.setattr(type(hand), "units_info", property(lambda self: units))
+    info = client.get("/api/hand/info").json()["hand"]
+    assert info["units"] == units
+    assert info["board_in_force"] == ["motor"], "a unit with no version here is no surprise"
+    assert client.post("/api/hand/board-in-force/acknowledge").json()["board_in_force"] == []

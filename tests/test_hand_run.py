@@ -453,8 +453,11 @@ def test_the_write_step_says_what_the_board_held_when_last_read(client, monkeypa
     held["ranges"] = {"measured_at": "2020-01-01T00:00:00+00:00", "joint_roms": {"wrist": [-30.0, 30.0]}}
     board = client.get(f"{VC}/board-write").json()["board"]
     assert board["ranges"] == ["wrist"] and board["newer_than_file"] is False
-    held["ranges"]["measured_at"] = "2099-01-01T00:00:00+00:00"
+    from datetime import datetime, timedelta, timezone
+    held["ranges"]["measured_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
     assert client.get(f"{VC}/board-write").json()["board"]["newer_than_file"] is True
+    held["ranges"]["measured_at"] = "2099-01-01T00:00:00+00:00"     # implausible: undated, never newer
+    assert client.get(f"{VC}/board-write").json()["board"]["newer_than_file"] is False
     # Where that is known from, for the line under the button: read at connect, the copy last read, unreadable.
     assert (board["source"], board["copy_from"]) == (None, None)
     for source in ({"source": "connect", "copy_from": None}, {"source": "written", "copy_from": None},

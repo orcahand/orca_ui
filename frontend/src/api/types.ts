@@ -263,6 +263,25 @@ export interface CoreSourceInfo {
   summary: string
 }
 
+// A hand's units, each measured and replaced whole: the motor calibration, the touch zero,
+// the joint ranges.
+export type HandUnit = 'motor' | 'touch' | 'ranges'
+
+export interface UnitVersion {
+  measured_at: string | null
+  // When it was last made current on purpose; null: undated (older than any dated one).
+  chosen_at: string | null
+  // How it was chosen: measured, restored, kept over the board's, chosen from the board, ...
+  how: string | null
+}
+
+export interface UnitVersions {
+  // The version in force at this connect; null with neither.
+  in_force: 'computer' | 'board' | null
+  computer: UnitVersion | null
+  board: UnitVersion | null
+}
+
 // The connected hand's own folder in orca_core's hand store.
 export interface HandStoreInfo {
   // Serial, else board ID; `noboard-<model>` for a hand that reports neither.
@@ -272,8 +291,13 @@ export interface HandStoreInfo {
   nickname: string | null
   calibration: {
     calibrated_at: string | null
+    // When the calibration in force was last chosen (measured, restored, kept, chosen from the board).
+    chosen_at: string | null
+    // Where the calibration in force is kept: this computer's file (`path`), or the hand's board
+    // (chosen later than this computer's; nothing copied); null with none.
+    stored_on: 'file' | 'board' | null
     sequence: number | null
-    // The file the calibration in force was read from.
+    // This computer's calibration file.
     path: string | null
     previous_available: boolean
     previous_at: string | null
@@ -282,18 +306,18 @@ export interface HandStoreInfo {
     source: 'model' | 'measured'
     measured_at: string | null
     // Where the measured ranges in force are kept: this computer's joint_ranges.yaml, or the
-    // hand's board (while there is no such file); null for the model's.
+    // hand's board (chosen later than this computer's file); null for the model's.
     stored_on: 'file' | 'board' | null
     // The joints with a measured range.
     joints: string[]
     // The hand's joint_ranges.yaml, where measured ranges are read from first.
     path: string | null
   }
-  // Set when the board holds a newer calibration than this computer.
-  board_calibration_newer: {
-    board: { sequence: number | null; calibrated_at: string | null }
-    computer: { sequence: number | null; calibrated_at: string | null }
-  } | null
+  // Per unit, which version is in force (the one chosen later) and the dates of both.
+  units: Record<HandUnit, UnitVersions>
+  // Units in force from the board while this computer holds its own version (the banner);
+  // empty once acknowledged for the session.
+  board_in_force: HandUnit[]
   // Files from before the hand store, found and not used; empty once dismissed.
   legacy_files: string[]
 }

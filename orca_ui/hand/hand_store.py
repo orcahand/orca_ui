@@ -91,6 +91,7 @@ def details(hand, hand_id: str) -> dict:
         "nickname": hand.nickname if hand is not None else None,
         "calibration": calibration_record(hand),
         "joint_ranges": joint_ranges(hand),
+        "units": units(hand),
     }
 
 
@@ -103,12 +104,16 @@ def set_nickname(hand, value: str | None) -> str | None:
 
 
 def calibration_record(hand) -> dict:
-    """When the calibration in force was taken, which file holds it, and
-    whether a previous one can be restored."""
+    """When the calibration in force was taken and chosen, where it is kept
+    (``stored_on``: ``file``, this computer's ``path``, or ``board``, the hand's
+    board: chosen later than this computer's, nothing copied), and whether a
+    previous one can be restored."""
     info = hand.calibration_info if hand is not None else {}
     previous = info.get("previous") or None
     return {
         "calibrated_at": info.get("calibrated_at"),
+        "chosen_at": info.get("chosen_at"),
+        "stored_on": info.get("stored_on"),
         "sequence": info.get("sequence"),
         "path": info.get("path"),
         "previous_available": previous is not None,
@@ -116,13 +121,25 @@ def calibration_record(hand) -> dict:
     }
 
 
+UNITS = ("motor", "touch", "ranges")
+
+
+def units(hand) -> dict:
+    """Per unit (``motor`` calibration, ``touch`` zero, joint ``ranges``): which
+    version is in force (``computer``, ``board`` or None with neither) and the
+    dates of both (``measured_at``, ``chosen_at``, ``how``; None where there is
+    none). The version chosen later is in force at connect (orca_core.hand_units)."""
+    info = getattr(hand, "units_info", None) if hand is not None else None
+    empty = {"in_force": None, "computer": None, "board": None}
+    return {unit: dict((info or {}).get(unit) or empty) for unit in UNITS}
+
+
 def joint_ranges(hand) -> dict:
     """``source`` is ``model`` (the model's defaults) or ``measured`` (on this
     hand, at ``measured_at``, for ``joints``). ``stored_on`` says where measured
     ranges are kept: ``file`` (this computer's ``joint_ranges.yaml``) or ``board``
-    (the hand's board store, in force while there is no such file); None for the
-    model's. ``path`` is the hand's ``joint_ranges.yaml``, where measured ranges
-    are read from first."""
+    (the hand's board store, in force when chosen later than this computer's
+    file); None for the model's. ``path`` is the hand's ``joint_ranges.yaml``."""
     info = hand.joint_ranges_info if hand is not None else {}
     folder = getattr(hand, "hand_dir", None) if hand is not None else None
     measured = info.get("source") == "measured"
@@ -140,24 +157,12 @@ def restore_previous_calibration(hand) -> str:
         raise StoreRefused(str(e)) from e
 
 
-def board_calibration_newer(hand) -> dict | None:
-    """``{"board": {...}, "computer": {...}}`` (each ``sequence`` and
-    ``calibrated_at``) when the board held a newer calibration than this
-    computer at connect, else None."""
-    return hand.board_calibration_newer()
-
-
-def keep_computer_calibration(hand) -> None:
-    """Stop offering the board's calibration until either side's changes."""
-    hand.keep_computer_calibration()
-
-
-def adopt_board_calibration(hand) -> str:
-    """Take the board's calibration as this computer's (the replaced one becomes
-    the previous); returns the file written."""
+def choose_version(hand, unit: str, version: str) -> dict:
+    """Make this computer's (``computer``) or the board's (``board``) version of
+    ``unit`` the one in force, by choosing it now (the board's is never copied)."""
     try:
-        return hand.adopt_board_calibration()["path"]
-    except RuntimeError as e:
+        return hand.choose_version(unit, version)
+    except (RuntimeError, ValueError) as e:
         raise StoreRefused(str(e)) from e
 
 

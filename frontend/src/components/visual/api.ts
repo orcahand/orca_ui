@@ -545,6 +545,7 @@ export interface BoardWriter {
     source: "connect" | "written" | "copy" | "unreadable" | null;
     copy_from: string | null;
     ranges_measured_at: string | null;
+    ranges_chosen_at?: string | null; // when the board's ranges were last chosen (section 17, else measured)
     ranges: string[];
     file_measured_at: string | null;
     file_ranges: string[];
