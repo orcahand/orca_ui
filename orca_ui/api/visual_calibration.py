@@ -98,6 +98,7 @@ RESEARCH = [Depends(research.require)]     # the study's research extras: 404 wi
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
+RIG_LINK_ERRORS = 2    # reads failing (or unanswered) on this many watcher ticks in a row: the link is dead
 STREAM_STALL_S = 5.0   # a camera stream with no frame from any camera this long ends (the page asks again)
 STREAM_ERROR_S = 2.0   # a camera's error is said again this often in its stream
 RETRY_S = 1.5          # a camera whose stream could not be made is tried again this often
@@ -264,7 +265,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     # The rig on the dashboard (docs/rig-dashboard.md): found by the watcher, never the hand's board.
     hand = {"ports": lambda: set(), "blocker": lambda: None, "service": None}
     presence: dict = {"present": False, "connected": False, "port": None, "usb_serial": None, "reason": "",
-                      "model": None, "identity_claim": None, "warnings": [], "autodetect": False}
+                      "model": None, "identity_claim": None, "warnings": [], "autodetect": False,
+                      "lost": None, "found_again": None}       # lost: {port, at, why}; found_again: + where
     probed: set = set()                            # (device, usb serial) whose identity was asked: once per plug-in
     connect_lock = threading.Lock()
 
@@ -335,18 +337,60 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             t = table["t"]
             model = getattr(t.bus, "model", None) if t.bus else ("mock" if mock else None)
             configured = (rig_config().raw["turntable"].get("motor") or {}).get("model")
-            presence.update(present=True, connected=True, port=getattr(t.client, "port_name", None),
-                            usb_serial=getattr(t.bus, "usb_serial", None), model=model,
-                            reason=(found or {}).get("reason") or ("mock turntable" if mock else "connected"),
+            port = getattr(t.client, "port_name", None)
+            reason = (found or {}).get("reason") or ("mock turntable" if mock else "connected")
+            lost = presence.get("lost")
+            if lost:                                   # it went away: found again, said
+                presence["found_again"] = {**lost, "port": port, "lost_port": lost["port"],
+                                           "at": time.strftime("%H:%M:%S")}
+                reason += f"; found again on {port} (lost from {lost['port']} at {lost['at']})"
+                logger.warning("the rig board is back on %s (lost from %s at %s)", port, lost["port"], lost["at"])
+            presence.update(present=True, connected=True, port=port,
+                            usb_serial=getattr(t.bus, "usb_serial", None), model=model, reason=reason, lost=None,
                             identity_claim=(found or {}).get("identity_claim"),
                             warnings=[*(found or {}).get("warnings", []), *([] if mock else check_model(model, configured))])
 
+    def rig_link_lost(t) -> str | None:
+        """Why the open rig board is gone, None while it is there: its port no longer listed, another
+        device on it, or reads failing RIG_LINK_ERRORS ticks in a row (a dead link: re-plugged into the
+        same port, the old one never answers again; a read that raises, or one the motor client marks
+        not fresh). The board is then found by its USB serial; a motor without power is said by the
+        connect that follows."""
+        import serial.tools.list_ports
+        from orca_core.hardware.sensing.serial_discovery import canonical_port
+        port, serial_no = getattr(t.client, "port_name", None), getattr(t.bus, "usb_serial", None)
+        listed = {canonical_port(p.device): p.serial_number for p in serial.tools.list_ports.comports()}
+        port = canonical_port(port)
+        by = f"its USB serial {serial_no[:12]}…" if serial_no else "its USB serial"
+        if port not in listed:
+            return f"the rig board left {port} (unplugged?): looking for it by {by}"
+        if serial_no and listed[port] != serial_no:
+            return f"{port} is another device now: looking for the rig board by {by}"
+        try:
+            t.client.read_position_velocity_current()      # the bus lock keeps it off a move
+            e = None if getattr(t.client, "last_read_ok", True) else "no answer: the old values kept"
+        except Exception as x:                             # a dead file descriptor
+            e = x
+        if e is not None:
+            table["link_errors"] = table.get("link_errors", 0) + 1
+            if table["link_errors"] >= RIG_LINK_ERRORS:
+                return f"the rig board on {port} stopped answering ({e}): reconnecting by {by}"
+            return None
+        table["link_errors"] = 0
+        return None
+
     def rig_tick() -> None:
         if "t" in table:
-            port = getattr(table["t"].client, "port_name", None)
-            if not mock and port and not os.path.exists(port) and not table["t"].lock.locked():
-                release_turntable(close=True)          # unplugged: let go, look again
-                presence.update(present=False, connected=False, port=None, warnings=["the rig board was unplugged"])
+            t = table["t"]
+            port = getattr(t.client, "port_name", None)
+            why = None if mock or not port or t.lock.locked() else rig_link_lost(t)
+            if why:
+                release_turntable(close=True)          # gone: let go, find it again by its serial
+                table["link_errors"] = 0
+                probed.discard((port, getattr(t.bus, "usb_serial", None)))   # one found by its identity: asked again
+                logger.warning("%s", why)
+                presence.update(present=False, connected=False, port=None, warnings=[why], found_again=None,
+                                lost={"port": port, "at": time.strftime("%H:%M:%S"), "why": why})
                 return
             presence.update(present=True, connected=True)
             return
