@@ -1953,7 +1953,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             found = sorted(t for t, n in seen.items() if n >= MIN_TILE_CORNERS)
             missing = sorted(set(detector.obj.tiles) - set(found))
             lit = [x for x in light.get(cam, []) if x is not None]
-            out[cam] = {"seen": found, "missing": missing, "missing_letters": [letters.get(t, t) for t in missing],
+            out[cam] = {"seen": found, "missing": missing, "missing_letters": sorted(letters.get(t, t) for t in missing),
                         "corners": dict(sorted(seen.items())),
                         "brightness": round(sum(b for b, _ in lit) / len(lit), 1) if lit else None,
                         "clipped": round(max(c for _, c in lit), 4) if lit else None}
@@ -1961,7 +1961,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         bad = {c: v for c, v in out.items() if v["missing"]}
         if bad:
             raise StepFailed("not every tile is seen by both cameras: " + "; ".join(
-                f"camera {c.upper()} never finds {', '.join(v['missing_letters'])}" for c, v in bad.items()), result)
+                f"camera {c.upper()} finds no tile at all (the tower on the plate, in view?)" if not v["seen"]
+                else f"camera {c.upper()} never finds {', '.join(v['missing_letters'])}" for c, v in bad.items()), result)
         return result
 
     def rig_sweep(chain, kind: str) -> dict:
@@ -2056,6 +2057,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         "save": "Nothing was saved: the rig keeps its last calibration. Calibrate the rig again.",
     }
 
+    def rig_folder_id() -> str | None:
+        home = rig_config().home
+        return os.path.basename(home) if home else None
+
     def rig_chain_summary(status: dict) -> dict:
         """What the end of the rig's one button shows: the verdict (saved, saved_with_warning,
         not_saved: the gate blocked, failed, stopped), what to do next, the gate, each step's numbers."""
@@ -2089,7 +2094,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if retake and verdict != "stopped":
             nxt += " Photos over 3 px (retake them if the fit is poor): " + ", ".join(p["photo"] for p in retake) + "."
         return _plain({"verdict": verdict, "failed_step": failed, "reason": reason, "next": nxt, "gate": g,
-                       "rig": table.get("rig_id"), "path": save.get("path"),
+                       "rig": table.get("rig_id") or rig_folder_id(), "path": save.get("path"),
                        "camera_controls": save.get("camera_controls"),
                        "cameras": steps["cameras"].get("result"), "light": steps["light"].get("result"),
                        "camera_fit_px": (steps["camera_sweep"].get("result") or {}).get("fit_px"),
@@ -2136,10 +2141,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Calibrate the rig, the tower on the plate: cameras, light, 1a, 1b, save (a few minutes).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
-        from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError
         chain = rig_run["chain"]
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         vc()
+        from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError
         with rig_starting:
             if reason := rig_chain_refusal():
                 raise HTTPException(409, reason)
