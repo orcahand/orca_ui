@@ -85,6 +85,18 @@ def test_stop_ends_the_running_step_and_no_further_one_starts():
     assert not chain.stop("again"), "nothing left to stop"
 
 
+def test_a_stop_is_counted_against_a_start_that_holds_the_chain():
+    chain = _chain({})
+    chain._lock.acquire()                          # a start checking its count
+    t = threading.Thread(target=chain.stop, args=("stopped",))
+    t.start()
+    time.sleep(0.1)
+    assert chain.stops() == 0, "the stop waits for the start to finish its check"
+    chain._lock.release()
+    t.join(5)
+    assert chain.stops() == 1
+
+
 def test_a_wait_that_never_ends_fails_its_step():
     chain = _chain({"calibrate": lambda c: c.wait(lambda: False, "the hand reconnecting", timeout_s=0.1, poll_s=0.01)})
     chain.order = ("calibrate",)

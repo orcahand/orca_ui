@@ -94,11 +94,12 @@ class HandChain:
         """End the chain now: the running step is ended (on_stop) and no further step starts. Never
         raises (E-STOP calls it). True if the chain was running. Counted even when none is: a start
         being checked meanwhile is refused."""
-        self._stops += 1
-        if not self.alive():
-            return False
-        self._why = why
-        self._stop.set()
+        with self._lock:                          # against a start: counted, or seen running
+            self._stops += 1
+            if not self.alive():
+                return False
+            self._why = why
+            self._stop.set()
         try:
             self.on_stop(why, release)
         except Exception:
