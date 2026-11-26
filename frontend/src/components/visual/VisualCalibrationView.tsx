@@ -61,6 +61,7 @@ import {
 } from "./MeasureJointRanges";
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
+import { useRigChain } from "./rigHandsData";
 import { fitOf, savable, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
@@ -871,6 +872,11 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
   // The one button (Rig & hands): while it runs, the steps it chains wait.
   const [chain] = useHandChain(pageVisible);
   const chainRunning = chain?.state === "running";
+  const { chain: rigChain } = useRigChain(pageVisible);
+  // A chain or a hand run is using the plate: closing this page must not let it go (the backend
+  // refuses that beacon too, for what this page has not seen yet).
+  const plateInUse = useRef(false);
+  plateInUse.current = chainRunning || rigChain?.state === "running" || handRun?.state === "running";
 
   // The live views are the backend's stream of every camera (it owns them), side by side, while a
   // step shows the cameras and the tab is visible; a photo is the backend's stills from all of them.
@@ -946,8 +952,9 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
   const ttConnected = !!tt?.connected;
   useEffect(() => {
     if (!ttConnected) return;
-    const off = () =>
-      navigator.sendBeacon?.("/api/visual-calibration/turntable/torque-off");
+    const off = () => {
+      if (!plateInUse.current) navigator.sendBeacon?.("/api/visual-calibration/turntable/torque-off?unload=1");
+    };
     window.addEventListener("pagehide", off);
     return () => window.removeEventListener("pagehide", off);
   }, [ttConnected]);

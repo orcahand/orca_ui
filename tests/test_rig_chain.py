@@ -270,6 +270,9 @@ def test_stop_ends_it_mid_sweep_torque_off_and_the_manual_rig_steps_wait_meanwhi
     rig.cams.gate, rig.cams.in_stills = threading.Event(), threading.Event()
     c.post(f"{RC}/start")
     assert rig.cams.in_stills.wait(30)
+    r = c.post(f"{VC}/turntable/torque-off?unload=1")     # a page closing: the chain goes on
+    assert r.status_code == 409 and "rig calibration is running" in r.json()["detail"]
+    assert c.get(RC).json()["state"] == "running"
     c.post(f"{VC}/turntable/torque-off")                  # the operator letting the plate go: a stop
     rig.cams.gate.set()
     assert _end(c)["stopped"] == "stopped (torque off)"
@@ -300,6 +303,9 @@ def test_estop_ends_it_and_it_never_runs_beside_the_hands_runs(console, monkeypa
     visual.hand_run.start("ser-0001", command=SLEEPER)
     r = console.post(f"{RC}/start")
     assert r.status_code == 409 and "a hand run is measuring" in r.json()["detail"]
+    r = console.post(f"{VC}/turntable/torque-off?unload=1")
+    assert r.status_code == 409 and "the hand run is measuring" in r.json()["detail"], "a page closing never stops it"
+    assert visual.hand_run.alive()
     visual.hand_run.stop("stopped")
     assert _wait_for(lambda: not visual.hand_run.alive())
 

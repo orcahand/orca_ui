@@ -828,10 +828,26 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             return t.state()
         return {**motor(run), "calibration": result}
 
+    def unload_refusal() -> str | None:
+        """Why a page closing (its unload beacon) must not let the plate go: a chain or a hand run uses it."""
+        rig_chain, chain, run = rig_run["chain"], measure.get("chain"), measure["run"]
+        if rig_chain is not None and rig_chain.alive():
+            return "the rig calibration is running"
+        if chain is not None and chain.alive():
+            return "the hand's one button is running"
+        if run is not None and run.alive():
+            return "the hand run is measuring"
+        return None
+
     @router.post("/turntable/torque-off")
-    def turntable_torque_off() -> dict:
+    def turntable_torque_off(unload: bool = Query(False)) -> dict:
         """Torque off, still connected: the plate turns by hand and its angle is still read. While
-        the rig's one button runs, this stops it (its next move would turn the torque on again)."""
+        the rig's one button runs, this stops it (its next move would turn the torque on again).
+        `unload`: a page's beacon as it closes, refused (409) while a chain or a hand run uses the plate:
+        closing a page never stops them."""
+        if unload and (why := unload_refusal()):
+            raise HTTPException(409, f"{why}: a page closing leaves the plate to it (Stop or E-STOP ends it)")
+
         def off(t):
             t.release()
             return t.state()
