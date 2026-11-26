@@ -1481,7 +1481,7 @@ export function VisualCalibrationView() {
       case "camera":
         return {
           state: seen || begun ? "done" : "todo",
-          note: seen ? "locked" : "A back · B side, 45°",
+          note: seen ? "locked" : "A low · B high, 45° down",
         };
       case "light":
         return {

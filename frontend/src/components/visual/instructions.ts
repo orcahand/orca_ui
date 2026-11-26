@@ -52,9 +52,9 @@ export const STEPS: StepDef[] = [
   {
     id: 'mount',
     phase: 'rig',
-    title: 'Mount the object',
+    title: 'Mount the tower',
     copy: (rig) =>
-      `The calibration object goes on the hand connector: the two rods, then four radial M3. It bolts on any of four ways; all work, the calibration finds which way it sits${rig?.mounting ? ` (now: side 0 faces the camera at ${side0(rig)})` : ''}.`,
+      `The calibration tower goes on the hand connector: the two rods, then four radial M3. It bolts on any of four ways; all work, the calibration finds which way it sits${rig?.mounting ? ` (now: side 0 faces the camera at ${side0(rig)})` : ''}.`,
     art: 'mount',
     live: true,
     overlay: true,
@@ -64,7 +64,7 @@ export const STEPS: StepDef[] = [
     phase: 'rig',
     title: 'Set up the cameras',
     copy: () =>
-      'Two cameras, as the rig config names them: camera A above at the back, camera B on the side rail 45° down. The console owns them: the view here is its preview, every photo is taken by both. With the tower on the plate, Check cameras locks focus and exposure to the rig config and proves which camera is which. It refuses missing cameras, and swapped ones: then “python -m visual_calibration.sweep --assign-cameras --swap” (in orca_core’s experiments/visual_calibration) trades A and B in the rig config, and Check cameras again. From here on, don’t touch the cameras.',
+      'Two cameras, as the rig config names them: camera A low and almost level, camera B high, looking down about 45°. The console owns them: the view here is its preview, every photo is taken by both. With the tower on the plate, Check cameras locks focus and exposure to the rig config and proves which camera is which. It refuses missing cameras, and swapped ones: then “python -m visual_calibration.sweep --assign-cameras --swap” (in orca_core’s experiments/visual_calibration) trades A and B in the rig config, and Check cameras again. From here on, don’t touch the cameras.',
     art: 'camera',
     live: true,
   },
@@ -107,7 +107,7 @@ export const STEPS: StepDef[] = [
       'Close any camera app that sets the cameras’ focus and exposure (Logi Tune for Logitech cameras). Don’t touch the cameras.',
       `Press “Park for the swap”: the plate turns to ${rig?.swap_angle ?? 180}° (the connector’s two rods side by side, facing you) and the torque is released. The plate then turns freely by hand; its angle is kept.`,
       'Take the tower off: undo the four radial M3, lift it straight up off the two rods.',
-      `Put the hand on the same two rods, upright: at the parked ${rig?.swap_angle ?? 180}° the PALM FACES THE CAMERA (the way tile H faced), the back of the hand away. Right hand: seen from the camera the thumb is on the right; thumb on the left means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
+      `Put the hand on the same two rods, upright: at the parked ${rig?.swap_angle ?? 180}° the THUMB AND INDEX SIDE FACES CAMERA A (the low camera), the little-finger side away. The palm can’t face camera A. Thumb side away from camera A means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
       'Route the hand’s cables with slack for the plate’s full 320°: turn the plate by hand from end to end once and check nothing pulls or catches.',
     ],
     art: 'swap',
