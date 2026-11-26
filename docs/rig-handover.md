@@ -19,8 +19,18 @@ The hand steps, per hand: "Mount the hand" (park, swap the tower for the hand), 
 then one button, "Calibrate, measure, write, check" (`/api/visual-calibration/hand-chain`,
 `orca_ui/hand/hand_chain.py`): the console's calibrate operation, the hand run, the board_write
 operation and the camera check (`run_hand --check`), in that order, then a window with the results.
-A failed step ends the chain, saying which and why; Stop and E-STOP end it with its running step.
-Each step keeps its own button after it (Calibrate, Measure, Results, Write to board, Check with the
-cameras), for running one again. Write to board refuses ranges that a successful run of the hand did
-not record (`service.board_write_guard`), and replaces newer ranges on the board only after the
-operator confirms (`replace_newer`).
+A failed step ends the chain, saying which and why; Stop and E-STOP end it with its running step (a
+board write already writing is left to end, about a second, and the window says what it did), and
+one pressed while the button is starting refuses the start. Every step works on the hand the chain
+was started for: another hand connected ends the chain, torque off, and its board is not written.
+The motor calibration must calibrate every finger joint. A hand passes only with every joint
+measured and its board written: joints not measured set it aside; a write skipped (no firmware
+checkout, a plain adapter, a board firmware before 4) ends with "Measured, but the board was not
+written" and how to fix it. The check needs all 6 poses solved well (a pose that is not is taken
+again, up to twice) and the measurement's ranges in force. Each step keeps its own button after it
+(Calibrate, Measure, Results, Write to board, Check with the cameras), for running one again. Write
+to board refuses ranges that a successful run of the hand did not record (`service.board_write_guard`),
+and replaces newer ranges on the board only after the operator confirms (`replace_newer`); the line
+under it says whether what the board held was read at connect, is the copy last read (with its
+date), or could not be read. Only this write carries a hand's measured ranges to its board:
+`scripts/calibrate.py` keeps the board's.
