@@ -585,6 +585,20 @@ export interface RigChainSummary {
   gate?: RigGate | null;
 }
 
+/** The rig's cameras as the backend holds them (GET /cameras, rig_cameras.status; opens nothing):
+ * `stale` a capture's trouble not yet healed, `lost` a camera closed until it is found again,
+ * `note` what was last done about it. */
+export interface CamerasState {
+  cameras: {
+    name: string;
+    stale?: string | null;
+    lost?: { since: string; why: string } | null;
+    note?: string | null;
+  }[];
+  checked?: boolean;
+  mock?: boolean;
+}
+
 /** The rig's one button: cameras, light, camera sweep, rotation sweep, save (shaped like the hand's). */
 export interface RigChain {
   state: HandChain["state"]; // the same chain as the hand's (stopping, then the end with its summary)
@@ -683,6 +697,7 @@ export const visualApi = {
     call<Captured>(`/sessions/${id}/capture?stop=${stop}`, { method: "POST" }),
   cameraPreflight: (tiles: boolean) =>
     call<CameraPreflight>("/cameras/preflight", json({ tiles })),
+  cameras: () => call<CamerasState>("/cameras"),
   tiles: (cameras: string[]) =>
     call<Record<string, LiveTiles>>(`/cameras/tiles?cameras=${encodeURIComponent(cameras.join(","))}`),
   solve: (id: string) =>

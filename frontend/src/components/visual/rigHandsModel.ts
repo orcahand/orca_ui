@@ -7,6 +7,7 @@ import type { BoardEntry, OperationSnapshot } from "../../api/types";
 import { GOOD_PX as FIT_GOOD_PX, MAX_PX as FIT_MAX_PX, PRECISION_DEG, PRECISION_MM } from "./solve.ts";
 import type {
   ChainStep,
+  CamerasState,
   ChainSummary,
   HandChain,
   HandRun,
@@ -540,6 +541,15 @@ export function driftText(d: RunDrift | null | undefined): string {
   if (d.baseline_px === null)
     return `fit ${d.current_px?.toFixed(1) ?? "–"} px over ${d.poses} poses (a baseline after ${d.window} good ones)`;
   return `fit ${d.baseline_px.toFixed(1)} px at the start, ${d.current_px?.toFixed(1) ?? "–"} px over the last ${d.window} poses`;
+}
+
+/** A camera's trouble as the backend holds it, in one plain line: lost (until found again), its
+ * capture stale, else the last note about it; null when there is nothing to say. */
+export function cameraLine(c: CamerasState["cameras"][number] | null | undefined): string | null {
+  if (!c) return null;
+  if (c.lost) return `Lost since ${c.lost.since}: ${c.lost.why}.`;
+  if (c.stale) return `Its capture: ${c.stale}.`;
+  return c.note ? `${c.note.replace(/^./, (x) => x.toUpperCase())}.` : null;
 }
 
 /** The camera exposure as the rig config gives it (in 100 µs, 300 = 30 ms), in ms. */

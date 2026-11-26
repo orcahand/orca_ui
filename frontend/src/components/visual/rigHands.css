@@ -1013,6 +1013,14 @@
   color: var(--muted);
 }
 
+/* What the backend says of the camera (lost, stale, found again): a plain line under it. */
+.rh-cam-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 /* --- Debug --- */
 
 .rh-debug-bar {

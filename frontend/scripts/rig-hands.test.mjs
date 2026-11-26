@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  cameraLine,
   chainBusy,
   chainProgress,
   consoleAnswering,
@@ -290,4 +291,12 @@ test('the hand\'s ticks start again once the tower went on the plate after the f
   // A restart of the console forgets the rig chain: not a reason to start again.
   assert.equal(prepStale(prep, lastRigEvent(st, { state: 'idle' })), false)
   assert.deepEqual(prepOf({ tower: true }), { since: null, ticks: {} }) // the older shape: no ticks
+})
+
+test('a camera\'s trouble as one plain line: lost, stale, else its last note', () => {
+  assert.equal(cameraLine({ name: 'a', stale: null, lost: null, note: null }), null)
+  assert.equal(cameraLine({ name: 'a', lost: { since: '17:52:03', why: 'not on USB' }, stale: null, note: 'lost at 17:52:03: not on USB' }), 'Lost since 17:52:03: not on USB.')
+  assert.equal(cameraLine({ name: 'b', stale: 'no frame for 12 s', lost: null }), 'Its capture: no frame for 12 s.')
+  assert.match(cameraLine({ name: 'b', note: 'lost at 17:52:03 (not on USB); found again at index 1 at 17:53:10: run Check cameras' }), /^Lost at .*found again/)
+  assert.equal(cameraLine(undefined), null)
 })
