@@ -111,6 +111,8 @@ def test_overlay_before_calibration(tmp_path, monkeypatch):
     o = c.get("/api/visual-calibration/overlay?angle=180&rotation=90").json()
     assert o["source"]["camera"] == "nominal" and len(o["camera_from_plate"]) == 4
     assert any(t["facing"] and t["tile"] == "tile_r1_s0" for t in o["tiles"])
+    turned = c.get("/api/visual-calibration/overlay?angle=180&rotation=270").json()
+    assert turned["camera_from_plate"] == o["camera_from_plate"]                # raw pixels: the page's turn is the page's
 
 
 def test_status_twin_and_orientation(tmp_path, monkeypatch):

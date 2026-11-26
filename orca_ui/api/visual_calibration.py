@@ -804,7 +804,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def model_overlay(angle: float | None = Query(None, ge=-360, le=360), rotation: float = Query(270.0),
                       camera: str = Query("a")) -> dict:
         """What the rig model expects `camera` to see at a plate angle (default: the turntable's),
-        tiles projected into the raw image + the transforms for drawing the hand."""
+        tiles projected into the raw image + the transforms for drawing the hand. `rotation` (the
+        page's turn) is accepted and unused: the pixels are the raw image's, whatever the turn."""
         vc()
         from visual_calibration.overlay import overlay
         r = rig_config()
@@ -813,7 +814,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if angle is None:
             t = table.get("t")
             angle = t.angle() if t is not None and t.zero is not None else 0.0
-        return overlay(r, float(angle), rotation, camera)
+        return overlay(r, float(angle), camera)
 
     @router.get("/status")
     def status() -> dict:
