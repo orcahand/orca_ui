@@ -181,7 +181,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(detect.TileDetector, "detect", detect_)
     cams = Cameras(scene, lambda: opened[-1].peek_angle())
     c = client_for(tmp_path / "sessions", mock=True, cameras=cams)
-    rig.scene, rig.cams, rig.client, rig.opened = scene, cams, c, opened
+    rig.scene, rig.cams, rig.client, rig.opened, rig.sessions = scene, cams, c, opened, tmp_path / "sessions"
     return rig
 
 
@@ -254,6 +254,74 @@ def test_a_chain_session_saved_by_hand_brings_the_controls_its_photos_were_taken
     r = c.post(f"{VC}/sessions/{sid}/apply").json()
     assert r["gate"]["verdict"] == "ok" and r["camera_settings"].endswith("rig.yaml")
     assert RigConfig.load().cameras["a"]["uvc"]["absolute_focus"] == 21, "the session's own, back with its lens"
+
+
+def test_a_calibration_that_cannot_be_written_puts_the_tuned_controls_back(rig, monkeypatch):
+    """rig.yaml (the focus) is written before calibration.yaml (the lens): when the lens cannot be
+    written, rig.yaml is put back as it was, or the next preflight would set a focus no lens was solved at."""
+    from visual_calibration import session
+    from visual_calibration.rig_config import RigConfig, save_rig_local_uvc
+    c = rig.client
+    before = open(save_rig_local_uvc(RigConfig.load(), {"a": {"absolute_focus": 70}})).read()
+
+    def apply(self, rig=None, result=None):
+        raise OSError("disk full")
+    monkeypatch.setattr(session.Session, "apply", apply)
+    c.post(f"{RC}/start")
+    end = _end(c)
+    assert (end["state"], end["failed_step"]) == ("failed", "save"), end
+    assert "disk full" in end["reason"] and "put back as it was" in end["reason"]
+    assert open(RigConfig.load().local_path).read() == before and _rig_files()[0] is None
+    assert RigConfig.load().cameras["a"]["uvc"]["absolute_focus"] == 70
+
+
+def test_the_manual_save_applies_the_very_result_its_gate_passed(rig, monkeypatch):
+    """The gate and the apply read one result, under the rig lock: a solve landing in between (here
+    right after the gate) cannot slip a result past the gate."""
+    from visual_calibration import save_gate
+    c = rig.client
+    c.post(f"{RC}/start")
+    sid = _end(c)["steps"][3]["result"]["session"]
+    path = __import__("pathlib").Path(rig.sessions) / sid / "result.yaml"
+    good = yaml.safe_load(path.read_text())
+    real = save_gate.gate
+
+    def gate(result, step):
+        verdict = real(result, step)
+        bad = {**good, "fit": {**good["fit"], "reprojection_px": 9.0}}
+        path.write_text(yaml.safe_dump(bad))    # another solve's result, right after the gate looked
+        return verdict
+    monkeypatch.setattr(save_gate, "gate", gate)
+    r = c.post(f"{VC}/sessions/{sid}/apply")
+    assert r.status_code == 200 and r.json()["gate"]["verdict"] == "ok"
+    assert _rig_files()[0]["fit"] == good["fit"], "the result the gate passed, not the one written after"
+
+
+def test_a_save_goes_into_the_connected_rig_s_folder_when_this_computer_has_several(rig, monkeypatch):
+    """Two rig folders here: the connected rig (found by its board's USB serial) is the one the
+    start checked, and the one the save writes, not the one the session's name would pick."""
+    import types
+    from visual_calibration import rig_home, turntable
+    root = rig_home.rigs_root()
+    for rid, serial in (("rig-1", "SER1"), ("rig-2", "SER2")):
+        (root / rid).mkdir(parents=True)
+        (root / rid / "rig.yaml").write_text(f"id: {rid}\nusb_serial: {serial}\n")
+    opening = turntable.Turntable.open.__func__
+
+    def open_(cls, *a, **kw):
+        t = opening(cls, *a, **kw)
+        t.bus = types.SimpleNamespace(usb_serial="SER2", model="mock")
+        return t
+    monkeypatch.setattr(turntable.Turntable, "open", classmethod(open_))
+    c = rig.client
+    assert c.post(f"{VC}/turntable/connect", json={}).status_code == 200
+    c.post(f"{RC}/start")
+    end = _end(c)
+    assert end["summary"]["verdict"] == "saved" and end["summary"]["rig"] == "rig-2", end["summary"]
+    saved = yaml.safe_load((root / "rig-2" / "calibration.yaml").read_text())
+    assert saved["rotation_session"] == end["steps"][3]["result"]["session"]
+    assert yaml.safe_load((root / "rig-2" / "rig.yaml").read_text())["cameras"]["a"]["uvc"]["absolute_focus"] == 21
+    assert [p.parent.name for p in root.glob("*/calibration.yaml")] == ["rig-2"]
 
 
 def test_a_fit_over_1_6_px_is_not_saved_and_the_tuned_controls_are_dropped(rig):

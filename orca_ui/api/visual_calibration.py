@@ -219,6 +219,36 @@ def _orientation(obj, dets) -> dict | None:
     return display_rotation(obj, dets)
 
 
+class SaveBlocked(Exception):
+    """The save gate blocked the save (`gate`: what it found): nothing was saved."""
+
+    def __init__(self, gate: dict):
+        super().__init__("; ".join(gate["blocks"]))
+        self.gate = gate
+
+
+def _read_text(path: str | None) -> str | None:
+    try:
+        return Path(path).read_text() if path else None
+    except FileNotFoundError:
+        return None
+
+
+def _put_back(path: str, text: str | None) -> bool:
+    """`path` as it was (`text`; None: it did not exist), replaced at once. False if it could not be."""
+    try:
+        if text is None:
+            Path(path).unlink(missing_ok=True)
+        else:
+            tmp = Path(f"{path}.restore")
+            tmp.write_text(text)
+            os.replace(tmp, path)
+        return True
+    except OSError:
+        logger.exception("could not put %s back", path)
+        return False
+
+
 class StudyNote(BaseModel):
     text: str
     who: str = "agent"
@@ -1318,32 +1348,52 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Save to rig, through the save gate (visual_calibration.save_gate): 409 when it blocks;
         `gate` says what it found (a warning saves)."""
         s = open_session(sid)
-        g = session_gate(s)
-        if g is not None and s.result() is not None and g["verdict"] == "block":
-            raise HTTPException(409, "not saved: " + "; ".join(g["blocks"]))
         try:
-            return {**save_session(s), "gate": g}
+            return save_session(s)
+        except SaveBlocked as e:
+            raise HTTPException(409, f"not saved: {e}") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
-    def save_session(s) -> dict:
-        """The session into the rig's calibration and, for one the rig's one button took (its photos
-        at tuned focus and exposure), those controls into the rig's rig.yaml first: the lens and the
-        focus go into force together. {path, camera_settings}."""
-        from visual_calibration.rig_config import save_rig_local_uvc
-        if s.result() is None:
-            raise ValueError("solve first")
-        controls, rig = s.meta.get("camera_controls"), s.rig
-        rig.own_file("calibration.yaml")           # both files' folder known before either is written
+    def session_rig(s):
+        """The rig a session is saved into: the one connected (its folder, the one the rig chain's
+        start checked), as the session's name and version load it. Session.rig would pick a folder
+        without asking which rig is connected."""
+        from visual_calibration.rig_config import RigConfig
+        return RigConfig.load(s.meta["rig"], s.meta["rig_version"], rig_id=table.get("rig_id"))
+
+    def save_session(s, check=None) -> dict:
+        """Under the rig lock (no solve meanwhile): the session's last solve through the save gate
+        (SaveBlocked), then into the connected rig's calibration and, for one the rig's one button
+        took (its photos at tuned focus and exposure), those controls into the rig's rig.yaml first:
+        the lens and the focus go into force together, or neither (rig.yaml put back when the
+        calibration cannot be written). `check()`: raises to save nothing (the chain's Stop).
+        {path, camera_settings, gate}."""
+        from visual_calibration.rig_config import CALIBRATION_FILE, save_rig_local_uvc
+        from visual_calibration.save_gate import gate
+        rig = session_rig(s)
+        rig.own_file(CALIBRATION_FILE)             # both files' folder known before either is written
         with lock:
+            if check is not None:
+                check()
+            result, step = s.result(), s.meta.get("step")
+            if result is None:
+                raise ValueError("solve first")
+            g = gate(result, step) if step in ("camera", "rotation") else None
+            if g is not None and g["verdict"] == "block":
+                raise SaveBlocked(g)
+            controls = s.meta.get("camera_controls")
+            before = _read_text(rig.local_path) if controls else None
             settings = save_rig_local_uvc(rig, controls) if controls else None
             try:
-                path = s.apply()
+                path = s.apply(rig=rig, result=result)     # the very result the gate passed
             except Exception as e:
+                put_back = settings and _put_back(settings, before)
                 raise ValueError(f"the calibration was not saved ({type(e).__name__}: {e})"
-                                 + (f"; the session's camera controls were already written to {settings}"
-                                    if settings else "")) from e
-        return {"path": path, "camera_settings": settings}
+                                 + (f"; {settings} put back as it was" if put_back else
+                                    f"; the session's camera controls stay written to {settings}" if settings
+                                    else "")) from e
+        return {"path": path, "camera_settings": settings, "gate": g}
 
     STUDY_URL = os.environ.get("ORCA_STUDY_URL", "http://127.0.0.1:5010")
 
@@ -2108,15 +2158,13 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         from orca_ui.hand.hand_chain import StepFailed
         sid = (chain.result("rotation_sweep") or {}).get("session")
         s = open_session(sid)
-        g = session_gate(s)
-        if g["verdict"] == "block":
-            raise StepFailed("not saved: " + "; ".join(g["blocks"]), {"gate": g, "session": sid})
-        chain.check_stop()
         try:
-            saved = save_session(s)
+            saved = save_session(s, check=chain.check_stop)    # a Stop that came first: nothing saved
+        except SaveBlocked as e:
+            raise StepFailed(f"not saved: {e}", {"gate": e.gate, "session": sid}) from e
         except (ValueError, OSError) as e:          # RigConfigError is a ValueError
-            raise StepFailed(f"not saved: {e}", {"gate": g, "session": sid}) from e
-        return _plain({**saved, "gate": g, "session": sid, "camera_controls": s.meta.get("camera_controls")})
+            raise StepFailed(f"not saved: {e}", {"session": sid}) from e
+        return _plain({**saved, "session": sid, "camera_controls": s.meta.get("camera_controls")})
 
     def rig_chain_stop(why: str, release: bool) -> None:
         """Stop / E-STOP: the plate's torque off now; the running step ends at its next move or photo."""
