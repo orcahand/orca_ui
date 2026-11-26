@@ -276,6 +276,9 @@ def test_the_hold_lease_is_taken_by_the_move_that_runs_and_counts_from_its_end(t
     while c.get(api).json()["torque"] and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not c.get(api).json()["torque"]                              # the watchdog let it go
+
+
+def test_lookup_table_command(tmp_path, monkeypatch):
     import json
     import sys
 
