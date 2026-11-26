@@ -69,8 +69,15 @@ const RIG_VERDICTS: Record<RigChainSummary["verdict"], { word: string; tone: Ton
   stopped: { word: "STOPPED", tone: "idle", mark: "■" },
 };
 
-export function rigVerdictOf(s: RigChainSummary) {
+export function rigVerdictOf(s: Pick<RigChainSummary, "verdict">) {
   return RIG_VERDICTS[s.verdict] ?? RIG_VERDICTS.failed;
+}
+
+/** A rig calibration's verdict: its summary's, else its own state's (done is saved: the save step
+ * passed, only the summary failed). */
+export function rigVerdictName(chain: Pick<RigChain, "state" | "summary">): RigChainSummary["verdict"] {
+  if (chain.summary?.verdict) return chain.summary.verdict;
+  return chain.state === "done" ? "saved" : chain.state === "stopped" ? "stopped" : "failed";
 }
 
 /** The connected hand's one button summary as one of the five verdicts. */

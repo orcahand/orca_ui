@@ -559,7 +559,7 @@ export type RigChainStepName = "cameras" | "light" | "camera_sweep" | "rotation_
 export interface RigChainStep {
   name: RigChainStepName;
   label: string;
-  state: "todo" | "running" | "done" | "failed" | "skipped";
+  state: "todo" | "running" | "done" | "failed" | "skipped" | "stopped";
   reason: string | null;
   result?: Record<string, unknown> | null;
   started: number | null;

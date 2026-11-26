@@ -18,6 +18,7 @@ import {
   PRECISION_MM,
   precisionOk,
   rigNeedsWork,
+  rigVerdictName,
   rigVerdictOf,
   when,
   whenDay,
@@ -164,10 +165,11 @@ function RigResult({
   onDebug: () => void;
 }) {
   const s = chain.summary;
-  const v = rigVerdictOf(s ?? { verdict: chain.state === "stopped" ? "stopped" : "failed", next: "" });
+  const verdict = rigVerdictName(chain);
+  const v = rigVerdictOf({ verdict });
   const gate = gateOf(s?.gate);
   const fit = s?.gate?.fit_px ?? null;
-  const saved = s?.verdict === "saved" || s?.verdict === "saved_with_warning";
+  const saved = verdict === "saved" || verdict === "saved_with_warning";
   const failed = chain.steps?.find((x) => x.name === chain.failed_step);
   return (
     <div className="rh-work">

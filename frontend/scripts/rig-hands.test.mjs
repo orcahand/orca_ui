@@ -13,6 +13,7 @@ import {
   parkedAt,
   prepLeft,
   rigStation,
+  rigVerdictName,
   rigVerdictOf,
   stopAt,
   trendLine,
@@ -112,6 +113,11 @@ test('the five verdicts, and the rig calibration\'s', () => {
   assert.equal(rigVerdictOf({ verdict: 'saved_with_warning' }).tone, 'warn')
   assert.equal(rigVerdictOf({ verdict: 'failed' }).word, 'FAILED')
   assert.equal(rigVerdictOf({ verdict: 'not_saved' }).tone, 'err')
+  // A chain that ended without its summary: done is saved (its save step passed), never FAILED.
+  assert.equal(rigVerdictName({ state: 'done', summary: null }), 'saved')
+  assert.equal(rigVerdictName({ state: 'stopped', summary: null }), 'stopped')
+  assert.equal(rigVerdictName({ state: 'failed', summary: null }), 'failed')
+  assert.equal(rigVerdictName({ state: 'done', summary: { verdict: 'not_saved', next: '' } }), 'not_saved')
 })
 
 test('the one button\'s progress: poses and the run\'s own estimate, the later steps at their usual minutes', () => {
