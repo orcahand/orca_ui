@@ -25,11 +25,16 @@ import {
   handRunState,
   MANUAL,
   mmss,
+  NO_PREP,
   parkedAt,
   prepLeft,
+  prepOf,
+  prepStale,
+  prepTick,
   stopAt,
   trendLine,
   verdictOf,
+  type Prep,
   type PrepId,
 } from "./rigHandsModel";
 import { Check, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
@@ -104,6 +109,7 @@ export function HandPrepare({
   onStartError,
   onDebug,
   onRig,
+  rigEvent,
 }: {
   rig: RigInfo | null;
   tt: Turntable | null;
@@ -114,30 +120,40 @@ export function HandPrepare({
   onStartError: (message: string) => void; // also shown once the page has turned to a chain that holds the rig
   onDebug: (step: StepId) => void;
   onRig: () => void;
+  rigEvent: number | null; // the last time the tower went on the plate (ms): ticks from before are stale
 }) {
   const status = useAppStore((s) => s.status);
   const hand = useAppStore((s) => s.handInfo?.hand ?? null);
   const handSide = useAppStore((s) => s.handInfo?.side ?? null);
   const missing = useRigMissing((s) => s.missing);
-  const [ticks, setTicks] = useState<Partial<Record<PrepId, boolean>>>(() => stored(PREP_KEY, {}));
+  const [prep, setPrep] = useState<Prep>(() => prepOf(stored<unknown>(PREP_KEY, null)));
+  const ticks = prep.ticks;
   const [boards, setBoards] = useBoards();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const tick = (id: PrepId, on = true) =>
-    setTicks((t) => {
-      const next = { ...t, [id]: on };
+    setPrep((p) => {
+      const next = prepTick(p, id, on);
       store(PREP_KEY, next);
       return next;
     });
+  // The tower went on the plate since the first tick (a rig check or calibration, here or from
+  // anywhere else): the list starts again.
+  useEffect(() => {
+    if (prepStale(prep, rigEvent)) {
+      clearPrep();
+      setPrep(NO_PREP);
+    }
+  }, [prep, rigEvent]);
 
   const swap = rig?.swap_angle ?? 180;
   const atPark = !!tt?.connected && !tt.torque && parkedAt(tt.angle, swap);
   useEffect(() => {
     if (atPark && !ticks.parked) tick("parked");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atPark]);
+  }, [atPark, ticks.parked]);
 
   // The boards are probed when the hand settles (connected or gone), not on every step between.
   const settled = status?.state === "connected" || status?.state === "disconnected" ? status.state : null;
@@ -182,7 +198,7 @@ export function HandPrepare({
     try {
       await visualApi.handChainStart();
       clearPrep();
-      setTicks({});
+      setPrep(NO_PREP);
       onStarted();
     } catch (e) {
       setError((e as Error).message);

@@ -15,7 +15,7 @@ import { STEPS, type StepId } from "./instructions";
 import { useHandChain, useHandRun } from "./MeasureJointRanges";
 import { useRigMissing } from "./missing";
 import { clearPrep, store, stored, useLostChain, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
-import { chainBusy, consoleAnswering, handStation, lostText, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
+import { chainBusy, consoleAnswering, handStation, lastRigEvent, lostText, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
 import { Note, Pill } from "./rigHandsUi";
 import { RigScreen } from "./RigScreen";
 import { VisualCalibrationView } from "./VisualCalibrationView";
@@ -339,6 +339,7 @@ export function RigHandsView() {
               onStartError={setHandError}
               onDebug={openStep}
               onRig={() => setScreen("rig")}
+              rigEvent={lastRigEvent(status, rigChain.chain)}
             />
           </>
         )}

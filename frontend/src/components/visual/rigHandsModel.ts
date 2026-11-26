@@ -303,6 +303,44 @@ export type PrepId = "parked" | "tower" | "mount" | "cables" | "connected";
 export const PREP: PrepId[] = ["parked", "tower", "mount", "cables", "connected"];
 export const MANUAL: PrepId[] = ["tower", "mount", "cables"];
 
+/** The assembler's ticks on the hand's list, and when the first of them was made (ms). */
+export interface Prep {
+  since: number | null;
+  ticks: Partial<Record<PrepId, boolean>>;
+}
+
+export const NO_PREP: Prep = { since: null, ticks: {} };
+
+/** The list as this browser kept it (anything else, an older shape included, is no ticks). */
+export function prepOf(saved: unknown): Prep {
+  const p = saved as Partial<Prep> | null;
+  return p && typeof p === "object" && typeof p.since === "number" && p.ticks && typeof p.ticks === "object"
+    ? { since: p.since, ticks: p.ticks }
+    : NO_PREP;
+}
+
+/** The list with one more tick (the first one dates it). */
+export function prepTick(p: Prep, id: PrepId, on: boolean, now = Date.now()): Prep {
+  return { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
+}
+
+/** The last time the tower went on the plate, as far as the backend says (ms): the rig
+ * calibration's start, the calibration's date, the last quick check's. */
+export function lastRigEvent(status: RigStatus | null, chain: RigChain | null): number | null {
+  const at = [
+    chain?.started ? chain.started * 1000 : NaN,
+    status?.calibrated_at ? Date.parse(status.calibrated_at) : NaN,
+    status?.last_check?.at ? Date.parse(status.last_check.at) : NaN,
+  ].filter((t) => Number.isFinite(t));
+  return at.length ? Math.max(...at) : null;
+}
+
+/** Ticks made before the tower last went on the plate (from this page or any other): the hand's
+ * list starts again. */
+export function prepStale(p: Prep, lastEvent: number | null): boolean {
+  return p.since !== null && lastEvent !== null && lastEvent > p.since;
+}
+
 /** What is left to tick before Start. */
 export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
   return PREP.filter((p) => !done[p]);

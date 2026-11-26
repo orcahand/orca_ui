@@ -156,7 +156,7 @@ export function store(key: string, value: unknown) {
   }
 }
 
-export const PREP_KEY = "orca-ui.rig-hands.prep"; // the assembler's ticks on the hand's list, until a start
+export const PREP_KEY = "orca-ui.rig-hands.prep"; // the assembler's ticks on the hand's list (rigHandsModel.Prep), until a start
 
 /** The hand's list starts again: after a start, or once the tower went on the plate. */
 export function clearPrep() {

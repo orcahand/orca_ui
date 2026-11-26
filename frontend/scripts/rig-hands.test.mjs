@@ -11,6 +11,7 @@ import {
   gateOf,
   handBoards,
   handRunState,
+  lastRigEvent,
   lostChain,
   lostText,
   handStation,
@@ -18,6 +19,9 @@ import {
   opensOn,
   parkedAt,
   prepLeft,
+  prepOf,
+  prepStale,
+  prepTick,
   rememberChain,
   rigDial,
   rigStation,
@@ -271,4 +275,19 @@ test('a run the console\'s restart lost: seen running, then idle with no start',
   // The page opens on it.
   assert.equal(opensOn({ status: status({ due: true }), hand: idle, rig: null, run: null, handSeen: null, lostHand: true }), 'hand')
   assert.equal(opensOn({ status: status(), hand: idle, rig: idle, run: null, handSeen: null, lostRig: true }), 'rig')
+})
+
+test('the hand\'s ticks start again once the tower went on the plate after the first of them, from anywhere', () => {
+  const t0 = Date.parse('2026-11-26T18:00:00')
+  let prep = prepTick(prepOf(null), 'tower', true, t0)
+  prep = prepTick(prep, 'mount', true, t0 + 60_000)
+  assert.equal(prep.since, t0) // dated by its first tick
+  const st = status({ calibrated_at: '2026-11-26T17:16:00', last_check: check([]) }) // the check at 17:40
+  assert.equal(prepStale(prep, lastRigEvent(st, null)), false)
+  // Calibrated again (from another tab or the CLI), or the rig's one button started: stale.
+  assert.equal(prepStale(prep, lastRigEvent(status({ calibrated_at: '2026-11-26T18:20:00' }), null)), true)
+  assert.equal(prepStale(prep, lastRigEvent(st, { state: 'running', started: t0 / 1000 + 300 })), true)
+  // A restart of the console forgets the rig chain: not a reason to start again.
+  assert.equal(prepStale(prep, lastRigEvent(st, { state: 'idle' })), false)
+  assert.deepEqual(prepOf({ tower: true }), { since: null, ticks: {} }) // the older shape: no ticks
 })
