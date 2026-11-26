@@ -65,7 +65,7 @@ import {
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
 import { RigStatusLine } from "./RigStatusLine";
-import { fitOf, solvedWell } from "./solve";
+import { fitOf, savable, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
 import { StopDial } from "./StopDial";
@@ -1721,7 +1721,7 @@ export function VisualCalibrationView() {
     if (
       step.solve &&
       solved &&
-      solvedWell(session) &&
+      savable(session) &&
       !saved.includes(session!.id)
     )
       actions.push({

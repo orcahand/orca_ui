@@ -82,7 +82,7 @@ export const STEPS: StepDef[] = [
     title: 'Calibrate the camera',
     tag: '1a',
     copy: () =>
-      'The motor finds its hard stop, then turns the plate through every stop and a photo is taken at each. Solve finds the lens. Good is under 0.5 px.',
+      'The motor finds its hard stop, then turns the plate through every stop and a photo is taken at each. Solve finds the lens. Good is under 1.0 px; over 1.6 px it is not saved.',
     live: true,
     sweep: 'camera',
     solve: true,
