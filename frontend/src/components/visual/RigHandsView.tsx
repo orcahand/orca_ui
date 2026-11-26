@@ -136,6 +136,7 @@ export function RigHandsView() {
   };
   const openStep = useCallback((step: StepId) => {
     setDrawer(false);
+    setPageStep(null);
     setDebugStep(step);
   }, []);
   // The tower goes on the plate for a check or a calibration: the hand's ticks start again after.
@@ -186,7 +187,9 @@ export function RigHandsView() {
       });
   };
 
-  const debugTitle = debugStep ? STEPS.find((s) => s.id === debugStep)?.title : null;
+  // The step page moves on by itself (its Next): the bar names the step it shows.
+  const [pageStep, setPageStep] = useState<StepId | null>(null);
+  const debugTitle = debugStep ? STEPS.find((s) => s.id === (pageStep ?? debugStep))?.title : null;
   const blocked = startBlocked(chain, run, rigRunning, op);
   const rigNote =
     status && rigNeedsWork(status)
@@ -344,7 +347,14 @@ export function RigHandsView() {
           </>
         )}
       </section>
-      {debugStep && <VisualCalibrationView key={debugStep} initialStep={debugStep} />}
+      {debugStep && (
+        <VisualCalibrationView
+          key={debugStep}
+          initialStep={debugStep}
+          live={{ handRun: run, refreshHandRun: refreshRun, chain, rigChain: rigChain.chain }}
+          onStep={setPageStep}
+        />
+      )}
       <DebugDrawer
         open={drawer}
         onClose={() => setDrawer(false)}

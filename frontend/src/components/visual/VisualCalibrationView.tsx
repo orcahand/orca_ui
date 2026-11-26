@@ -27,8 +27,11 @@ import {
   grabFrame,
   visualApi,
   type Detected,
+  type HandChain,
+  type HandRun,
   type LiveFit,
   type ModelOverlay,
+  type RigChain,
   type RigInfo,
   type Session,
   type SessionKind,
@@ -766,7 +769,23 @@ function nearestStep(steps: StepDef[], id: StepId): number {
   return best;
 }
 
-export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) {
+/** What Rig & hands already polls, handed down so that an open step doesn't poll it a second time. */
+export interface LiveReads {
+  handRun: HandRun | null;
+  refreshHandRun: () => void;
+  chain: HandChain | null;
+  rigChain: RigChain | null;
+}
+
+export function VisualCalibrationView({
+  initialStep,
+  live: given,
+  onStep,
+}: {
+  initialStep: StepId;
+  live?: LiveReads; // polled here when not given
+  onStep?: (step: StepId) => void; // the step shown, as it changes on the page
+}) {
   // Each camera's turn. Auto: the backend reads the tower's up from the tiles in its live frames;
   // a click on a turn overrides it, for that camera.
   const [rotations, setRotations] = useState<Record<string, Rotation>>(() =>
@@ -860,6 +879,11 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
   // A step that is not on offer (a research extra) shows the nearest one.
   const index = nearestStep(shown, stepId);
   const step = shown[index];
+  const onStepRef = useRef(onStep);
+  onStepRef.current = onStep;
+  useEffect(() => {
+    onStepRef.current?.(step.id);
+  }, [step.id]);
   const kind = step.sweep ?? null;
   const session = kind ? byKind[kind] : null;
   const stops = rig?.stops ?? [];
@@ -868,12 +892,16 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
   // The stream stops while the tab is hidden (no decoding for nobody).
   const pageVisible = usePageVisible();
   // The rig's hand run (Measure joint ranges), followed on the hand steps.
-  const [handRun, refreshHandRun] = useHandRun(pageVisible);
+  // Rig & hands hands down what it polls; on its own the page polls them itself.
+  const ownHandRun = useHandRun(pageVisible && !given);
+  const [handRun, refreshHandRun] = given ? [given.handRun, given.refreshHandRun] : ownHandRun;
   const { mine: myRun, other: otherRun } = runsFor(handRun, handId);
   // The one button (Rig & hands): while it runs, the steps it chains wait.
-  const [chain] = useHandChain(pageVisible);
+  const [ownChain] = useHandChain(pageVisible && !given);
+  const chain = given ? given.chain : ownChain;
   const chainRunning = chainBusy(chain);
-  const { chain: rigChain } = useRigChain(pageVisible);
+  const ownRigChain = useRigChain(pageVisible && !given).chain;
+  const rigChain = given ? given.rigChain : ownRigChain;
   // A chain or a hand run is using the plate: closing this page must not let it go (the backend
   // refuses that beacon too, for what this page has not seen yet).
   const plateInUse = useRef(false);
