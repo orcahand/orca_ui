@@ -192,7 +192,7 @@ import numpy as np
 from fastapi import FastAPI
 sys.path.insert(0, sys.argv[2])
 from orca_ui.api.visual_calibration import build_router
-from orca_ui.cli import console_server
+from orca_ui.cli import console_server, serve
 from visual_calibration import preview
 from visual_calibration.preview import PreviewStream
 preview.jpeg = lambda img, quality: b"\\xff\\xd8" + bytes(8)
@@ -213,23 +213,20 @@ class Cameras:                                   # one camera, a new frame every
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
+    if sys.argv[3:] == ["fail"]:
+        raise RuntimeError("the startup failed")
     yield
     app.state.visual.close_cameras()             # as the console's lifespan does, last
 
 app = FastAPI(lifespan=lifespan)
 app.state.visual = build_router(cameras=Cameras())
 app.include_router(app.state.visual)
-console_server(app, "127.0.0.1", int(sys.argv[1])).run()
+serve(console_server(app, "127.0.0.1", int(sys.argv[1])))
 """
 
 
-def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
-    """A page streaming a camera must not keep the console from shutting down: one SIGINT ends the
-    stream and the app's teardown runs (it stops the hand run, drops the plate's torque, closes the
-    cameras). Before, uvicorn waited on the stream and a second Ctrl-C skipped the teardown."""
-    import http.client
+def serve_script(tmp_path, *args):
     import os
-    import signal
     import socket
     import subprocess
     with socket.socket() as sock:
@@ -237,8 +234,25 @@ def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
         port = sock.getsockname()[1]
     script = tmp_path / "serve.py"
     script.write_text(SERVE)
-    proc = subprocess.Popen([sys.executable, str(script), str(port), str(EXPERIMENT)], stdout=subprocess.PIPE,
+    proc = subprocess.Popen([sys.executable, str(script), str(port), str(EXPERIMENT), *args], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, env={**os.environ, "ORCA_RIG_AUTODETECT": "0"})
+    return proc, port
+
+
+def test_a_failed_startup_exits_with_3(tmp_path):
+    """As uvicorn.run does: a console whose startup failed says so in its exit code."""
+    proc, _ = serve_script(tmp_path, "fail")
+    out, _ = proc.communicate(timeout=20)
+    assert proc.returncode == 3 and "the startup failed" in out
+
+
+def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
+    """A page streaming a camera must not keep the console from shutting down: one SIGINT ends the
+    stream and the app's teardown runs (it stops the hand run, drops the plate's torque, closes the
+    cameras). Before, uvicorn waited on the stream and a second Ctrl-C skipped the teardown."""
+    import http.client
+    import signal
+    proc, port = serve_script(tmp_path)
     try:
         for _ in range(100):
             try:
@@ -252,8 +266,9 @@ def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
         t = time.monotonic()
         proc.send_signal(signal.SIGINT)
         out, _ = proc.communicate(timeout=10)
-        assert proc.returncode is not None and time.monotonic() - t < 2.5, out   # well before the grace ends
+        assert proc.returncode == 0 and time.monotonic() - t < 2.5, out          # well before the grace ends
         assert "TEARDOWN cameras closed" in out and "Application shutdown complete" in out
+        assert "Traceback" not in out                                            # a quiet Ctrl-C, as uvicorn.run
     finally:
         if proc.poll() is None:
             proc.kill()

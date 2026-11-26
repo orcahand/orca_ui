@@ -278,7 +278,21 @@ def main(argv=None) -> None:
         # Browser targets localhost even when bound wider.
         launch_after_startup(f"http://localhost:{settings.port}")
 
-    console_server(app, settings.host, settings.port).run()
+    serve(console_server(app, settings.host, settings.port))
+
+
+STARTUP_FAILURE = 3    # the exit code when the app's startup failed (uvicorn.run's)
+
+
+def serve(server) -> None:
+    """Run the server as uvicorn.run does: a Ctrl-C ends it quietly (uvicorn raises the signal again
+    once it has shut down), a startup that failed exits with STARTUP_FAILURE."""
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
 
 
 SHUTDOWN_GRACE_S = 3.0  # open responses get this long after Ctrl-C, then the teardown runs anyway
