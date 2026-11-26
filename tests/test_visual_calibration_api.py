@@ -332,3 +332,25 @@ def test_a_torque_off_the_motor_did_not_take_is_tried_again(tmp_path, monkeypatc
     while held() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not held() and not c.get(api).json()["torque"]
+
+
+def test_the_plate_motor_s_temperature_and_fault_are_shown_and_a_hot_one_holds_nothing(tmp_path, monkeypatch):
+    """Hand runs hold the plate for minutes at a stop and nothing read the turntable motor's
+    temperature: GET /turntable shows it and any latched hardware error (orca_core's tests: by name);
+    a held move above 60 °C is refused, so a hand run's next stop waits for it."""
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import MockTurntableClient
+    c = client_for(tmp_path, mock=True)
+    api = "/api/visual-calibration/turntable"
+    off = c.get(api).json()
+    assert off["temperature_c"] is None and off["hardware_error"] is None
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    s = c.get(api).json()
+    assert s["temperature_c"] == 35.0 and s["hardware_error"] == []
+    monkeypatch.setattr(MockTurntableClient, "temperature_c", 64.0)
+    r = c.post(f"{api}/move", json={"angle": 30, "hold": True})
+    assert r.status_code == 409 and r.json()["detail"] == "turntable motor at 64 °C: let it cool"
+    assert c.get(api).json()["temperature_c"] == 64.0 and not c.get(api).json()["torque"]
+    assert c.post(f"{api}/move", json={"angle": 30}).status_code == 200      # one that releases still runs

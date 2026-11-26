@@ -897,11 +897,13 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.get("/turntable")
     def turntable_state() -> dict:
-        """The plate, and `estopped`: an E-STOP latched it (the next start or manual move clears it)."""
+        """The plate, its motor's `temperature_c` and latched `hardware_error` (by name; a held move is
+        refused above 60 °C), and `estopped`: an E-STOP latched it (the next start or manual move
+        clears it)."""
         if "t" not in table:
             return {"connected": False, "mock": mock, "homed": False, "angle": None, "busy": False,
                     "port": None, "motor_id": None, "calibrated": False, "zero_from": None, "torque": False,
-                    "estopped": estopped()}
+                    "temperature_c": None, "hardware_error": None, "estopped": estopped()}
         return plate_view(table["t"].state())
 
     def plate_view(state) -> dict:
