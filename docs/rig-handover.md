@@ -44,4 +44,7 @@ with its dates and offers "use the board's" / "use this computer's" (chosen now;
 reconnects); a banner says when a unit is in force from the board while this computer has its own
 (`/api/hand/unit-choice`, `/api/hand/board-in-force/acknowledge`). Calibrate, Zero, Reset Zero and
 restore previous calibration each choose what they put in force. The touch zero is kept in
-`touch_zero.yaml`; one in an older `calibration.yaml` is moved there on the next write.
+`touch_zero.yaml` (the one it replaces as `touch_zero.previous.yaml`); `calibration.yaml` keeps a copy
+of the zero in force for orca_core 0.14, and a zero 0.14 writes there is dated by that file and wins
+or loses like any other. A board whose store cannot be read at connect is known by the copy last read
+(`board.bin`), for every unit; the banner's OK holds for the board versions it showed.
