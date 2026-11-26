@@ -15,28 +15,13 @@ import { STEPS, type StepId } from "./instructions";
 import { useHandChain, useHandRun } from "./MeasureJointRanges";
 import { useRigMissing } from "./missing";
 import { clearPrep, store, stored, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
-import {
-  chainProgress,
-  duration,
-  opensOn,
-  rigNeedsWork,
-  rigStation,
-  verdictOf,
-  type Screen,
-  type Station,
-} from "./rigHandsModel";
+import { handStation, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
 import { Pill } from "./rigHandsUi";
 import { RigScreen } from "./RigScreen";
 import { VisualCalibrationView } from "./VisualCalibrationView";
 import "./rigHands.css";
 
 const CHAIN_SEEN_KEY = "orca-ui.visual-calibration.chain-seen"; // the one button's run whose verdict was closed
-const RUNNING_WORD: Record<string, string> = {
-  calibrate: "Calibrating",
-  measure: "Measuring",
-  write: "Writing",
-  check: "Checking",
-};
 const RIG_SEEN_KEY = "orca-ui.rig-hands.rig-seen"; // the rig calibration whose result was closed
 
 /** A chain that ended without its summary (the summary failed): its verdict from its own state. */
@@ -105,7 +90,8 @@ export function RigHandsView() {
   const [rigSeen, setRigSeen] = useState<number | null>(() => stored<number | null>(RIG_SEEN_KEY, null));
 
   // Opened on whatever runs, else the rig when it wants doing, else the hand; once, then the operator's.
-  const opening = rigChain.available === null ? null : opensOn(status, chain, rigChain.chain);
+  const opening =
+    rigChain.available === null ? null : opensOn({ status, hand: chain, rig: rigChain.chain, run, handSeen: chainSeen });
   useEffect(() => {
     if (screen === null && (opening !== null || rigStatus.unread)) setScreen(opening ?? "rig");
   }, [screen, opening, rigStatus.unread]);
@@ -114,7 +100,7 @@ export function RigHandsView() {
   // Running until its verdict is made (the state turns before the summary is written).
   const handRunning = !!chain && chain.state !== "idle" && !chain.ended;
   const rigRunning = rigChain.chain?.state === "running";
-  const verdictShown = !!chain?.ended && chain.started !== chainSeen;
+  const verdictShown = verdictUnseen(chain, chainSeen);
   const summary = chain ? (chain.summary ?? fallbackSummary(chain)) : null;
   const [prepEpoch, setPrepEpoch] = useState(0); // a new one starts the hand's list again
   useEffect(() => {
@@ -156,23 +142,13 @@ export function RigHandsView() {
       ? "A hand is being measured on the rig: check or calibrate the rig once that has ended."
       : null;
   const rig1 = rigStation(status, rigChain.chain, run?.state === "running" ? run.progress?.drift : null);
-  const hand2: Station = (() => {
-    if (handRunning && chain) {
-      const p = chainProgress(chain, run?.state === "running" ? run : null, isOperationActive(op) ? op : null, Date.now() / 1000);
-      return {
-        tone: "run",
-        word: RUNNING_WORD[p.step?.name ?? ""] ?? "Starting",
-        meta: [p.poses ? `pose ${p.poses.taken} of ${p.poses.total}` : p.step?.label, p.leftS !== null ? `about ${duration(p.leftS)} left` : ""]
-          .filter(Boolean)
-          .join(" · "),
-      };
-    }
-    if (verdictShown && chain && summary) {
-      const v = verdictOf(summary);
-      return { tone: v.tone, word: v.word.toLowerCase().replace(/^./, (c) => c.toUpperCase()), meta: `hand ${chain.hand}` };
-    }
-    return { tone: "idle", word: "Not started", meta: "next: put the hand on the plate" };
-  })();
+  const hand2: Station = handStation({
+    chain,
+    run,
+    op: isOperationActive(op) ? op : null,
+    verdict: verdictShown ? summary : null,
+    now: Date.now() / 1000,
+  });
 
   const stopChain = () => {
     visualApi

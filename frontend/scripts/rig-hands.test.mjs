@@ -8,6 +8,7 @@ import {
   chainProgress,
   gateOf,
   handBoards,
+  handStation,
   mmss,
   opensOn,
   parkedAt,
@@ -69,15 +70,35 @@ test('the save gate: green under 1.0 px, amber to 1.6, blocked above or on a poo
   assert.equal(savable(session(1.61)), false)
 })
 
-test('the page opens on what runs, else on the rig when it wants doing, else on the hand', () => {
-  assert.equal(opensOn(null, null, null), null)
-  assert.equal(opensOn(status(), null, null), 'hand')
-  assert.equal(opensOn(status({ due: true }), null, null), 'rig')
-  assert.equal(opensOn(status({ calibrated_at: null, due: true }), null, null), 'rig')
-  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm']) }), null, null), 'rig')
-  assert.equal(opensOn(status({ last_check: check(['B moved 2 mm'], true) }), null, null), 'hand') // an older calibration's
-  assert.equal(opensOn(status({ due: true }), { state: 'running' }, null), 'hand')
-  assert.equal(opensOn(status(), { state: 'running' }, { state: 'running' }), 'rig')
+test('the page opens on what runs, else an unseen hand verdict, else on the rig when it wants doing, else on the hand', () => {
+  const on = (st, hand = null, rig = null, run = null, handSeen = null) => opensOn({ status: st, hand, rig, run, handSeen })
+  assert.equal(on(null), null)
+  assert.equal(on(status()), 'hand')
+  assert.equal(on(status({ due: true })), 'rig')
+  assert.equal(on(status({ calibrated_at: null, due: true })), 'rig')
+  assert.equal(on(status({ last_check: check(['B moved 2 mm']) })), 'rig')
+  assert.equal(on(status({ last_check: check(['B moved 2 mm'], true) })), 'hand') // an older calibration's
+  assert.equal(on(status({ due: true }), { state: 'running' }), 'hand')
+  assert.equal(on(status(), { state: 'running' }, { state: 'running' }), 'rig')
+  // A debug step's hand run is running too.
+  assert.equal(on(status({ due: true }), { state: 'idle' }, null, { state: 'running', hand: 'ser-2161' }), 'hand')
+  // A hand verdict this browser hasn't closed wins over a rig that is due; a closed one doesn't.
+  const ended = { state: 'failed', started: 500, ended: 900 }
+  assert.equal(on(status({ due: true }), ended), 'hand')
+  assert.equal(on(null, ended), 'hand')
+  assert.equal(on(status({ due: true }), ended, null, null, 500), 'rig')
+})
+
+test('the hand station: the one button, a debug step\'s run, the unseen verdict, else not started', () => {
+  const idle = { state: 'idle' }
+  const debugRun = { state: 'running', kind: 'check', hand: 'ser-2161', progress: { eta_s: 240, steps: [{ name: 'check', poses: 6, taken: 2 }] } }
+  const st = handStation({ chain: idle, run: debugRun, op: null, verdict: null, now: 1000 })
+  assert.equal(st.tone, 'run')
+  assert.equal(st.word, 'Checking')
+  assert.match(st.meta, /pose 2 of 6/)
+  assert.equal(handStation({ chain: idle, run: null, op: null, verdict: null, now: 1000 }).word, 'Not started')
+  const ended = { state: 'done', hand: 'ser-2161', started: 1, ended: 2 }
+  assert.equal(handStation({ chain: ended, run: null, op: null, verdict: { verdict: 'pass', missing: [] }, now: 1000 }).word, 'Passed')
 })
 
 test('the rig station says due, not calibrated or ready', () => {

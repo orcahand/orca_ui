@@ -99,15 +99,30 @@ export function rigNeedsWork(status: RigStatus): boolean {
   return !status.calibrated_at || status.due || checkWarns(status);
 }
 
-/** The screen the page opens on: whatever runs, else the rig when it needs doing, else the hand.
- * null until the rig's status is known. */
-export function opensOn(
-  status: RigStatus | null,
-  hand: HandChain | null,
-  rig: RigChain | null,
-): Screen | null {
+/** A hand chain that ended and whose verdict this browser has not closed (`seen`: its started). */
+export function verdictUnseen(hand: HandChain | null, seen: number | null): boolean {
+  return !!hand?.ended && hand.state !== "idle" && hand.started !== seen;
+}
+
+/** The screen the page opens on: whatever runs (the one buttons, or a debug step's hand run), else
+ * a hand verdict not yet seen, else the rig when it needs doing, else the hand. null until the
+ * rig's status is known. */
+export function opensOn({
+  status,
+  hand,
+  rig,
+  run,
+  handSeen,
+}: {
+  status: RigStatus | null;
+  hand: HandChain | null;
+  rig: RigChain | null;
+  run: HandRun | null;
+  handSeen: number | null;
+}): Screen | null {
   if (rig?.state === "running") return "rig";
-  if (hand?.state === "running") return "hand";
+  if (hand?.state === "running" || run?.state === "running") return "hand";
+  if (verdictUnseen(hand, handSeen)) return "hand";
   if (!status) return null;
   return rigNeedsWork(status) ? "rig" : "hand";
 }
@@ -163,6 +178,62 @@ export function rigStation(
 }
 
 // ---- the hand
+
+const RUNNING_WORD: Record<string, string> = {
+  calibrate: "Calibrating",
+  measure: "Measuring",
+  write: "Writing",
+  check: "Checking",
+};
+
+/** The hand's tile in the station bar: the one button running, else a debug step's hand run, else
+ * the verdict not yet seen (`verdict`), else not started. `now`: s. */
+export function handStation({
+  chain,
+  run,
+  op,
+  verdict,
+  now,
+}: {
+  chain: HandChain | null;
+  run: HandRun | null;
+  op: Pick<OperationSnapshot, "kind" | "progress"> | null;
+  verdict: ChainSummary | null;
+  now: number;
+}): Station {
+  const running = run?.state === "running" ? run : null;
+  if (chain && chain.state !== "idle" && !chain.ended) {
+    const p = chainProgress(chain, running, op, now);
+    return {
+      tone: "run",
+      word: RUNNING_WORD[p.step?.name ?? ""] ?? "Starting",
+      meta: [p.poses ? `pose ${p.poses.taken} of ${p.poses.total}` : p.step?.label, p.leftS !== null ? `about ${duration(p.leftS)} left` : ""]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (running) {
+    const poses = posesOf(running);
+    const eta = running.progress?.eta_s ?? null;
+    return {
+      tone: "run",
+      word: running.kind === "check" ? "Checking" : "Measuring",
+      meta: [
+        running.hand ? `hand ${running.hand}` : "",
+        poses ? `pose ${poses.taken} of ${poses.total}` : "",
+        eta !== null ? `about ${duration(eta)} left` : "",
+        "from the debug steps",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (verdict && chain) {
+    const v = verdictOf(verdict);
+    return { tone: v.tone, word: v.word.toLowerCase().replace(/^./, (c) => c.toUpperCase()), meta: `hand ${chain.hand}` };
+  }
+  return { tone: "idle", word: "Not started", meta: "next: put the hand on the plate" };
+}
 
 export type PrepId = "parked" | "tower" | "mount" | "cables" | "connected";
 export const PREP: PrepId[] = ["parked", "tower", "mount", "cables", "connected"];
