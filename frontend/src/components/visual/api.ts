@@ -389,14 +389,21 @@ export interface RigCheck {
   rotation_deg: number; // B-in-A rotation vs the calibration's
   translation_mm: number; // B-in-A position vs the calibration's
   reprojection_px: Record<string, number>; // per camera: its tiles from the other camera's tower pose
-  cameras?: Record<string, { corners: number; pnp_px: number; tiles?: string[] }>;
+  translation_delta_mm?: [number, number, number]; // the shift as a vector, camera A's frame
+  rotation_session?: string | null; // the 1b the check ran against
+  cameras?: Record<
+    string,
+    { corners: number; dropped?: number; pnp_px: number; faces?: number; tiles?: string[] }
+  >;
   thresholds: "on" | "off";
   warnings: string[];
+  detections?: string; // the file the check's detections are kept in (the rig's folder)
+  stale?: boolean; // status line: a calibration was applied after it, its numbers no longer say anything
 }
 
 /** The status line above the page (rig_check.status_line). */
 export interface RigStatus {
-  calibrated_at: string | null;
+  calibrated_at: string | null; // the applied 1b (a lens-only 1a on top does not move it)
   recalibrate_every_days: number;
   due_at: string | null;
   due: boolean; // past due_at, or never calibrated

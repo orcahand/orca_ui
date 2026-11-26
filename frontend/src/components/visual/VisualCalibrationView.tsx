@@ -881,6 +881,7 @@ export function VisualCalibrationView() {
   const pageVisible = usePageVisible();
   // The rig's hand run (Measure joint ranges), followed on the hand steps.
   const [handRun, refreshHandRun] = useHandRun(pageVisible);
+  const [applied, setApplied] = useState(0); // calibrations applied on this page: the status line follows
   const { mine: myRun, other: otherRun } = runsFor(handRun, handId);
   // The one button (calibrate, measure, write, check): its pop-up opens once when it ends.
   const [chain, refreshChain] = useHandChain(pageVisible);
@@ -1415,6 +1416,7 @@ export function VisualCalibrationView() {
     run("saving…", async () => {
       if (!session) return;
       const r = await visualApi.apply(session.id);
+      setApplied((n) => n + 1); // the status line reads the new calibration's dates
       const next = [...saved, session.id];
       setSaved(next);
       store(SAVED_KEY, next);
@@ -1887,7 +1889,7 @@ export function VisualCalibrationView() {
     <>
       <SetupTabs />
       <section className="panel visual-cal">
-        <RigStatusLine run={handRun} />
+        <RigStatusLine run={handRun} applied={applied} />
         <nav className="gt-steps visual-cal-nav">
           {shown.map((s, i) => (
             <div key={s.id} className="visual-cal-nav-item">
