@@ -1533,7 +1533,8 @@ export function VisualCalibrationView() {
       case "hand-measure":
       case "hand-verify": {
         const kind = s.id === "hand-verify" ? "check" : "measure";
-        const r = runOfKind(myRun, kind).run;
+        const mineOfKind = runOfKind(myRun, kind).run;
+        const r = mineOfKind?.state === "idle" ? null : mineOfKind;
         return {
           state:
             r?.state === "done"
