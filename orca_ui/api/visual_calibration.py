@@ -389,7 +389,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def watchdog() -> None:
         """The torque is on only while the plate turns, or while a sweep holds it between stops and
-        keeps moving: a page that stops sending (closed, crashed, offline) drops it."""
+        keeps moving: a page that stops sending (closed, crashed, offline) drops it. A torque-off the
+        motor did not take leaves the turntable's torque flag on: tried again here every second."""
         while True:
             time.sleep(1.0)
             t = table.get("t")
@@ -923,13 +924,19 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         except (TurntableError, OSError, RigConfigError) as e:
             raise HTTPException(409, f"turntable: {e}") from e
         note_rig(getattr(table["t"].bus, "usb_serial", None), None)
+        watch()
         return plate_view(table["t"].state())
+
+    def watch() -> None:
+        """The watchdog, from the first connection or move on (also for a move that does not hold:
+        its torque-off may not have taken)."""
+        if "watchdog" not in table:
+            table["watchdog"] = threading.Thread(target=watchdog, daemon=True, name="turntable-hold")
+            table["watchdog"].start()
 
     def lease(hold: bool) -> None:
         table["hold_until"] = time.monotonic() + HOLD_LEASE_S if hold else 0.0
-        if hold and "watchdog" not in table:
-            table["watchdog"] = threading.Thread(target=watchdog, daemon=True, name="turntable-hold")
-            table["watchdog"].start()
+        watch()
 
     def leased(op, held: bool):
         """op(abort) for a move the turntable runs: the hold's lease taken under its lock, as the torque

@@ -303,3 +303,32 @@ def test_the_hold_lease_is_taken_by_the_move_that_runs_and_counts_from_its_end(t
     r = c.post("/api/visual-calibration/lut/command", json={"angles": {"index_mcp": 40.0}, "use_lut": False}).json()
     assert r["command"]["index_mcp"] == 40.0 and abs(r["reached"]["index_mcp"] - 38.0) < 0.3
 
+
+
+def test_a_torque_off_the_motor_did_not_take_is_tried_again(tmp_path, monkeypatch):
+    """set_torque_enabled names the ids it could not set without raising: the plate's torque flag
+    said off while the motor held it, and the watchdog (started only by a held move) skipped it. The
+    flag stays on now and the watchdog, running from the connection, tries again every second."""
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.turntable import MockTurntableClient
+    set_torque, fails, motors = MockTurntableClient.set_torque_enabled, [], []
+
+    def flaky(self, ids, on, *a, **kw):
+        motors.append(self)
+        return list(ids) if not on and fails and fails.pop() else set_torque(self, ids, on, *a, **kw)
+    monkeypatch.setattr(MockTurntableClient, "set_torque_enabled", flaky)
+    c = client_for(tmp_path, mock=True)
+    api = "/api/visual-calibration/turntable"
+    c.post(f"{api}/connect", json={})
+    c.post(f"{api}/home", json={})
+    fails[:] = [1, 1]
+    assert c.post(f"{api}/move", json={"angle": 30}).json()["torque"]          # the off did not take
+    held = lambda: any(motors[-1]._torque_enabled.values())
+    assert held()
+    deadline = time.monotonic() + 5.0
+    while held() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not held() and not c.get(api).json()["torque"]
