@@ -1050,6 +1050,11 @@
   box-shadow: var(--rh-shadow);
 }
 
+/* The panel takes the focus on open (DebugDrawer): no ring round all of it. */
+.rh-drawer:focus {
+  outline: none;
+}
+
 .rh-drawer-head {
   display: flex;
   gap: 12px;

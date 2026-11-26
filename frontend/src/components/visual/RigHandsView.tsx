@@ -3,7 +3,7 @@
 // doing now, and every step on its own in the Debug steps drawer (VisualCalibrationView, unchanged
 // step pages). The page opens on the rig when it wants doing, else on the hand.
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAppStore } from "../../state/appStore";
 import { isOperationActive, useOperationStore } from "../../state/operationStore";
 import { SetupTabs } from "../setup/SetupTabs";
@@ -58,7 +58,12 @@ function StationButton({
   onClick: () => void;
 }) {
   return (
-    <button className={`rh-station${current ? " current" : ""}`} data-tone={station.tone} onClick={onClick}>
+    <button
+      className={`rh-station${current ? " current" : ""}`}
+      data-tone={station.tone}
+      aria-current={current ? "step" : undefined}
+      onClick={onClick}
+    >
       <span className="rh-station-num">{n}</span>
       <span className="rh-station-body">
         <span className="rh-station-title">
@@ -94,6 +99,7 @@ export function RigHandsView() {
   const [screen, setScreen] = useState<Screen | null>(null);
   const [debugStep, setDebugStep] = useState<StepId | null>(null);
   const [drawer, setDrawer] = useState(false);
+  const debugButton = useRef<HTMLButtonElement>(null); // the drawer gives the focus back to it
   const [chainSeen, setChainSeen] = useState<number | null>(() => stored<number | null>(CHAIN_SEEN_KEY, null));
   const [rigSeen, setRigSeen] = useState<number | null>(() => stored<number | null>(RIG_SEEN_KEY, null));
 
@@ -229,7 +235,13 @@ export function RigHandsView() {
               setScreen("hand");
             }}
           />
-          <button className="rh-debug-btn" onClick={() => setDrawer(true)} title="Every step on its own, for debugging">
+          <button
+            ref={debugButton}
+            className="rh-debug-btn"
+            onClick={() => setDrawer(true)}
+            title="Every step on its own, for debugging"
+            aria-haspopup="dialog"
+          >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z" />
             </svg>
@@ -366,6 +378,7 @@ export function RigHandsView() {
         checking={rigStatus.checking}
         checkError={rigStatus.checkError}
         checkBlocked={rigBusy}
+        returnFocus={debugButton}
       />
     </>
   );
