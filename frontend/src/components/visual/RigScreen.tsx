@@ -12,6 +12,7 @@ import {
   degText,
   exposureMs,
   gateOf,
+  lostText,
   mmss,
   mmText,
   PRECISION_DEG,
@@ -23,6 +24,7 @@ import {
   rigVerdictOf,
   when,
   whenDay,
+  type ChainSeen,
 } from "./rigHandsModel";
 import { Check, Fact, FitGauge, itemOf, Note, NotAnswering, Pill } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
@@ -296,6 +298,8 @@ export function RigScreen({
   chainAvailable,
   answering,
   lastOk,
+  lost,
+  closeLost,
   refreshChain,
   seen,
   onSeen,
@@ -313,6 +317,8 @@ export function RigScreen({
   chainAvailable: boolean | null;
   answering: boolean; // the console answers the rig chain's polls
   lastOk: number | null; // when it last did (ms)
+  lost: ChainSeen | null; // a rig calibration lost to a restart of the console
+  closeLost: () => void;
   refreshChain: () => void;
   seen: number | null; // the rig calibration whose result was closed
   onSeen: (started: number | null) => void;
@@ -329,6 +335,7 @@ export function RigScreen({
   }, [calibratedAt]);
 
   const start = () => {
+    closeLost();
     clearPrep(); // the tower goes on the plate: the hand's ticks start again after
     if (chainAvailable === false) return onDebug();
     setStarting(true);
@@ -427,6 +434,14 @@ export function RigScreen({
             <p className="rh-lead">{lead}</p>
           </div>
         </div>
+        {lost && (
+          <Note tone="err">
+            {lostText(lost, "rig")}{" "}
+            <button className="rh-link" onClick={closeLost}>
+              OK
+            </button>
+          </Note>
+        )}
         {status?.calibrated_at && (
           <div className="rh-facts">
             {fit !== null && <Fact label="Fit" value={`${fit.toFixed(2)} px`} sub="limit 1.6 px" />}

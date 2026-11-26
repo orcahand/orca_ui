@@ -11,11 +11,14 @@ import {
   gateOf,
   handBoards,
   handRunState,
+  lostChain,
+  lostText,
   handStation,
   mmss,
   opensOn,
   parkedAt,
   prepLeft,
+  rememberChain,
   rigDial,
   rigStation,
   rigVerdictName,
@@ -248,4 +251,24 @@ test('a console that stops answering reads so, not Running fine, and the time le
   assert.doesNotMatch(down.meta, /left/)
   assert.equal(rigStation(status(), { state: 'running', steps: [] }, null, new Date(), { answering: false, lastOk: null }).word, 'Console not answering')
   assert.equal(rigStation(status(), { state: 'idle' }, null, new Date(), { answering: false, lastOk: null }).word, 'Ready') // nothing runs: nothing to say
+})
+
+test('a run the console\'s restart lost: seen running, then idle with no start', () => {
+  const running = { state: 'running', started: 1764175920, hand: 'ser-2161' }
+  let seen = rememberChain(null, running)
+  assert.deepEqual(seen, { started: 1764175920, hand: 'ser-2161' })
+  assert.equal(rememberChain(seen, null), seen) // not answering: keep it
+  assert.equal(lostChain(seen, running), null)
+  // It ended and the backend says how: nothing lost, nothing kept.
+  assert.equal(rememberChain(seen, { state: 'done', started: 1764175920, ended: 1764179000 }), null)
+  // The console restarted: it comes back idle, without a start.
+  const idle = { state: 'idle' }
+  seen = rememberChain(seen, idle)
+  assert.deepEqual(lostChain(seen, idle), { started: 1764175920, hand: 'ser-2161' })
+  assert.match(lostText(lostChain(seen, idle), 'hand'), /^The console restarted during hand ser-2161’s run \(started \d\d:\d\d[^)]*\)\. It did not finish\. Start again\.$/)
+  assert.match(lostText(seen, 'rig'), /during the rig calibration/)
+  assert.equal(lostChain(null, idle), null) // never seen running: nothing to say
+  // The page opens on it.
+  assert.equal(opensOn({ status: status({ due: true }), hand: idle, rig: null, run: null, handSeen: null, lostHand: true }), 'hand')
+  assert.equal(opensOn({ status: status(), hand: idle, rig: idle, run: null, handSeen: null, lostRig: true }), 'rig')
 })

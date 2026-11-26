@@ -2,7 +2,8 @@
 // request at a time (poll.ts), with how many in a row went unanswered.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { visualApi, type RigChain, type RigStatus, type Turntable } from "./api";
+import { visualApi, type HandChain, type RigChain, type RigStatus, type Turntable } from "./api";
+import { lostChain, rememberChain, type ChainSeen } from "./rigHandsModel";
 import { oneAtATime } from "./poll";
 
 const STATUS_MS = 60_000; // the due date passes while the page is open
@@ -112,6 +113,28 @@ export function useTurntable(on: boolean, ms = 1000): [Turntable | null, (t: Tur
   // A reading from before is no reading: the plate may have moved meanwhile.
   useEffect(() => () => setTt(null), [on, ms]);
   return [tt, setTt];
+}
+
+/** A one button lost to a restart of the console (rigHandsModel.lostChain), remembered in this
+ * browser under `key` from when it was seen running; `close` forgets it. */
+export function useLostChain(
+  key: string,
+  chain: Pick<HandChain, "state" | "started" | "hand"> | null,
+): [ChainSeen | null, () => void] {
+  const [seen, setSeen] = useState<ChainSeen | null>(() => stored<ChainSeen | null>(key, null));
+  useEffect(() => {
+    setSeen((prev) => {
+      const next = rememberChain(prev, chain);
+      if (next?.started === prev?.started) return prev;
+      store(key, next);
+      return next;
+    });
+  }, [key, chain]);
+  const close = useCallback(() => {
+    store(key, null);
+    setSeen(null);
+  }, [key]);
+  return [lostChain(seen, chain), close];
 }
 
 /** A value kept in this browser (localStorage), falling back when storage is off. */

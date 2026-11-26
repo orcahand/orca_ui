@@ -104,6 +104,32 @@ export function chainBusy(c: { state: string } | null | undefined): boolean {
   return c?.state === "running" || c?.state === "stopping";
 }
 
+/** A one button this browser saw running: its start, and the hand. */
+export interface ChainSeen {
+  started: number;
+  hand: string | null;
+}
+
+/** What to remember of a one button: the start of one seen running, until the backend says how it
+ * ended; an idle chain without a start (the backend forgot it: it restarted) keeps what was seen. */
+export function rememberChain(
+  prev: ChainSeen | null,
+  chain: Pick<HandChain, "state" | "started" | "hand"> | null,
+): ChainSeen | null {
+  if (!chain) return prev; // not read yet, or not answering
+  if (chainBusy(chain) && chain.started) return { started: chain.started, hand: chain.hand ?? null };
+  if (chain.started) return null; // the backend has it: ended (its verdict says how), or another one
+  return prev;
+}
+
+/** A one button lost to a restart of the console: seen running, and now idle with no start. */
+export function lostChain(
+  prev: ChainSeen | null,
+  chain: Pick<HandChain, "state" | "started"> | null,
+): ChainSeen | null {
+  return prev && chain?.state === "idle" && !chain.started ? prev : null;
+}
+
 /** A hand chain that ended and whose verdict this browser has not closed (`seen`: its started). */
 export function verdictUnseen(hand: HandChain | null, seen: number | null): boolean {
   return !!hand?.ended && hand.state !== "idle" && hand.started !== seen;
@@ -118,16 +144,21 @@ export function opensOn({
   rig,
   run,
   handSeen,
+  lostHand = false,
+  lostRig = false,
 }: {
   status: RigStatus | null;
   hand: HandChain | null;
   rig: RigChain | null;
   run: HandRun | null;
   handSeen: number | null;
+  lostHand?: boolean; // a hand chain lost to a restart of the console, not yet closed
+  lostRig?: boolean; // the rig's
 }): Screen | null {
   if (chainBusy(rig)) return "rig";
   if (chainBusy(hand) || run?.state === "running") return "hand";
-  if (verdictUnseen(hand, handSeen)) return "hand";
+  if (verdictUnseen(hand, handSeen) || lostHand) return "hand";
+  if (lostRig) return "rig";
   if (!status) return null;
   return rigNeedsWork(status) ? "rig" : "hand";
 }
@@ -177,8 +208,10 @@ export function rigStation(
   drift: RunDrift | null | undefined,
   now = new Date(),
   answer: { answering: boolean; lastOk: number | null } = { answering: true, lastOk: null },
+  lost: ChainSeen | null = null,
 ): Station {
   if (chainBusy(chain) && !answer.answering) return notAnswering(answer.lastOk);
+  if (lost) return { tone: "err", word: "Did not finish", meta: `the console restarted during the calibration started ${clock(lost.started)}` };
   if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: chain.stopped ?? "" };
   if (chain?.state === "running") {
     const step = chain.steps?.find((s) => s.state === "running");
@@ -218,6 +251,7 @@ export function handStation({
   now,
   answering = true,
   lastOk = null,
+  lost = null,
 }: {
   chain: HandChain | null;
   run: HandRun | null;
@@ -226,6 +260,7 @@ export function handStation({
   now: number;
   answering?: boolean;
   lastOk?: number | null; // ms
+  lost?: ChainSeen | null; // a chain lost to a restart of the console
 }): Station {
   const running = run?.state === "running" ? run : null;
   if ((chainBusy(chain) || running) && !answering) return notAnswering(lastOk);
@@ -256,6 +291,7 @@ export function handStation({
         .join(" · "),
     };
   }
+  if (lost) return { tone: "err", word: "Did not finish", meta: `the console restarted during hand ${lost.hand ?? "?"}’s run` };
   if (verdict && chain) {
     const v = verdictOf(verdict);
     return { tone: v.tone, word: v.word.toLowerCase().replace(/^./, (c) => c.toUpperCase()), meta: `hand ${chain.hand}` };
@@ -357,6 +393,12 @@ export function handRunState(
   if (run?.dead_workers?.length) return { tone: "err", word: "Poses not being solved" };
   if (driftTone === "warn") return { tone: "warn", word: "Check the cameras" };
   return { tone: "ok", word: "Running fine" };
+}
+
+/** What to say of a one button lost to a restart of the console. */
+export function lostText(lost: ChainSeen, what: "hand" | "rig"): string {
+  const run = what === "rig" ? "the rig calibration" : `hand ${lost.hand ?? "?"}’s run`;
+  return `The console restarted during ${run} (started ${clock(lost.started)}). It did not finish. Start again.`;
 }
 
 /** "31 min", "45 s", "1 h 14 min". */
