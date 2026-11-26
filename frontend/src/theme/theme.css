@@ -43,6 +43,8 @@
   --dim: #7f8ea2;
   --dimmer: #5f718b;
   --accent: #22d3ee;
+  --accent-hover: #67e3f5;
+  --on-accent: #062229;
   --ok: #34d399;
   --warn: #c8a870;
   --err: #d4878a;
@@ -98,6 +100,8 @@
   --dim: #605a49;
   --dimmer: #787060;
   --accent: #0f6f78;
+  --accent-hover: #0b5960;
+  --on-accent: #ffffff;
   --ok: #3f6212;
   --warn: #a16207;
   --err: #b3261e;
@@ -230,14 +234,14 @@ header h1 {
 }
 
 .btn-primary {
-  background: rgb(var(--accent-rgb) / 0.12);
-  color: var(--accent);
-  border-color: rgb(var(--accent-rgb) / 0.25);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: rgb(var(--accent-rgb) / 0.2);
-  border-color: rgb(var(--accent-rgb) / 0.4);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn-secondary {
