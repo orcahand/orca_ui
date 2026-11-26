@@ -14,3 +14,13 @@ scripts for it:
 
 Setup › Visual calibration opens with "Check this computer" (orca_core's rig doctor). A dependency
 the console's Python lacks is named at the top of the page, with its fix.
+
+The hand steps, per hand: "Mount the hand" (park, swap the tower for the hand), "Connect the hand",
+then one button, "Calibrate, measure, write, check" (`/api/visual-calibration/hand-chain`,
+`orca_ui/hand/hand_chain.py`): the console's calibrate operation, the hand run, the board_write
+operation and the camera check (`run_hand --check`), in that order, then a window with the results.
+A failed step ends the chain, saying which and why; Stop and E-STOP end it with its running step.
+Each step keeps its own button after it (Calibrate, Measure, Results, Write to board, Check with the
+cameras), for running one again. Write to board refuses ranges that a successful run of the hand did
+not record (`service.board_write_guard`), and replaces newer ranges on the board only after the
+operator confirms (`replace_newer`).
