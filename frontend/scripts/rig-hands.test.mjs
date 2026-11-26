@@ -35,7 +35,7 @@ import {
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
 import { saveBlocks } from '../src/components/visual/solve.ts'
-import { oneAtATime } from '../src/components/visual/poll.ts'
+import { oneAtATime, sharedRead } from '../src/components/visual/poll.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -316,4 +316,37 @@ test('the step pages poll the plate one read at a time, never on a bare timer', 
   const timers = [...src.matchAll(/setInterval\(([\s\S]*?)\}, *\d+\)/g)].map((m) => m[1])
   assert.deepEqual(timers.filter((body) => /visualApi\.turntable\(/.test(body)), [])
   assert.match(src, /usePoll\(visualApi\.turntable, \{[\s\S]*?on: pageVisible && /)
+})
+
+test('a shared read asked for while one is in flight reads once more after it; the latest answer wins', async () => {
+  const calls = []
+  const written = []
+  const read = sharedRead(() => new Promise((resolve, reject) => calls.push({ resolve, reject })), (v) => written.push(v))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  const first = read.load()
+  assert.equal(calls.length, 1)
+  const scan = read.load() // a Scan while the first probe is under way: not its answer
+  const again = read.load() // everyone asking meanwhile shares the one more read
+  assert.equal(scan, again)
+  assert.equal(calls.length, 1)
+  calls[0].resolve('before the click')
+  assert.equal(await first, 'before the click')
+  await settle()
+  assert.equal(calls.length, 2)
+  calls[1].resolve('after the click')
+  assert.equal(await scan, 'after the click')
+  assert.deepEqual(written, ['before the click', 'after the click'])
+
+  // A board picked while a probe is under way: that probe's older list is not written over it.
+  const pending = read.load()
+  read.overtake()
+  calls[2].resolve('stale list')
+  await pending
+  assert.deepEqual(written, ['before the click', 'after the click'])
+  // A failed read lets the next one start.
+  const failed = read.load()
+  calls[3].reject(new Error('port busy'))
+  await assert.rejects(failed, /port busy/)
+  read.load()
+  assert.equal(calls.length, 5)
 })

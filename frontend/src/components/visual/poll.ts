@@ -49,3 +49,53 @@ export function oneAtATime<T>(
     pending: () => pending,
   };
 }
+
+/** A read shared by whoever asks (the boards' probe): a load asked for while one is in flight
+ * gets one more read after it, shared by everyone who asked meanwhile, so it never answers with
+ * what was read before it was asked; and only the latest answer is written: one overtaken by a
+ * value set meanwhile (`overtake`, a board picked) is dropped, not written over it. */
+export interface SharedRead<T> {
+  load(): Promise<T>;
+  /** A fresher value was just set: the read in flight must not write over it. */
+  overtake(): void;
+}
+
+export function sharedRead<T>(fetch: () => Promise<T>, write: (value: T) => void): SharedRead<T> {
+  let current: Promise<T> | null = null; // in flight
+  let next: Promise<T> | null = null; // asked for meanwhile: starts once `current` ends
+  let epoch = 0;
+  const start = (): Promise<T> => {
+    const mine = ++epoch;
+    let call: Promise<T>;
+    try {
+      call = fetch();
+    } catch (e) {
+      call = Promise.reject(e);
+    }
+    call = call.then((value) => {
+      if (mine === epoch) write(value);
+      return value;
+    });
+    current = call;
+    const clear = () => {
+      if (current === call) current = null;
+    };
+    call.then(clear, clear);
+    return call;
+  };
+  return {
+    load: () => {
+      if (!current) return start();
+      next ??= current
+        .catch(() => undefined)
+        .then(() => {
+          next = null;
+          return start();
+        });
+      return next;
+    },
+    overtake: () => {
+      epoch++;
+    },
+  };
+}
