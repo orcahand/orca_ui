@@ -17,7 +17,11 @@ Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 ``/board-write`` says whether this computer can then write the hand's board (the ``board_write``
 operation) and what the board held when last read. ``/hand-chain`` is the assemblers' one button:
 calibrate, measure, write, check in order, each the step above (orca_ui.hand.hand_chain), and what
-came of it for the pop-up at its end. ``/doctor`` runs orca_core's rig doctor
+came of it for the pop-up at its end. ``/rig-chain`` is the rig's one button (Calibrate the rig, the
+tower on the plate): the cameras identified and their focus and exposure tuned, the light checked
+(every tile seen by both cameras), 1a and 1b swept and solved, then saved through the save gate
+(visual_calibration.save_gate, also on the page's own Save to rig); the tuned controls go into the
+rig's rig.yaml with the save. ``/doctor`` runs orca_core's rig doctor
 (visual_calibration.doctor: what this computer has for the rig). ``/rig-check`` is the quick rig
 check (visual_calibration.rig_check: the tower in one still per camera against the rig calibration,
 kept in the rig's folder) and the page's status line (the calibration's age, the last check).
@@ -101,6 +105,12 @@ RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board 
 STREAM_STALL_S = 5.0   # a camera stream with no frame from any camera this long ends (the page asks again)
 STREAM_ERROR_S = 2.0   # a camera's error is said again this often in its stream
 RETRY_S = 1.5          # a camera whose stream could not be made is tried again this often
+LIGHT_STRIDE = 2       # the light step's stills: every other stop (30° apart; a camera sees a tile over 30-90°)
+RIG_STEPS = ("cameras", "light", "camera_sweep", "rotation_sweep", "save")
+RIG_LABELS = {"cameras": "Check and tune the cameras", "light": "Check the light",
+              "camera_sweep": "Calibrate the camera (1a)", "rotation_sweep": "Calibrate the rotation (1b)",
+              "save": "Save to rig"}
+RIG_CHAIN_RUNNING = "the rig calibration is running (Calibrate the rig)"
 
 
 EXPERIMENT = Path(os.environ.get("ORCA_VISUAL_CALIBRATION")
@@ -220,14 +230,27 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     lock = threading.Lock()                        # one solve / photo write at a time
     table: dict = {}                               # "t": the open Turntable, "hold_until": the hold's lease
     measure: dict = {"run": None}                  # the hand run (Measure joint ranges), once a hand service is attached
+    rig_run: dict = {"chain": None}                # the rig's one button (Calibrate the rig)
 
     def idle_rig() -> None:
-        """The rig steps the hand run never takes wait while it runs (its photos, its plate)."""
+        """The rig steps the hand run never takes wait while it runs (its photos, its plate), and
+        every manual rig step while the rig's one button runs."""
         if measure["run"] is not None and measure["run"].alive():
             raise HTTPException(409, "the hand run is measuring on the rig: this waits until the run ends "
                                      "or is stopped (Measure joint ranges)")
+        rig_chain_idle()
+
+    def rig_chain_busy() -> str | None:
+        chain = rig_run.get("chain")
+        return (f"{RIG_CHAIN_RUNNING}: this waits until it ends or is stopped"
+                if chain is not None and chain.alive() else None)
+
+    def rig_chain_idle() -> None:
+        if reason := rig_chain_busy():
+            raise HTTPException(409, reason)
 
     IDLE_RIG = [Depends(idle_rig)]
+    RIG_CHAIN_IDLE = [Depends(rig_chain_idle)]
 
     def release_turntable(close: bool = False) -> bool:
         """Torque off (E-STOP, shutdown, a dropped hold); close: also let go of the board."""
@@ -393,7 +416,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """The rig's config, its own files those of the rig connected (else of the board turntable.yaml pins)."""
         _experiment_on_path()
         from visual_calibration.rig_config import RigConfig
-        return RigConfig.load(rig_id=table.get("rig_id"))
+        return RigConfig.load(rig_id=table.get("rig_id"), uvc=table.get("staged_uvc"))
 
     def sessions_dir() -> Path:
         if base is not None:
@@ -543,7 +566,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """Read only: 409 when a control differs from the config."""
         return {"ok": True} if mock else uvc_state(write=False)
 
-    @router.post("/camera/uvc")
+    @router.post("/camera/uvc", dependencies=RIG_CHAIN_IDLE)
     def camera_uvc_set() -> dict:
         """Set the controls that differ, read them back; 409 if they still differ (before a sweep)."""
         return {"ok": True} if mock else uvc_state(write=True)
@@ -553,7 +576,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """The enabled cameras, their indices and whether a preflight passed (opens nothing)."""
         return _plain(rig_cameras().status())
 
-    @router.post("/cameras/preflight")
+    @router.post("/cameras/preflight", dependencies=RIG_CHAIN_IDLE)
     def cameras_preflight(body: Preflight | None = None) -> dict:
         """Open every camera, lock its controls and prove which stream is which (409 if not)."""
         body = body or Preflight()
@@ -564,7 +587,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         """The previews slow down while the rig works: a hand run or the one button, a sweep (the plate
         held between its stops), a photo stored or a solve, the live fit."""
         run, chain = measure["run"], measure.get("chain")
-        return ((run is not None and run.alive()) or (chain is not None and chain.alive())
+        return ((run is not None and run.alive()) or (chain is not None and chain.alive()) or bool(rig_chain_busy())
                 or time.monotonic() < table.get("hold_until", 0.0) or lock.locked() or fit_lock.locked())
 
     def preview_tiles(img) -> dict:
@@ -739,13 +762,13 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             table["watchdog"] = threading.Thread(target=watchdog, daemon=True, name="turntable-hold")
             table["watchdog"].start()
 
-    @router.post("/turntable/home")
+    @router.post("/turntable/home", dependencies=RIG_CHAIN_IDLE)
     def turntable_home(body: Home | None = None) -> dict:
         hold = bool(body and body.hold)
         lease(hold)
         return motor(lambda t: t.home(hold=hold))
 
-    @router.post("/turntable/move")
+    @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
         settle = rig_config().stops.settle_s
         lease(body.hold)
@@ -792,7 +815,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         rig_tick()
         return rig_presence()
 
-    @router.post("/turntable/release")
+    @router.post("/turntable/release", dependencies=RIG_CHAIN_IDLE)
     def turntable_release() -> dict:
         table["rig_pause_until"] = time.monotonic() + RIG_PAUSE_S
         t = table.pop("t", None)
@@ -905,7 +928,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         run, chain = measure["run"], measure.get("chain")
         if (run is not None and run.alive()) or (chain is not None and chain.alive()):
             return "a hand run started on the rig: check the rig once it has ended"
-        return None
+        return rig_chain_busy()
 
     @router.get("/twin")
     def twin() -> dict:
@@ -985,9 +1008,18 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         session, _ = vc()
         return session.Session.create(sessions_dir(), body.step, hand_turned=body.hand_turned).summary()
 
+    def session_gate(s) -> dict | None:
+        """The save gate of a camera or rotation session's last solve (None for a hand session)."""
+        from visual_calibration.save_gate import gate
+        step = s.meta.get("step")
+        return gate(s.result(), step) if step in ("camera", "rotation") else None
+
+    def gated_summary(s) -> dict:
+        return _plain({**s.summary(), "gate": session_gate(s)})
+
     @router.get("/sessions/{sid}")
     def get(sid: str) -> dict:
-        return open_session(sid).summary()
+        return gated_summary(open_session(sid))
 
     def plate_at(s, stop: float, plate: float | None) -> float | None:
         """The plate's angle for a photo: given, else the turntable's read-back; 409 off the stop."""
@@ -1140,7 +1172,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 raise
             except Exception as e:                 # a bad photo set must not end in a bare 500
                 raise HTTPException(500, f"solve failed: {type(e).__name__}: {e}") from e
-        return s.summary()
+        return gated_summary(s)
 
     def lut_model():
         """The hand study's lookup table (experiment hand_study), reloaded when refitted."""
@@ -1215,9 +1247,14 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/sessions/{sid}/apply", dependencies=IDLE_RIG)
     def apply(sid: str) -> dict:
+        """Save to rig, through the save gate (visual_calibration.save_gate): 409 when it blocks;
+        `gate` says what it found (a warning saves)."""
         s = open_session(sid)
+        g = session_gate(s)
+        if g is not None and s.result() is not None and g["verdict"] == "block":
+            raise HTTPException(409, "not saved: " + "; ".join(g["blocks"]))
         try:
-            return {"path": s.apply()}
+            return {"path": s.apply(), "gate": g}
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
@@ -1379,7 +1416,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         run = runner()
         if run.alive():
             raise HTTPException(409, "a hand run is already running")
-        if reason := rig_check_guard():
+        if reason := rig_check_guard() or rig_chain_busy():
             raise HTTPException(409, reason)
         if "t" not in table:
             raise HTTPException(409, "the rig's plate is not connected")
@@ -1392,6 +1429,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             manager = hand["service"].operation_manager       # meanwhile already sees the run
             if manager is not None and manager.active():
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
+            if reason := rig_chain_busy() or ("the rig calibration is starting" if rig_starting.locked() else None):
+                raise HTTPException(409, reason)
             if table.get("checking") or lock.locked():           # a rig check, a photo stored, a solve
                 raise HTTPException(409, rig_check_guard() or "the rig is busy (a photo stored, a solve or a rig "
                                                               "check): try again in a moment")
@@ -1788,6 +1827,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         hand_id = hand_to_measure()
         if measure["run"].alive():
             raise HTTPException(409, "a hand run is already running: stop it first")
+        rig_chain_idle()
         manager = hand["service"].operation_manager
         if manager is not None and manager.active():
             raise HTTPException(409, "an operation is running: wait for it or stop it")
@@ -1808,6 +1848,322 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if measure.get("chain") is not None:
             measure["chain"].stop("stopped")
         return hand_chain_state()
+
+    # ---- the rig's one button (Calibrate the rig): cameras (identity, then focus and exposure tuned)
+    # -> light -> camera sweep and solve (1a) -> rotation sweep and solve (1b) -> save (the gate), each
+    # what the operator does by hand on the page, run by orca_ui.hand.hand_chain's runner (no hand).
+    rig_starting = threading.Lock()                # held while a rig chain start checks: a hand run waits
+
+    def chain_camera(chain, fn, what: str):
+        """fn(the camera service) for a rig step: StepFailed saying why it could not."""
+        from orca_ui.hand.hand_chain import StepFailed
+        chain.check_stop()
+        try:
+            return camera_call(fn)
+        except HTTPException as e:
+            chain.check_stop()
+            raise StepFailed(f"{what}: {e.detail}") from e
+
+    def chain_motor(chain, fn, what: str) -> dict:
+        """fn(the turntable) with the torque held after it (a sweep's stop): StepFailed saying why it
+        could not; a Stop or E-STOP meanwhile: the torque goes off again once it returns."""
+        from orca_ui.hand.hand_chain import StepFailed
+        chain.check_stop()
+        lease(True)
+        try:
+            return motor(fn)
+        except HTTPException as e:
+            chain.check_stop()
+            raise StepFailed(f"{what}: {e.detail}") from e
+        finally:
+            if chain.stopped():
+                end_sweep()
+
+    def end_sweep() -> None:
+        table["hold_until"] = 0.0
+        release_turntable()
+
+    def chain_turntable(chain):
+        from orca_ui.hand.hand_chain import StepFailed
+        if "t" not in table:
+            try:
+                turntable_connect(Connect(torque=False))
+            except HTTPException as e:
+                raise StepFailed(str(e.detail)) from e
+        return table["t"]
+
+    def chain_stills(chain) -> dict:
+        """A still from every camera; the cameras checked again first when a capture was reopened
+        (as the page's sweep does)."""
+        def take(c):
+            if not c.ok:
+                c.preflight(None, write=True)
+            return c.stills(after=time.monotonic())
+        return chain_camera(chain, take, "the photos")
+
+    def rig_cameras_step(chain) -> dict:
+        """Which camera is which (the preflight with the tower's tiles, as Check cameras), then each
+        camera's focus and exposure tuned on the tower (staged: in force once Save stores them in the
+        rig's rig.yaml), then the preflight again, the controls locked to the tuned values."""
+        from visual_calibration.rig_config import RIG_LOCAL_UVC
+        detector = preview_detector()
+        chain.set_progress(phase="identify")
+        chain_camera(chain, lambda c: c.preflight(detector, write=True), "the camera check")
+        chain.set_progress(phase="tune")
+        tuned = chain_camera(chain, lambda c: c.tune(detector, check=chain.check_stop), "tuning focus and exposure")
+        table["staged_uvc"] = {c: {k: r[k] for k in RIG_LOCAL_UVC} for c, r in tuned.items() if r.get("tuned")} or None
+        chain.set_progress(phase="lock")
+        report = chain_camera(chain, lambda c: c.preflight(detector, write=True), "the camera check, tuned")
+        return _plain({"identified_by": report.get("identified_by"), "indices": report.get("indices"),
+                       "tiles": report.get("tiles"), "tuned": tuned,
+                       "warnings": [f"camera {c}: {r['exposure']['why']}" for c, r in tuned.items()
+                                    if r.get("tuned") and not r["exposure"]["ok"]]})
+
+    def rig_light_step(chain) -> dict:
+        """Every tile seen by both cameras: home, then every LIGHT_STRIDE-th stop, a still from each
+        camera at each; per camera the tiles it found (with rig_check.MIN_TILE_CORNERS corners or
+        more), those it never found, its tile brightness."""
+        from orca_ui.hand.hand_chain import StepFailed
+        from visual_calibration.rig_check import MIN_TILE_CORNERS
+        from visual_calibration.uvc import frame_stats
+        import cv2
+        r, detector = rig_config(), preview_detector()
+        stops = r.stops.angles[::LIGHT_STRIDE]
+        chain_turntable(chain)
+        chain.set_progress(phase="homing", stop=0, of=len(stops), angle=None)
+        best: dict = {}
+        light: dict = {}
+        try:
+            chain_motor(chain, lambda t: t.home(hold=True), "homing")
+            for i, stop in enumerate(stops):
+                chain.set_progress(phase="light", stop=i + 1, of=len(stops), angle=stop)
+                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True), f"turning to {stop:g}°")
+                for cam, img in chain_stills(chain).items():
+                    dets = detector.detect(img)
+                    seen = best.setdefault(cam, {})
+                    for d in dets:
+                        seen[d.tile] = max(seen.get(d.tile, 0), len(d.ids))
+                    st = frame_stats(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, dets, detector.obj)
+                    light.setdefault(cam, []).append((st["brightness"], st["clipped"]) if dets else None)
+        finally:
+            end_sweep()
+        letters = r.raw["calibration_object"].get("letters") or {}
+        out = {}
+        for cam, seen in sorted(best.items()):
+            found = sorted(t for t, n in seen.items() if n >= MIN_TILE_CORNERS)
+            missing = sorted(set(detector.obj.tiles) - set(found))
+            lit = [x for x in light.get(cam, []) if x is not None]
+            out[cam] = {"seen": found, "missing": missing, "missing_letters": [letters.get(t, t) for t in missing],
+                        "corners": dict(sorted(seen.items())),
+                        "brightness": round(sum(b for b, _ in lit) / len(lit), 1) if lit else None,
+                        "clipped": round(max(c for _, c in lit), 4) if lit else None}
+        result = {"cameras": out, "stops": stops}
+        bad = {c: v for c, v in out.items() if v["missing"]}
+        if bad:
+            raise StepFailed("not every tile is seen by both cameras: " + "; ".join(
+                f"camera {c.upper()} never finds {', '.join(v['missing_letters'])}" for c, v in bad.items()), result)
+        return result
+
+    def rig_sweep(chain, kind: str) -> dict:
+        """The page's Run sweep, then Solve: a new session, the motor homed into its hard stop, a still
+        from every camera at every stop, the torque off, the solve."""
+        from orca_ui.hand.hand_chain import StepFailed
+        session, _ = vc()
+        r = rig_config()
+        stops = r.stops.angles
+        t = chain_turntable(chain)
+        try:
+            s = session.Session.create(sessions_dir(), kind)
+        except HTTPException as e:
+            raise StepFailed(str(e.detail)) from e
+        chain.set_progress(phase="homing", stop=0, of=len(stops), angle=None, session=s.id)
+        try:
+            chain_motor(chain, lambda t: t.home(hold=True), "homing")
+            for i, stop in enumerate(stops):
+                chain.set_progress(phase="photo", stop=i + 1, of=len(stops), angle=stop, session=s.id)
+                chain_motor(chain, lambda t, a=stop: t.move(a, r.stops.settle_s, hold=True), f"turning to {stop:g}°")
+                frames = chain_stills(chain)
+                plate = t.peek_angle() if t.zero is not None else None
+                if plate is not None and abs(plate - stop) > 2.0:
+                    raise StepFailed(f"the plate is at {plate:.1f}°, not at the stop {stop:g}°", {"session": s.id})
+                with lock:
+                    for cam, img in frames.items():
+                        try:
+                            s.add_photo(img, stop, plate_deg=plate, camera=cam)
+                        except ValueError as e:
+                            raise StepFailed(f"camera {cam}: {e}", {"session": s.id}) from e
+        finally:
+            end_sweep()
+        chain.set_progress(phase="solve", session=s.id)
+        chain.check_stop()
+        with lock:
+            try:
+                s.solve()
+            except ImportError:
+                raise
+            except (ValueError, NotImplementedError) as e:
+                raise StepFailed(f"the solve refused: {e}", {"session": s.id}) from e
+            except Exception as e:                 # a bad photo set: said, not a bare traceback
+                raise StepFailed(f"the solve failed: {type(e).__name__}: {e}", {"session": s.id}) from e
+        res = s.result() or {}
+        return _plain({"session": s.id, "photos": len(s.meta["photos"]), "corners": res.get("corners"),
+                       "fit_px": (res.get("camera_fit" if kind == "camera" else "fit") or {}).get("reprojection_px"),
+                       "warnings": [{k: w.get(k) for k in ("code", "severity", "message")}
+                                    for w in res.get("warnings") or [] if isinstance(w, dict)]})
+
+    def rig_save_step(chain) -> dict:
+        """Save to rig through the gate: the rotation session applied (camera, axis, stops, lens and
+        tile poses), then the tuned focus and exposure into the rig's rig.yaml; blocked: nothing saved."""
+        from orca_ui.hand.hand_chain import StepFailed
+        from visual_calibration.rig_config import RigConfigError, save_rig_local_uvc
+        sid = (chain.result("rotation_sweep") or {}).get("session")
+        s = open_session(sid)
+        g = session_gate(s)
+        if g["verdict"] == "block":
+            raise StepFailed("not saved: " + "; ".join(g["blocks"]), {"gate": g, "session": sid})
+        chain.check_stop()
+        staged = table.get("staged_uvc")
+        with lock:
+            try:
+                path = s.apply()
+                settings = save_rig_local_uvc(rig_config(), staged) if staged else None
+            except (ValueError, RigConfigError) as e:
+                raise StepFailed(f"not saved: {e}", {"gate": g, "session": sid}) from e
+        return _plain({"path": path, "gate": g, "session": sid, "camera_settings": settings,
+                       "camera_controls": staged})
+
+    def rig_chain_stop(why: str, release: bool) -> None:
+        """Stop / E-STOP: the plate's torque off now; the running step ends at its next move or photo."""
+        end_sweep()
+
+    def rig_chain_end(status: dict) -> None:
+        """Torque off. Not saved: the tuned values are dropped and the cameras need a preflight again
+        (which sets them back to the rig's own), as they may have been left anywhere in the tuning."""
+        end_sweep()
+        saved = any(st["name"] == "save" and st["state"] == "done" for st in status["steps"])
+        table.pop("staged_uvc", None)
+        if not saved and camera_service["cameras"] is not None:
+            camera_service["cameras"].unverify()
+
+    RIG_NEXT = {
+        "cameras": "Check both cameras are plugged in, the tower on the plate in view of both and no camera app "
+                   "(Logi Tune) open; then Calibrate the rig again.",
+        "light": "Light the tower evenly, without glare on the tiles named; then Calibrate the rig again.",
+        "camera_sweep": "Check the tower sits fully down on the connector and nothing blocks the plate; then "
+                        "Calibrate the rig again.",
+        "rotation_sweep": "Check the tower sits fully down on the connector and nothing blocks the plate; then "
+                          "Calibrate the rig again.",
+        "save": "Nothing was saved: the rig keeps its last calibration. Calibrate the rig again.",
+    }
+
+    def rig_chain_summary(status: dict) -> dict:
+        """What the end of the rig's one button shows: the verdict (saved, saved_with_warning,
+        not_saved: the gate blocked, failed, stopped), what to do next, the gate, each step's numbers."""
+        from visual_calibration.save_gate import gate
+        steps = {st["name"]: st for st in status["steps"]}
+        failed, reason = status.get("failed_step"), status.get("reason")
+        save = steps["save"].get("result") or {}
+        g = save.get("gate")
+        sid = (steps["rotation_sweep"].get("result") or {}).get("session")
+        if g is None and sid:
+            try:
+                g = gate(open_session(sid).result(), "rotation")
+            except HTTPException:
+                g = None
+        if status["state"] == "stopped":
+            verdict = "stopped"
+            nxt = (f"Stopped ({status.get('stopped')}) during {steps[failed]['label'] if failed else 'the steps'}: "
+                   "plate torque off, nothing saved. Calibrate the rig again.")
+        elif status["state"] == "done":
+            verdict = "saved_with_warning" if (g or {}).get("verdict") == "warn" else "saved"
+            nxt = (f"Saved, with a warning: {'; '.join(g['warnings'])}. The rig is calibrated: mount the hand."
+                   if verdict == "saved_with_warning" else "Saved: the rig is calibrated. Mount the hand.")
+        elif failed == "save" and (g or {}).get("verdict") == "block":
+            verdict = "not_saved"
+            nxt = (f"Not saved: {'; '.join(g['blocks'])}. The rig keeps its last calibration. Check the light, "
+                   "the focus and that the tower sits fully down, then Calibrate the rig again.")
+        else:
+            verdict = "failed"
+            nxt = f"{steps[failed]['label']} failed: {str(reason).rstrip('.')}. " + RIG_NEXT.get(failed, "")
+        retake = (g or {}).get("retake") or []
+        if retake and verdict != "stopped":
+            nxt += " Photos over 3 px (retake them if the fit is poor): " + ", ".join(p["photo"] for p in retake) + "."
+        return _plain({"verdict": verdict, "failed_step": failed, "reason": reason, "next": nxt, "gate": g,
+                       "rig": table.get("rig_id"), "path": save.get("path"),
+                       "camera_controls": save.get("camera_controls"),
+                       "cameras": steps["cameras"].get("result"), "light": steps["light"].get("result"),
+                       "camera_fit_px": (steps["camera_sweep"].get("result") or {}).get("fit_px"),
+                       "fit_px": (steps["rotation_sweep"].get("result") or {}).get("fit_px"),
+                       "retake": retake})
+
+    from orca_ui.hand.hand_chain import HandChain
+    router.stop_rig_chain = lambda why="stopped": rig_run["chain"].stop(why)   # E-STOP, shutdown: True if it ran
+    rig_run["chain"] = router.rig_chain = HandChain(
+        {"cameras": rig_cameras_step, "light": rig_light_step,
+         "camera_sweep": lambda chain: rig_sweep(chain, "camera"),
+         "rotation_sweep": lambda chain: rig_sweep(chain, "rotation"), "save": rig_save_step},
+        on_stop=rig_chain_stop, summarize=rig_chain_summary, order=RIG_STEPS, labels=RIG_LABELS,
+        on_end=rig_chain_end, name="rig chain")
+
+    def rig_chain_refusal() -> str | None:
+        """Why the rig's one button may not start now: it runs, a hand run or the hand's one button
+        runs, a rig check, a sweep holding the plate, a photo or solve, the hand moving."""
+        run, chain = measure["run"], measure.get("chain")
+        if rig_run["chain"].alive():
+            return "the rig calibration is already running: stop it first"
+        if run is not None and run.alive():
+            return "a hand run is measuring on the rig: stop it first"
+        if chain is not None and chain.alive():
+            return "the hand's one button is running on the rig: stop it first"
+        if table.get("checking"):
+            return rig_check_guard()
+        if table.get("moving"):
+            return "the plate is turning: wait until it stops"
+        if time.monotonic() < table.get("hold_until", 0.0):
+            return f"a sweep is holding the plate: wait until it ends (up to {HOLD_LEASE_S:.0f} s after its last move)"
+        if lock.locked():
+            return "the rig is busy (a photo stored, a solve or a rig check): try again in a moment"
+        return hand["blocker"]()
+
+    @router.get("/rig-chain")
+    def rig_chain_state() -> dict:
+        """The rig's one button: as /hand-chain ({state, started, ended, step, stopped, failed_step,
+        reason, summary, steps}) with `progress`, how far the running step is."""
+        return _plain(rig_run["chain"].status())
+
+    @router.post("/rig-chain/start")
+    def rig_chain_start() -> dict:
+        """Calibrate the rig, the tower on the plate: cameras, light, 1a, 1b, save (a few minutes).
+        A Stop or E-STOP while it is being started refuses it: nothing moves."""
+        from orca_ui.hand.hand_chain import StartStopped
+        from visual_calibration.rig_config import CALIBRATION_FILE, RigConfigError
+        chain = rig_run["chain"]
+        stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
+        vc()
+        with rig_starting:
+            if reason := rig_chain_refusal():
+                raise HTTPException(409, reason)
+            sessions_dir()                         # 409 when the rig has no id to keep its files under
+            try:
+                rig_config().own_file(CALIBRATION_FILE)
+            except RigConfigError as e:
+                raise HTTPException(409, str(e)) from e
+            if "t" not in table:
+                turntable_connect(Connect(torque=False))
+            try:
+                return _plain(chain.start(None, stops=stops))
+            except StartStopped as e:
+                end_sweep()
+                raise HTTPException(409, f"{e}; plate torque off") from e
+            except RuntimeError as e:
+                raise HTTPException(409, str(e)) from e
+
+    @router.post("/rig-chain/stop")
+    def rig_chain_stop_now() -> dict:
+        """End the rig calibration now: the plate's torque off, the running step ends, nothing saved
+        unless the save had already happened."""
+        rig_run["chain"].stop("stopped")
+        return rig_chain_state()
 
     def doctor_module():
         """visual_calibration.doctor, or None with an orca_core that has none."""
