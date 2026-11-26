@@ -239,7 +239,6 @@ def configure_logging() -> None:
 
 
 def main(argv=None) -> None:
-    import uvicorn
     from orca_ui.console import install_stdout_dedupe
     from orca_ui.core_source import resolve as resolve_core_source
     from orca_ui.home import prepare_ui_home, ui_home
@@ -279,10 +278,47 @@ def main(argv=None) -> None:
         # Browser targets localhost even when bound wider.
         launch_after_startup(f"http://localhost:{settings.port}")
 
+    serve(console_server(app, settings.host, settings.port))
+
+
+STARTUP_FAILURE = 3    # the exit code when the app's startup failed (uvicorn.run's)
+
+
+def serve(server) -> None:
+    """Run the server as uvicorn.run does: a Ctrl-C ends it quietly (uvicorn raises the signal again
+    once it has shut down), a startup that failed exits with STARTUP_FAILURE."""
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
+
+
+SHUTDOWN_GRACE_S = 3.0  # open responses get this long after Ctrl-C, then the teardown runs anyway
+
+
+def console_server(app, host: str, port: int):
+    """uvicorn's server for the console. One Ctrl-C always runs the app's teardown (hand run stopped,
+    plate torque off, cameras released): it ends the live camera streams at once, and any other
+    response still open is cut after SHUTDOWN_GRACE_S. Before, an open camera stream kept uvicorn
+    waiting, and the second Ctrl-C that ended it skipped the teardown."""
+    import uvicorn
+
+    class ConsoleServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            visual = getattr(app.state, "visual", None)
+            try:
+                if visual is not None:
+                    visual.end_streams()
+            except Exception:                  # never in the way of the shutdown
+                logging.getLogger(__name__).exception("ending the camera streams")
+            super().handle_exit(sig, frame)
+
     # access_log=False: per-request lines (assets, 60 Hz websocket chatter's
     # HTTP siblings) drown the hardware diagnostics that actually matter.
-    uvicorn.run(app, host=settings.host, port=settings.port,
-                log_level="info", access_log=False)
+    return ConsoleServer(uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False,
+                                        timeout_graceful_shutdown=SHUTDOWN_GRACE_S))
 
 
 if __name__ == "__main__":

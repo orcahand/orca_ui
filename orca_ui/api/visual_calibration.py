@@ -8,9 +8,9 @@ is put on sys.path from $ORCA_VISUAL_CALIBRATION, else ``../orca_core/experiment
 The backend owns the rig's cameras (visual_calibration.rig_cameras: every enabled
 camera opened once, told apart by serial, its controls locked): a sweep's photos are
 its own stills from every camera (``/sessions/{id}/capture``), the page only shows each
-camera's live preview (``/cameras/{cam}/stream.mjpg``, visual_calibration.preview: encoded
-once per frame for every viewer, slower while the rig works) and the tiles found in it
-(``/cameras/{cam}/tiles``), and the hand run takes its stills from ``/cameras/stills``.
+camera's live preview (``/cameras/stream.mjpg``, every camera in one response; visual_calibration.preview:
+encoded once per frame for every viewer, slower while the rig works) and the tiles found in it
+(``/cameras/tiles``), and the hand run takes its stills from ``/cameras/stills``.
 Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 "Measure joint ranges" starts that run for the connected hand as a child process
 (``/hand-run``, orca_ui.hand.hand_run; with ``check`` the short camera check after it);
@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -97,7 +98,9 @@ RESEARCH = [Depends(research.require)]     # the study's research extras: 404 wi
 HOLD_LEASE_S = 20.0    # a held plate (a sweep between stops) drops the torque this long after its last move
 RIG_POLL_S = 3.0       # the rig watcher's period (lists ports; probes a new board once)
 RIG_PAUSE_S = 8.0      # after an explicit release the watcher leaves the board alone this long
-STREAM_STALL_S = 5.0   # a preview stream without a frame this long while its camera fails ends (the page asks again)
+STREAM_STALL_S = 5.0   # a camera stream with no frame from any camera this long ends (the page asks again)
+STREAM_ERROR_S = 2.0   # a camera's error is said again this often in its stream
+RETRY_S = 1.5          # a camera whose stream could not be made is tried again this often
 
 
 EXPERIMENT = Path(os.environ.get("ORCA_VISUAL_CALIBRATION")
@@ -557,11 +560,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         detector = preview_detector() if body.tiles else None
         return _plain(camera_call(lambda c: c.preflight(detector, write=body.write)))
 
-    @router.get("/cameras/{cam}/preview.jpg")
-    def camera_preview(cam: str, max_side: int = Query(1600, ge=160, le=3840)) -> Response:
-        """The newest frame, scaled down: the page's live view (no preflight needed)."""
-        return image_response(camera_call(lambda c: c.preview(cam, max_side)), "jpg", 80)
-
     def preview_busy() -> bool:
         """The previews slow down while the rig works: a hand run or the one button, a sweep (the plate
         held between its stops), a photo stored or a solve, the live fit."""
@@ -577,56 +575,125 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def preview_stream(cam: str):
         return camera_call(lambda c: c.stream(cam, busy=preview_busy, detect=preview_tiles))
 
-    def mjpeg_part(seq: int, data: bytes) -> bytes:
-        return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\nX-Frame: %d\r\n\r\n"
-                % (len(data), seq)) + data + b"\r\n"
+    streaming: dict = {"ending": False, "wakers": set()}
 
-    @router.get("/cameras/{cam}/stream.mjpg")
-    async def camera_stream(cam: str, frames: int | None = Query(None, ge=1)) -> StreamingResponse:
-        """The camera's live view, MJPEG (multipart/x-mixed-replace): each new preview frame, the
-        same bytes for every viewer (no preflight needed; the cameras are opened as for the preview).
-        `frames`: end after that many. A camera failing ends it; asked again, it says why (409)."""
-        stream = await asyncio.to_thread(preview_stream, cam)
+    def end_streams() -> None:
+        """The console shuts down: every live stream ends now (uvicorn waits for open responses
+        before the teardown) and no new one starts."""
+        streaming["ending"] = True
+        for wake in list(streaming["wakers"]):
+            wake()
+
+    router.end_streams = end_streams
+
+    def mjpeg_part(cam: str, data: bytes, seq: int | None = None) -> bytes:
+        """One part: a frame (JPEG, its number) or, as JSON, why the camera has none."""
+        kind = b"image/jpeg" if seq is not None else b"application/json"
+        frame = b"X-Frame: %d\r\n" % seq if seq is not None else b""
+        return (b"--frame\r\nContent-Type: %s\r\nX-Camera: %s\r\n%sContent-Length: %d\r\n\r\n"
+                % (kind, cam.encode(), frame, len(data))) + data + b"\r\n"
+
+    def camera_names(asked: str | None) -> list[str]:
+        """The cameras asked for (comma-separated), else every enabled one; 404 for one the rig lacks."""
+        names = list(camera_call(lambda c: c.names))
+        want = [x for x in (asked or "").split(",") if x] or names
+        if unknown := [x for x in want if x not in names]:
+            raise HTTPException(404, f"no camera {', '.join(unknown)}")
+        return want
+
+    def made_streams(names: list[str]) -> tuple[dict, dict]:
+        """Each camera's stream, or (409) why it could not be made: ({cam: stream}, {cam: error})."""
+        streams, errors = {}, {}
+        for cam in names:
+            try:
+                streams[cam] = preview_stream(cam)
+            except HTTPException as e:
+                if e.status_code != 409:
+                    raise
+                errors[cam] = str(e.detail)
+        return streams, errors
+
+    @router.get("/cameras/stream.mjpg")
+    async def cameras_stream(cameras: str | None = Query(None), frames: int | None = Query(None, ge=1)) -> StreamingResponse:
+        """Every camera's live view (or those in `cameras`, comma-separated) in one MJPEG response
+        (multipart/x-mixed-replace): one connection a page whatever the cameras, as a browser allows six
+        a host and E-STOP must never wait for one. Each part names its camera (X-Camera): its newest
+        preview frame (image/jpeg, X-Frame; the same bytes for every viewer), or why it has none
+        (application/json {"error"}, on change and every STREAM_ERROR_S: a camera unplugged, frozen,
+        not identified). No preflight needed; the cameras are opened as for the preview. It ends when
+        no camera sent a frame for STREAM_STALL_S (the page asks again), at shutdown, or after `frames`."""
+        if streaming["ending"]:
+            raise HTTPException(503, "the console is shutting down")
+        names = await asyncio.to_thread(camera_names, cameras)
+        streams, errors = await asyncio.to_thread(made_streams, names)
         loop = asyncio.get_running_loop()
         fresh = asyncio.Event()
 
-        def notify() -> None:                      # from the preview's thread
+        def notify() -> None:                      # from a preview's thread
             try:
                 loop.call_soon_threadsafe(fresh.set)
             except RuntimeError:                   # the loop is gone: so is this response
                 pass
 
         async def parts():
-            viewer = stream.subscribe(notify)
-            sent, n = 0, 0
+            viewers = {cam: s.subscribe(notify) for cam, s in streams.items()}
+            streaming["wakers"].add(notify)
+            sent = dict.fromkeys(names, 0)
+            said: dict = dict.fromkeys(names, (None, 0.0))
+            retry = dict.fromkeys(names, time.monotonic() + RETRY_S)
+            n, last = 0, time.monotonic()
             try:
-                while frames is None or n < frames:
-                    got = stream.frame()
-                    if got is not None and got[0] != sent:
-                        sent, n = got[0], n + 1
-                        yield mjpeg_part(*got)
-                        continue
+                while (frames is None or n < frames) and not streaming["ending"]:
+                    for cam in names:
+                        now = time.monotonic()
+                        if cam not in streams and now >= retry[cam]:
+                            retry[cam] = now + RETRY_S
+                            try:
+                                made, why = await asyncio.to_thread(made_streams, [cam])
+                            except Exception as e:     # whatever it is, said for this camera
+                                made, why = {}, {cam: f"camera {cam}: {e}"}
+                            streams.update(made)
+                            errors.update(why)
+                            for c, st in made.items():
+                                viewers[c] = st.subscribe(notify)
+                        st = streams.get(cam)
+                        if st is not None:
+                            got = st.frame()
+                            if got is not None and got[0] != sent[cam]:
+                                sent[cam], n, last = got[0], n + 1, now
+                                yield mjpeg_part(cam, got[1], got[0])
+                            errors[cam] = st.error
+                        why = errors.get(cam)
+                        if why and (said[cam][0] != why or now - said[cam][1] >= STREAM_ERROR_S):
+                            said[cam] = (why, now)
+                            yield mjpeg_part(cam, json.dumps({"error": why}).encode())
+                    if time.monotonic() - last >= STREAM_STALL_S:
+                        return                         # no camera sends: the page asks again
                     try:
-                        await asyncio.wait_for(fresh.wait(), STREAM_STALL_S)
+                        await asyncio.wait_for(fresh.wait(), 0.5)
                     except asyncio.TimeoutError:
-                        if stream.error:
-                            return
+                        pass
                     fresh.clear()
             finally:
-                stream.unsubscribe(viewer)
+                streaming["wakers"].discard(notify)
+                for cam, v in viewers.items():
+                    streams[cam].unsubscribe(v)
         return StreamingResponse(parts(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
 
-    @router.get("/cameras/{cam}/tiles")
-    def camera_tiles(cam: str) -> dict:
-        """The tiles found in the camera's newest preview frame, in its pixels: {frame, size, detections,
-        orientation}; asking keeps the detection on a few seconds (~2/s, every 2 s while the rig works).
-        Before the first: frame null."""
-        stream = preview_stream(cam)
-        found = stream.tiles()
-        if found is None:
-            return {"frame": None, "size": None, "detections": [], "orientation": None, "error": stream.error}
-        return _plain({"orientation": None, "detections": [], **found})
+    @router.get("/cameras/tiles")
+    def cameras_tiles(cameras: str | None = Query(None)) -> dict:
+        """The tiles found in each camera's newest preview frame, in its pixels: {camera: {frame, size,
+        detections, orientation, error}}; asking keeps the detection on a few seconds (~2/s, every 2 s
+        while the rig works). frame null: none yet, `error` saying why when the camera has none."""
+        streams, errors = made_streams(camera_names(cameras))
+        out = {cam: {"frame": None, "size": None, "detections": [], "orientation": None, "error": why}
+               for cam, why in errors.items()}
+        for cam, st in streams.items():
+            found = st.tiles()
+            out[cam] = _plain({"orientation": None, "detections": [], **(found or {"frame": None, "size": None}),
+                               "error": st.error})
+        return out
 
     @router.get("/cameras/stills")
     def camera_stills(format: Literal["png", "jpg"] = "jpg", quality: int = Query(95, ge=50, le=100)) -> dict:
@@ -1058,19 +1125,6 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         keep = {k: v for k, v in f.last.items() if k not in ("outlines", "segmentation")}
         (out / "fit.yaml").write_text(yaml.safe_dump(_plain(keep), sort_keys=False))
         return {"path": str(out)}
-
-    @router.post("/detect")
-    async def detect(request: Request) -> dict:
-        """Tiles in a preview frame, for the live overlay (nothing is stored)."""
-        _, read_image = vc()
-        data = await request.body()
-        try:
-            img = read_image(data)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        dets = await asyncio.to_thread(preview_detector().detect, img)
-        return {"size": [int(img.shape[1]), int(img.shape[0])], "detections": _detections(dets),
-                "orientation": _orientation(preview_detector().obj, dets)}
 
     @router.post("/sessions/{sid}/solve", dependencies=IDLE_RIG)
     def solve(sid: str) -> dict:

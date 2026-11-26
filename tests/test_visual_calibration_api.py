@@ -18,11 +18,37 @@ def client_for(path, mock=False, cameras=None):
 
 
 class TileCameras:
-    """The rig's camera service, both cameras seeing the rendered tile."""
+    """The rig's camera service, both cameras seeing the rendered tile (camera b turned 90°)."""
+
+    names = ["a", "b"]
+
+    def __init__(self):
+        self.streams = {}
+
+    def image(self, cam):
+        img = cv2.imdecode(np.frombuffer(tile_png(), np.uint8), cv2.IMREAD_COLOR)
+        return np.ascontiguousarray(np.rot90(img, -1)) if cam == "b" else img
 
     def stills(self):
-        img = cv2.imdecode(np.frombuffer(tile_png(), np.uint8), cv2.IMREAD_COLOR)
+        img = self.image("a")
         return {"a": img, "b": img}
+
+    def stream(self, cam, busy=None, detect=None):
+        from visual_calibration.preview import PreviewStream
+        if cam not in self.streams:
+            self.streams[cam] = PreviewStream(lambda since: ((since or 0) + 1, self.image(cam)), busy=busy,
+                                              detect=detect)
+        return self.streams[cam]
+
+
+def live_tiles(c, cam):
+    """The tiles the backend finds in `cam`'s live view (the page's overlay), once it found some."""
+    for _ in range(100):
+        t = c.get(f"/api/visual-calibration/cameras/tiles?cameras={cam}").json()[cam]
+        if t["frame"] is not None:
+            return t
+        __import__("time").sleep(0.05)
+    raise AssertionError(f"no tiles from camera {cam}")
 
 
 def tile_png(first_marker=0):
@@ -53,8 +79,8 @@ def test_session_photo_detect_and_solve_errors(tmp_path):
     assert r["cameras"]["b"]["photo"]["camera"] == "b" and r["cameras"]["b"]["detections"][0]["tile"] == "tile_r0_s0"
     assert "camera" not in r["cameras"]["a"]["photo"] and len(c.get(f"/api/visual-calibration/sessions/{sid}").json()["photos"]) == 3
 
-    live = c.post("/api/visual-calibration/detect", content=tile_png()).json()
-    assert len(live["detections"]) == 1 and len(live["detections"][0]["uv"]) == 16
+    live = live_tiles(c, "a")                                                      # found in the live view
+    assert len(live["detections"]) == 1 and len(live["detections"][0]["uv"]) == 16 and live["size"] == [1280, 914]
 
     assert c.post(f"/api/visual-calibration/sessions/{sid}/solve").status_code == 400     # one photo is not enough
     assert c.post(f"/api/visual-calibration/sessions/{sid}/apply").status_code == 400     # nothing solved
@@ -93,10 +119,9 @@ def test_status_twin_and_orientation(tmp_path, monkeypatch):
     s = c.get("/api/visual-calibration/status").json()
     assert [x["id"] for x in s["steps"]] == ["motor", "camera", "rotation", "hand"] and s["turntable"]["connected"] is False
 
-    live = c.post("/api/visual-calibration/detect", content=tile_png()).json()
-    assert live["orientation"]["rotation"] == 0
-    turned = cv2.imencode(".png", np.rot90(cv2.imdecode(np.frombuffer(tile_png(), np.uint8), 0)))[1].tobytes()
-    assert c.post("/api/visual-calibration/detect", content=turned).json()["orientation"]["rotation"] == 90
+    tiles = client_for(tmp_path, cameras=TileCameras())                            # the live view's tiles turn it
+    assert live_tiles(tiles, "a")["orientation"]["rotation"] == 0
+    assert live_tiles(tiles, "b")["orientation"]["rotation"] == 270
 
     assert c.get("/api/visual-calibration/twin/state").json()["angle_source"] == "none"
     c.post("/api/visual-calibration/turntable/connect", json={})
@@ -197,3 +222,4 @@ def test_lookup_table_command(tmp_path, monkeypatch):
     assert abs(r["reached"]["index_mcp"] - 20.0) < 0.3
     r = c.post("/api/visual-calibration/lut/command", json={"angles": {"index_mcp": 40.0}, "use_lut": False}).json()
     assert r["command"]["index_mcp"] == 40.0 and abs(r["reached"]["index_mcp"] - 38.0) < 0.3
+

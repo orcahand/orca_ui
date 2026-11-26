@@ -1,10 +1,12 @@
 // The rig's cameras belong to the backend (visual_calibration/rig_cameras.py): the page never
-// opens one. Each camera's live view is the backend's MJPEG stream (/cameras/<c>/stream.mjpg,
-// visual_calibration/preview.py: the newest frame scaled to 1280 px and encoded once for every
-// viewer, slower while the rig works), read with fetch so each frame is known as it comes: decoded
-// into an ImageBitmap (a frame still decoding when the next comes is skipped), and a view redraws
-// on it, never more often. The tiles for the overlay are found on the backend in the same frames
-// (/cameras/<c>/tiles). Photos are the backend's own full-resolution stills.
+// opens one. The live views are the backend's MJPEG stream (/cameras/stream.mjpg,
+// visual_calibration/preview.py: each camera's newest frame scaled to 1280 px and encoded once for
+// every viewer, slower while the rig works), every camera in one response so a page holds one
+// connection (a browser allows six a host, and E-STOP must never wait for one). Read with fetch so
+// each frame is known as it comes: each part names its camera, a frame is decoded into that
+// camera's ImageBitmap (one still decoding when the next comes is skipped) and its view redraws on
+// it, never more often; a JSON part says why a camera has no frame. The tiles for the overlay are
+// found on the backend in the same frames (/cameras/tiles). Photos are the backend's own stills.
 
 import { useEffect, useRef, useState } from "react";
 import { cameraStreamUrl, visualApi, type LiveTiles } from "./api";
@@ -33,17 +35,20 @@ function headEnd(buf: Uint8Array): number {
   return -1;
 }
 
+const header = (head: string, name: string) =>
+  new RegExp(`^${name}:\\s*(.*?)\\s*$`, "im").exec(head)?.[1] ?? null;
+
 /** One camera's live view: the newest frame, and a callback on each new one. */
 export class CameraFeed {
   frame: ImageBitmap | null = null;
   seq = 0;
+  readonly camera: string;
   private listeners = new Set<() => void>();
   private pending: { jpeg: Uint8Array; seq: number } | null = null;
   private decoding = false;
-  private abort = new AbortController();
-  readonly camera: string;
+  private closed = false;
   private onSize: (size: [number, number]) => void;
-  private onError: (error: string | null) => void;
+  readonly onError: (error: string | null) => void;
 
   constructor(
     camera: string,
@@ -53,7 +58,6 @@ export class CameraFeed {
     this.camera = camera;
     this.onSize = onSize;
     this.onError = onError;
-    void this.run();
   }
 
   /** Called on every new frame; returns the unsubscribe. */
@@ -63,69 +67,13 @@ export class CameraFeed {
   }
 
   close() {
-    this.abort.abort();
+    this.closed = true;
     this.listeners.clear();
     this.frame?.close();
     this.frame = null;
   }
 
-  private get closed() {
-    return this.abort.signal.aborted;
-  }
-
-  private async run() {
-    while (!this.closed) {
-      try {
-        const r = await fetch(cameraStreamUrl(this.camera), { cache: "no-store", signal: this.abort.signal });
-        if (!r.ok || !r.body) {
-          const why = await detail(r);
-          if (noteMissing(r, why)) {
-            // Said once at the top of the page; asking again cannot help until the console restarts.
-            this.onError(`camera ${this.camera}: no live view (see the message above)`);
-            return;
-          }
-          throw new Error(why);
-        }
-        await this.read(r.body.getReader());
-        // The stream ended: its camera failed. Asked again, the backend says why.
-      } catch (e) {
-        if (this.closed) return;
-        this.onError(`camera ${this.camera}: ${(e as Error).message}`);
-      }
-      await sleep(RETRY_MS);
-    }
-  }
-
-  private async read(reader: ReadableStreamDefaultReader<Uint8Array>) {
-    let buf = new Uint8Array(0);
-    const text = new TextDecoder();
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done || this.closed) return;
-        const joined = new Uint8Array(buf.length + value.length);
-        joined.set(buf);
-        joined.set(value, buf.length);
-        buf = joined;
-        // Parts: "--frame", Content-Type, Content-Length, X-Frame, a blank line, the JPEG, CRLF.
-        for (;;) {
-          const end = headEnd(buf);
-          if (end < 0) break;
-          const head = text.decode(buf.subarray(0, end));
-          const length = Number(/content-length:\s*(\d+)/i.exec(head)?.[1]);
-          if (!Number.isFinite(length)) throw new Error("not an MJPEG stream");
-          const start = end + 4;
-          if (buf.length < start + length) break;
-          this.decode(buf.slice(start, start + length), Number(/x-frame:\s*(\d+)/i.exec(head)?.[1] ?? 0));
-          buf = buf.subarray(Math.min(buf.length, start + length + 2));
-        }
-      }
-    } finally {
-      reader.cancel().catch(() => undefined);
-    }
-  }
-
-  private decode(jpeg: Uint8Array, seq: number) {
+  decode(jpeg: Uint8Array, seq: number) {
     this.pending = { jpeg, seq };
     if (!this.decoding) void this.pump();
   }
@@ -158,6 +106,77 @@ export class CameraFeed {
   }
 }
 
+/** The one stream of `feeds`' cameras, each part handed to its camera's feed, asked again when it ends. */
+async function stream(feeds: Record<string, CameraFeed>, signal: AbortSignal) {
+  const cameras = Object.keys(feeds);
+  const all = (why: string) => cameras.forEach((c) => feeds[c].onError(`camera ${c}: ${why}`));
+  while (!signal.aborted) {
+    try {
+      const r = await fetch(cameraStreamUrl(cameras), { cache: "no-store", signal });
+      if (!r.ok || !r.body) {
+        const why = await detail(r);
+        if (noteMissing(r, why)) {
+          // Said once at the top of the page; asking again cannot help until the console restarts.
+          all("no live view (see the message above)");
+          return;
+        }
+        throw new Error(why);
+      }
+      await read(r.body.getReader(), feeds, signal);
+      // The stream ended: no camera sent a frame for a while. Asked again, the backend says why.
+    } catch (e) {
+      if (signal.aborted) return;
+      all((e as Error).message);
+    }
+    await sleep(RETRY_MS);
+  }
+}
+
+async function read(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  feeds: Record<string, CameraFeed>,
+  signal: AbortSignal,
+) {
+  let buf = new Uint8Array(0);
+  const text = new TextDecoder();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done || signal.aborted) return;
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf);
+      joined.set(value, buf.length);
+      buf = joined;
+      // Parts: "--frame", Content-Type, X-Camera, [X-Frame], Content-Length, a blank line, the body, CRLF.
+      for (;;) {
+        const end = headEnd(buf);
+        if (end < 0) break;
+        const head = text.decode(buf.subarray(0, end));
+        const length = Number(header(head, "content-length"));
+        if (!Number.isFinite(length)) throw new Error("not an MJPEG stream");
+        const start = end + 4;
+        if (buf.length < start + length) break;
+        const body = buf.slice(start, start + length);
+        buf = buf.subarray(Math.min(buf.length, start + length + 2));
+        const feed = feeds[header(head, "x-camera") ?? ""];
+        if (!feed) continue;
+        if (/image\/jpeg/i.test(header(head, "content-type") ?? ""))
+          feed.decode(body, Number(header(head, "x-frame") ?? 0));
+        else {
+          try {
+            const why = JSON.parse(text.decode(body)).error;
+            if (why) feed.onError(String(why));
+          } catch {
+            /* not ours */
+          }
+        }
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+}
+
 type Feeds = {
   feeds: Record<string, CameraFeed>;
   sizes: Record<string, [number, number]>;
@@ -166,7 +185,7 @@ type Feeds = {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The live view of every camera in `cameras` while `on` (a stream each); sizes once a frame came. */
+/** The live view of every camera in `cameras` while `on` (one stream for all); sizes once a frame came. */
 export function useCameraFeeds(cameras: string[], on: boolean): Feeds {
   const [state, setState] = useState<Feeds>({ feeds: {}, sizes: {}, errors: {} });
   const key = cameras.join(",");
@@ -189,8 +208,11 @@ export function useCameraFeeds(cameras: string[], on: boolean): Feeds {
         ),
       ]),
     );
+    const abort = new AbortController();
+    void stream(feeds, abort.signal);
     setState({ feeds, sizes: {}, errors: {} });
     return () => {
+      abort.abort();
       Object.values(feeds).forEach((f) => f.close());
       setState({ feeds: {}, sizes: {}, errors: {} });
     };
@@ -198,8 +220,9 @@ export function useCameraFeeds(cameras: string[], on: boolean): Feeds {
   return state;
 }
 
-/** The tiles the backend finds in each camera's live view while `on` (null until the first); while
- * `paused` none are asked for (the backend stops looking) and the last ones stay. */
+/** The tiles the backend finds in each camera's live view while `on` (null until the first), one
+ * request for all of them; while `paused` none are asked for (the backend stops looking) and the
+ * last ones stay. */
 export function useLiveTiles(
   cameras: string[],
   on: boolean,
@@ -215,24 +238,26 @@ export function useLiveTiles(
       return;
     }
     let alive = true;
-    const loop = async (cam: string) => {
-      let last: number | null = null;
+    const names = key.split(",");
+    const last: Record<string, number | null> = {};
+    const loop = async () => {
       while (alive) {
         const t0 = performance.now();
-        try {
-          if (pausedRef.current) throw new Error("paused");
-          const t = await visualApi.tiles(cam);
-          if (alive && t.frame !== null && t.frame !== last) {
-            last = t.frame;
-            setTiles((all) => ({ ...all, [cam]: t }));
+        if (!pausedRef.current) {
+          try {
+            const all = await visualApi.tiles(names);
+            const fresh = names.filter((c) => all[c]?.frame != null && all[c].frame !== last[c]);
+            fresh.forEach((c) => (last[c] = all[c].frame));
+            if (alive && fresh.length)
+              setTiles((had) => ({ ...had, ...Object.fromEntries(fresh.map((c) => [c, all[c]])) }));
+          } catch {
+            /* next time */
           }
-        } catch {
-          /* next time */
         }
         await sleep(Math.max(0, TILES_MS - (performance.now() - t0)));
       }
     };
-    key.split(",").forEach((c) => void loop(c));
+    void loop();
     return () => {
       alive = false;
       setTiles({});
