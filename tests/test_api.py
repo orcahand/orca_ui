@@ -142,9 +142,10 @@ def test_tactile_zero_persists_offsets(client):
     calib_path = session.hand.config.calibration_path
     assert os.path.dirname(calib_path) != os.path.dirname(client.config_path)
     import yaml
-    with open(calib_path) as f:
+    with open(os.path.join(os.path.dirname(calib_path), "touch_zero.yaml")) as f:
         calib = yaml.safe_load(f)
-    assert "sensor_offsets" in calib
+    assert "sensor_offsets" in calib and calib["chosen"]["how"] == "measured"
+    assert session.hand.touch_zero_in_force()["in_force"] == "computer"
 
     # The resultant baseline is persisted separately: it is one [fx, fy, fz]
     # per finger read off the resultant stream, not the sum of that finger's

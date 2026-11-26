@@ -1,5 +1,6 @@
-"""The tactile zero lives in the hand's calibration file beside the motor
-calibration: writing or resetting it must never put that calibration at risk."""
+"""The tactile zero is a unit of its own, in the hand's touch_zero.yaml beside its
+calibration: writing or resetting it never touches the motor calibration, and the
+one in force at connect is this computer's or the board's, whichever was chosen later."""
 
 import os
 from types import SimpleNamespace
@@ -37,18 +38,33 @@ def _read(path):
         return yaml.safe_load(f)
 
 
-def test_a_zero_keeps_the_calibration_and_its_schema(tmp_path):
+def _zero_file(path):
+    return path.parent / "touch_zero.yaml"
+
+
+def test_a_zero_is_its_own_dated_file_and_leaves_the_calibration_alone(tmp_path):
     path = tmp_path / "calibration.yaml"
     core_store.write_doc(path, CALIBRATION)
+    before = path.read_text(encoding="utf-8")
     zeroing.capture_and_persist(_session(path), num_samples=5)
-    doc = _read(path)
-    assert {k: doc[k] for k in CALIBRATION} == CALIBRATION
+    assert path.read_text(encoding="utf-8") == before
+    doc = _read(_zero_file(path))
     assert doc["schema"] == core_store.SCHEMA
     assert doc["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
     assert doc["resultant_offsets"] == {"thumb": [0.1, 0.2, 0.3]}
+    assert doc["chosen"] == {"at": doc["measured_at"], "measured_at": doc["measured_at"], "how": "measured"}
 
 
-def test_a_write_that_fails_leaves_the_file_whole(tmp_path, monkeypatch):
+def test_an_old_calibration_s_zero_moves_out_when_the_hand_is_zeroed_again(tmp_path):
+    path = tmp_path / "calibration.yaml"
+    core_store.write_doc(path, {**CALIBRATION, "sensor_offsets": {"thumb": [[9.0, 9.0, 9.0]]}})
+    assert zeroing.zero_in_force(_session(path)) == {"sensor_offsets": {"thumb": [[9.0, 9.0, 9.0]]}}
+    zeroing.capture_and_persist(_session(path), num_samples=5)
+    assert "sensor_offsets" not in _read(path) and {k: _read(path)[k] for k in CALIBRATION} == CALIBRATION
+    assert zeroing.zero_in_force(_session(path))["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
+
+
+def test_a_write_that_fails_leaves_the_files_whole(tmp_path, monkeypatch):
     path = tmp_path / "calibration.yaml"
     core_store.write_doc(path, CALIBRATION)
     before = path.read_text(encoding="utf-8")
@@ -59,29 +75,32 @@ def test_a_write_that_fails_leaves_the_file_whole(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError):
         zeroing.capture_and_persist(_session(path), num_samples=5)
-    assert path.read_text(encoding="utf-8") == before
+    assert path.read_text(encoding="utf-8") == before and not _zero_file(path).exists()
 
 
-def test_reset_removes_the_zero_from_the_file_and_keeps_the_calibration(tmp_path):
+def test_reset_is_a_cleared_zero_chosen_now_and_keeps_the_calibration(tmp_path):
     path = tmp_path / "calibration.yaml"
     core_store.write_doc(path, CALIBRATION)
     session = _session(path)
     zeroing.capture_and_persist(session, num_samples=5)
     zeroing.clear_offsets(session)
-    doc = _read(path)
+    doc = _read(_zero_file(path))
     assert session.tactile_client.cleared
-    assert not set(zeroing.ZERO_KEYS) & set(doc)
-    assert {k: doc[k] for k in CALIBRATION} == CALIBRATION
+    assert not set(zeroing.ZERO_KEYS) & set(doc) and doc["chosen"]["how"] == "cleared"
+    assert zeroing.zero_in_force(session) == {}
+    assert {k: _read(path)[k] for k in CALIBRATION} == CALIBRATION
 
 
-def test_a_file_from_a_newer_orca_core_is_left_as_it_is(tmp_path):
+def test_a_zero_file_from_a_newer_orca_core_is_left_as_it_is(tmp_path):
     path = tmp_path / "calibration.yaml"
-    path.write_text(yaml.safe_dump({**CALIBRATION, "schema": core_store.SCHEMA + 1}), encoding="utf-8")
-    before = path.read_text(encoding="utf-8")
+    core_store.write_doc(path, CALIBRATION)
+    _zero_file(path).write_text(yaml.safe_dump({"schema": core_store.SCHEMA + 1, "sensor_offsets": {}}),
+                                encoding="utf-8")
+    before = _zero_file(path).read_text(encoding="utf-8")
     session = _session(path)
     with pytest.raises(calibration_store.NewerCalibrationError):
         zeroing.capture_and_persist(session, num_samples=5)
     with pytest.raises(calibration_store.NewerCalibrationError):
         zeroing.clear_offsets(session)
-    assert path.read_text(encoding="utf-8") == before
+    assert _zero_file(path).read_text(encoding="utf-8") == before
     assert not session.tactile_client.cleared
