@@ -131,6 +131,15 @@ def missing_module(e: BaseException | None) -> str | None:
     return None
 
 
+def require_run_dependencies() -> None:
+    """503 naming the run's dependencies this Python lacks (said before anything is opened or moved)."""
+    missing = [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
+    if missing:
+        raise HTTPException(503, f"the run needs {', '.join(PACKAGES.get(m, m) for m in missing)}, missing "
+                                 f"from this Python ({sys.executable}): {RIG_EXTRA_FIX}",
+                            headers={MISSING_HEADER: missing[0]})
+
+
 def missing_dependency(module: str) -> HTTPException:
     """503 saying which rig dependency this Python lacks and how to get it."""
     return HTTPException(503, f"this Python ({sys.executable}) has no {PACKAGES.get(module, module)}: {RIG_EXTRA_FIX}",
@@ -1158,11 +1167,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise HTTPException(409, "a hand run is already running")
         if "t" not in table:
             raise HTTPException(409, "the rig's plate is not connected")
-        missing = [] if dry else [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
-        if missing:                                # said before the cameras are opened for nothing
-            raise HTTPException(503, f"the run needs {', '.join(PACKAGES.get(m, m) for m in missing)}, missing "
-                                     f"from this Python ({sys.executable}): {RIG_EXTRA_FIX}",
-                                headers={MISSING_HEADER: missing[0]})
+        if not dry:                                # said before the cameras are opened for nothing
+            require_run_dependencies()
         stops = run.stops() if stops is None else stops   # a Stop or E-STOP from here on cancels this start
         camera_call(lambda c: c.preflight(None, write=True))
 
@@ -1476,11 +1482,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         manager = hand["service"].operation_manager
         if manager is not None and manager.active():
             raise HTTPException(409, "an operation is running: wait for it or stop it")
-        missing = [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
-        if missing:                                # said now, not after the calibration
-            raise HTTPException(503, f"the run needs {', '.join(PACKAGES.get(m, m) for m in missing)}, missing "
-                                     f"from this Python ({sys.executable}): {RIG_EXTRA_FIX}",
-                                headers={MISSING_HEADER: missing[0]})
+        require_run_dependencies()                 # said now, not after the calibration
         if "t" not in table:
             turntable_connect(Connect(torque=False))
         try:
