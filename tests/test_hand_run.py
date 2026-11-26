@@ -317,33 +317,34 @@ def _check_hooked(client, monkeypatch, during):
 
 def test_a_rig_check_started_during_a_runs_preflight_stops_the_run_starting(client, monkeypatch):
     """The run's start checks for a rig check once more under its start lock: a check that began
-    while the run's camera preflight ran (after the run's first look) keeps the run from starting."""
+    while the run's camera preflight ran (after the run's first look) keeps the run from starting.
+    The check holds at its photos until the run's start has answered."""
     import threading
     _hand_on_file(client)
     client.post(f"{VC}/turntable/connect", json={})
     assert client.post(f"{VC}/cameras/preflight", json={"tiles": False}).status_code == 200   # the check needs none
-    _check_hooked(client, monkeypatch, lambda: None)
-    from visual_calibration.rig_cameras import RigCameras
-    checking, result = threading.Event(), {}
-    ok, preflight = RigCameras.ok, RigCameras.preflight
+    at_photos, go = threading.Event(), threading.Event()
 
-    def ok_seen(self):
-        if "thread" in result:
-            checking.set()                                 # the check holds the rig: it is at its photos
-        return ok.fget(self)
+    def during():
+        at_photos.set()
+        go.wait(30)
+    _check_hooked(client, monkeypatch, during)
+    from visual_calibration.rig_cameras import RigCameras
+    result, preflight = {}, RigCameras.preflight
 
     def run_preflight(self, detector=None, write=True):
-        if not result:
-            t = threading.Thread(target=lambda: result.update(check=client.post(f"{VC}/rig-check")))
-            result["thread"] = t
-            t.start()
-            assert checking.wait(10)
+        if "thread" not in result:                         # the run's preflight: a check begins now
+            result["thread"] = threading.Thread(target=lambda: result.update(check=client.post(f"{VC}/rig-check")))
+            result["thread"].start()
+            assert at_photos.wait(10)
         return preflight(self, detector, write)
-    monkeypatch.setattr(RigCameras, "ok", property(ok_seen))
     monkeypatch.setattr(RigCameras, "preflight", run_preflight)
-    r = client.post(f"{VC}/hand-run/start", json={"dry": True, "limit": 2})
-    result["thread"].join(10)
-    assert r.status_code == 409 and ("rig check" in r.json()["detail"] or "busy" in r.json()["detail"]), r.text
+    try:
+        r = client.post(f"{VC}/hand-run/start", json={"dry": True, "limit": 2})
+    finally:
+        go.set()
+        result["thread"].join(10)
+    assert r.status_code == 409 and "rig check is taking its photos" in r.json()["detail"], r.text
     assert client.get(f"{VC}/hand-run").json()["state"] == "idle" and result["check"].status_code == 200
 
 
