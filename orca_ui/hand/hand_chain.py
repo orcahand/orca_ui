@@ -8,7 +8,9 @@ why; Stop and E-STOP end the step that is running (its process group, its operat
 and one that comes while the chain is being started refuses the start. Every step works on the hand
 the chain was started for, and ends the chain when another one is connected.
 The steps are the caller's (orca_ui.api.visual_calibration): each takes the chain, waits on it
-(stop-aware) and returns what came of it, or raises StepFailed / StepSkipped.
+(stop-aware) and returns what came of it, or raises StepFailed / StepSkipped; a step may say how far
+it is (`set_progress`, the status' `progress`, cleared when it ends). The same runner drives the
+rig's one button (its own steps, labels and no hand).
 """
 
 from __future__ import annotations
@@ -52,11 +54,13 @@ class StartStopped(RuntimeError):
 class HandChain:
     def __init__(self, steps: dict[str, Callable[["HandChain"], dict | None]],
                  on_stop: Callable[[str, bool], None], summarize: Callable[[dict], dict] | None = None,
-                 order: tuple[str, ...] = STEPS):
+                 order: tuple[str, ...] = STEPS, labels: dict[str, str] | None = None,
+                 on_end: Callable[[dict], None] | None = None, name: str = "hand chain"):
         """`on_stop(why, release)`: end the step running now (never raises); `summarize(status)`: what
-        the end of the chain shows, from its steps' results (never fatal)."""
-        self.steps, self.order = steps, order
-        self.on_stop, self.summarize = on_stop, summarize
+        the end of the chain shows, from its steps' results (never fatal); `on_end(status)`: run once
+        the steps are over, before the summary (never fatal)."""
+        self.steps, self.order, self.labels = steps, order, labels or LABELS
+        self.on_stop, self.summarize, self.on_end, self.name = on_stop, summarize, on_end, name
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._why: str | None = None
@@ -84,9 +88,10 @@ class HandChain:
             self._why = None
             self._state = {"state": "running", "hand": hand_id, "started": time.time(), "ended": None,
                            "step": None, "stopped": None, "failed_step": None, "reason": None, "summary": None,
-                           "steps": [{"name": n, "label": LABELS.get(n, n), "state": "todo", "reason": None,
+                           "progress": None,
+                           "steps": [{"name": n, "label": self.labels.get(n, n), "state": "todo", "reason": None,
                                       "result": None, "started": None, "ended": None} for n in self.order]}
-            self._thread = threading.Thread(target=self._run, name="hand-chain", daemon=True)
+            self._thread = threading.Thread(target=self._run, name=self.name.replace(" ", "-"), daemon=True)
             self._thread.start()
         return self.status()
 
@@ -103,7 +108,7 @@ class HandChain:
         try:
             self.on_stop(why, release)
         except Exception:
-            logger.exception("hand chain: ending the running step")
+            logger.exception("%s: ending the running step", self.name)
         return True
 
     def stopped(self) -> str | None:
@@ -124,9 +129,15 @@ class HandChain:
             self._stop.wait(poll_s)
         self.check_stop()
 
+    def set_progress(self, **progress) -> None:
+        """How far the running step is (the status' `progress`, e.g. {stop, of, angle})."""
+        with self._lock:
+            self._state["progress"] = dict(progress) or None
+
     def status(self) -> dict:
         with self._lock:
             out = dict(self._state)
+            out["progress"] = dict(out["progress"]) if out.get("progress") else out.get("progress")
             out["steps"] = [dict(s) for s in self._state.get("steps", [])]
         return out
 
@@ -149,9 +160,9 @@ class HandChain:
                 state = "stopped"
                 break
             with self._lock:
-                self._state["step"] = name
+                self._state.update(step=name, progress=None)
             self._step(name, state="running", started=time.time())
-            logger.warning("hand chain: %s", name)
+            logger.warning("%s: %s", self.name, name)
             try:
                 result = self.steps[name](self)
                 self._step(name, state="done", result=result, ended=time.time())
@@ -166,21 +177,26 @@ class HandChain:
                 state, failed, reason = "failed", name, str(e)
                 break
             except Exception as e:
-                logger.exception("hand chain: %s", name)
+                logger.exception("%s: %s", self.name, name)
                 self._step(name, state="failed", reason=f"{type(e).__name__}: {e}", ended=time.time())
                 state, failed, reason = "failed", name, f"{type(e).__name__}: {e}"
                 break
         if state == "done" and self._stop.is_set():
             state, reason = "stopped", self._why
         with self._lock:
-            self._state.update(state=state, step=None, failed_step=failed, reason=reason,
+            self._state.update(state=state, step=None, failed_step=failed, reason=reason, progress=None,
                                stopped=self._why if state == "stopped" else None)
+        if self.on_end is not None:
+            try:
+                self.on_end(self.status())
+            except Exception:
+                logger.exception("%s: its end", self.name)
         summary = None
         if self.summarize is not None:
             try:
                 summary = self.summarize(self.status())
             except Exception:
-                logger.exception("hand chain: its summary")
+                logger.exception("%s: its summary", self.name)
         with self._lock:
             self._state.update(summary=summary, ended=time.time())
-        logger.warning("hand chain ended: %s%s", state, f" at {failed}: {reason}" if failed else "")
+        logger.warning("%s ended: %s%s", self.name, state, f" at {failed}: {reason}" if failed else "")

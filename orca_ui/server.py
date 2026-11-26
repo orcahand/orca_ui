@@ -61,6 +61,7 @@ def create_app(settings: UiSettings) -> FastAPI:
             # Teleop first: no targets may race into a dying stack.
             if teleop is not None:
                 teleop.shutdown()
+            visual.stop_rig_chain("the console shut down")
             visual.stop_hand_run("the console shut down")
             operations.shutdown()
             telemetry.stop()
@@ -82,14 +83,16 @@ def create_app(settings: UiSettings) -> FastAPI:
     visual = build_visual_calibration_router(mock=settings.mock)
     app.include_router(visual)
     app.state.visual = visual
-    # E-STOP also kills the rig's hand run (first: it must not send another command) and drops the
-    # visual-calibration turntable's torque.
+    # E-STOP also ends the rig's one button and kills the rig's hand run (first: neither may send
+    # another command) and drops the visual-calibration turntable's torque.
     hand_estop = service.estop
 
     def estop() -> dict:
+        rig_stopped = visual.stop_rig_chain("e-stop")
         run_stopped = visual.stop_hand_run("e-stop", release=False)
         report = hand_estop()
         report["hand_run_stopped"] = run_stopped
+        report["rig_chain_stopped"] = rig_stopped
         report["turntable_released"] = visual.release_turntable()
         return report
     service.estop = estop
