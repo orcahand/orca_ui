@@ -120,6 +120,46 @@ class Cameras:
         pass
 
 
+class Usb:
+    """Two BRIOs on USB for a real RigCameras: serial SA/SB, OpenCV stream = index, each holding the
+    controls uvcc last set (config.yaml's to begin with); a stream's brightness follows its exposure."""
+
+    def __init__(self, tracked):
+        from visual_calibration.uvc import wanted
+        self.controls = {s: wanted(tracked["cameras"][c]["uvc"]) for c, s in (("a", "SA"), ("b", "SB"))}
+
+    def devices(self):
+        return [{"name": "BRIO", "vendor": 1133, "product": 2142, "serial": s, "location": loc, "address": i}
+                for i, (s, loc) in enumerate((("SA", 0x14100000), ("SB", 0x14200000)))]
+
+    def av(self):
+        return [{"name": "BRIO", "unique_id": f"0x{d['location']:x}{1133:04x}{2142:04x}"} for d in self.devices()]
+
+    def open(self, index, size):
+        usb, serial = self, ("SA", "SB")[index]
+
+        class Stream:
+            opens = 1
+
+            def still(self, after=None, timeout=10.0):
+                return np.full((24, 32, 3), min(250, 1.2 * usb.controls[serial]["absolute_exposure_time"]), np.uint8)
+
+            def close(self):
+                pass
+        return Stream()
+
+    def uvcc(self, uvc):
+        usb, serial = self, uvc["device"]["serial"]
+
+        class Controls:
+            def export(self):
+                return dict(usb.controls[serial])
+
+            def set(self, control, value):
+                usb.controls[serial][control] = value
+        return Controls()
+
+
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     """A console's visual-calibration router over the mock turntable and the synthetic rig."""
@@ -185,6 +225,18 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
                                 "b": {"uvc": {"absolute_focus": 22, "absolute_exposure_time": 300}}}
     from visual_calibration.rig_config import RigConfig
     assert RigConfig.load().cameras["b"]["uvc"]["absolute_focus"] == 22, "every later preflight locks them"
+    # The next preflight of the real camera service sets them: rig.yaml (the tuned values, here also
+    # the serials) over config.yaml's.
+    from visual_calibration.rig_cameras import RigCameras
+    RigConfig.load().save_local({"cameras": {c: {"uvc": {"device": {"serial": s}}} for c, s in (("a", "SA"), ("b", "SB"))}})
+    tracked = RigConfig.load().tracked
+    usb = Usb(tracked)
+    RigCameras(RigConfig.load, open_camera=usb.open, uvcc=usb.uvcc, devices=usb.devices, av_devices=usb.av).preflight()
+    assert {s: (v["absolute_focus"], v["absolute_exposure_time"]) for s, v in usb.controls.items()} == \
+        {"SA": (21, 300), "SB": (22, 300)}
+    assert (tracked["cameras"]["b"]["uvc"]["absolute_focus"], tracked["cameras"]["b"]["uvc"]["absolute_exposure_time"]) \
+        != (22, 300), "config.yaml says otherwise: rig.yaml wins"
+    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}, "the mask check's defaults"
     assert not rig.opened[-1].torque, "torque off at the end"
     sid = end["steps"][3]["result"]["session"]
     assert c.get(f"{VC}/sessions/{sid}").json()["gate"]["verdict"] == "ok", "the manual Save to rig sees the gate"
