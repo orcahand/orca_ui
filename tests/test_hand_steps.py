@@ -194,12 +194,13 @@ def test_the_one_button_calibrates_measures_and_checks_and_says_the_board_was_no
     log = console.get("/api/operation").json()["operation"]
     assert log["kind"] == "calibrate" and log["state"] == "done", "the motors were calibrated first"
     s = end["summary"]
-    assert s["verdict"] == "pass" and s["missing"] == ["wrist"] and s["recorded"] == ["index_mcp"]
+    assert s["missing"] == ["wrist"] and s["recorded"] == ["index_mcp"]
     assert "the board was not written" in s["board"]["reason"] and s["board"]["state"] == "skipped"
     assert s["check"]["accuracy"]["all"] == {"rms": 1.5, "max": 3.0}
     assert s["check"]["measured_after"]["all"] == {"rms": 1.4, "max": 4.0}, "the run's own, beside"
     assert s["results"]["joints"]["index_mcp"]["measured"] and not s["results"]["joints"]["wrist"]["measured"]
-    assert s["next"].startswith("Not measured: wrist") and "board was not written" in s["next"]
+    assert s["verdict"] == "not_written" and s["next"].startswith("Measured, but the board was not written: no orca_firmware")
+    assert "Set ORCA_FIRMWARE_REPO" in s["next"] and "1 joint not measured (wrist)" in s["next"]
     assert _wait_for(lambda: console.get("/api/status").json()["state"] == "connected")
     hand = console.get("/api/hand/info").json()["hand"]
     assert hand["joint_ranges"]["source"] == "measured", "the hand reconnected: the new ranges are in force"
@@ -223,14 +224,20 @@ def test_the_one_button_writes_the_board_of_a_successful_run(console, monkeypatc
         roms = board_push.hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)
         return board_push.BoardContents(BoardIdentity(side="right", serial="ser-0001"), 4, roms)
     monkeypatch.setattr(board_push, "board_contents", held)
-    _runs(console)
+    _runs(console, missing=False)
     console.post(f"{VC}/hand-chain/start")
     end = _chain_end(console)
     assert [s["state"] for s in end["steps"]] == ["done", "done", "done", "done"], end
     assert written == [{"index_mcp": [-12.0, 95.5]}], "the ranges this run measured, once"
     s = end["summary"]
-    assert s["board"]["written"] and s["board"]["confirmed"] and s["verdict"] == "pass"
-    assert s["next"].endswith("Results look fine: unplug the hand and take the next one.")
+    assert s["board"]["written"] and s["board"]["confirmed"] and s["verdict"] == "pass" and s["missing"] == []
+    assert s["next"] == "Results look fine: unplug the hand and take the next one."
+    _runs(console)
+    console.post(f"{VC}/hand-chain/start")
+    s = _chain_end(console)["summary"]
+    assert s["verdict"] == "pass" and "Results look fine" not in s["next"]
+    assert s["next"] == ("1 joint not measured (wrist; they keep the model's range here and on the board): set this "
+                         "hand aside and tell Diego.")
 
 
 def test_a_read_back_that_differs_fails_the_chain_before_the_check(console, monkeypatch, tmp_path):
@@ -320,3 +327,212 @@ def test_the_check_runs_on_its_own_after_a_successful_measurement(console):
     assert got["measured"] == measured and got["check"]["of"] == measured
     assert got["check"]["outcome"] == {"successful": True, "why": None}
     assert console.get(f"{VC}/hand-run/results").json()["results"]["run"] == measured, "a check is no measurement"
+    after = console.get(f"{VC}/hand-run").json()
+    assert after["kind"] == "check" and after["measurement"]["run"] == measured, "the measurement is still shown"
+    assert after["measurement"]["state"] == "done" and after["measurement"]["kind"] == "measure"
+
+
+# ---- the chain kept to its hand, its stops, and what it says
+
+def _board(console, monkeypatch, tmp_path, push=None, firmware=None) -> list:
+    """A firmware checkout and a board on the hand (`firmware`: what it reported); the pushes made."""
+    from orca_core import board_push
+    from orca_core.board_store import BoardIdentity
+    hand = console.app.state.service.session.hand
+    monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: "ser-0001"))
+    monkeypatch.setattr(type(hand), "board_firmware_version", property(lambda self: firmware))
+    monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
+    pushed = []
+
+    def written(h, replace_newer=False, with_file_ranges=False):
+        pushed.append(h.hand_id)
+        if push is not None:
+            push()
+        return board_push.PushResult(True, sequence=4, size=300)
+    monkeypatch.setattr(board_push, "push_for_hand", written)
+    monkeypatch.setattr(board_push, "board_contents", lambda port: board_push.BoardContents(
+        BoardIdentity(side="right", serial="ser-0001"), 4,
+        board_push.hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)))
+    return pushed
+
+
+def _torque_offs(console, monkeypatch) -> list:
+    service = console.app.state.service
+    offs, off = [], service.disable_torque
+
+    def disable_torque():
+        offs.append(1)
+        return off()
+    monkeypatch.setattr(service, "disable_torque", disable_torque)
+    return offs
+
+
+def test_a_different_hand_connected_mid_chain_ends_it_and_its_board_is_never_written(console, monkeypatch, tmp_path):
+    pushed = _board(console, monkeypatch, tmp_path)
+    hand = console.app.state.service.session.hand
+    chain_hand = hand.hand_id
+    _runs(console, sleep_s=1.0)
+    console.post(f"{VC}/hand-chain/start")
+    assert _wait_for(lambda: console.app.state.visual.hand_run.alive(), timeout=30)
+    offs = _torque_offs(console, monkeypatch)
+    monkeypatch.setattr(type(hand), "hand_id", property(lambda self: "ser-0002"))     # swapped during the run
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("failed", "measure")
+    assert end["reason"] == f"a different hand is connected: ser-0002; reconnect {chain_hand}"
+    assert pushed == [] and end["steps"][2]["state"] == "todo", "nothing written to the other hand's board"
+    assert offs, "torque off, as on any failure"
+    r = console.post("/api/operation/board_write/start", json={"params": {"hand": chain_hand}})
+    assert r.status_code == 409 and "a different hand is connected: ser-0002" in r.json()["detail"]
+
+
+def test_stop_between_steps_ends_the_chain_stopped_before_the_run_starts(console):
+    visual = console.app.state.visual
+    hand = console.app.state.service.session.hand
+    asked = []
+
+    def command(check_of):                         # the measurement about to start: a Stop now
+        asked.append(check_of)
+        visual.hand_chain.stop("stopped")
+        return _fake_run(hand.hand_id, hand.hand_dir, check_of)
+    visual.run_command = command
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["stopped"], end["failed_step"]) == ("stopped", "stopped", "measure")
+    assert asked == [None] and console.get(f"{VC}/hand-run").json()["state"] == "idle", "no run started"
+    assert end["summary"]["verdict"] == "stopped"
+
+
+def test_stop_during_the_board_write_lets_it_end_and_says_what_it_did(console, monkeypatch, tmp_path):
+    visual = console.app.state.visual
+    pushed = _board(console, monkeypatch, tmp_path, push=lambda: visual.hand_chain.stop("stopped"))
+    asked = _runs(console, missing=False)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("stopped", "write") and len(pushed) == 1 and len(asked) == 1
+    write = end["steps"][2]
+    assert write["state"] == "stopped" and write["result"]["written"] and write["result"]["confirmed"]
+    s = end["summary"]
+    assert s["verdict"] == "stopped" and s["board"]["written"] and s["board"]["state"] == "stopped"
+    assert "The board write had begun and was left to end: the board was written and read back as written." in s["next"]
+
+
+def test_stop_while_an_operation_start_is_refused_is_a_stop_not_a_failure(console, monkeypatch):
+    from orca_ui.hand.service import ServiceError
+    visual = console.app.state.visual
+    manager = console.app.state.service.operation_manager
+
+    def start(kind, params=None):
+        visual.hand_chain.stop("stopped")
+        raise ServiceError("the hand is in maintenance", status_code=409)
+    monkeypatch.setattr(manager, "start", start)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"], end["steps"][0]["state"]) == ("stopped", "calibrate", "stopped")
+    assert end["summary"]["verdict"] == "stopped" and "Calibrate the motors failed" not in end["summary"]["next"]
+
+
+def test_the_console_s_own_stop_of_the_calibration_stops_the_chain_with_torque_off(console, monkeypatch):
+    from orca_ui.hand.operations import simulated
+    monkeypatch.setattr(simulated, "DEFAULT_STEP_S", 0.5)
+    asked = _runs(console)
+    console.post(f"{VC}/hand-chain/start")
+    assert _wait_for(lambda: (console.get("/api/operation").json()["operation"] or {}).get("state") == "running")
+    offs = _torque_offs(console, monkeypatch)
+    assert console.post("/api/operation/stop").json()["stopped"]
+    end = _chain_end(console)
+    assert (end["state"], end["stopped"], end["failed_step"]) == ("stopped", "stopped", "calibrate") and asked == []
+    assert offs, "hand and plate torque off, as the pop-up says"
+
+
+def test_estop_during_the_calibration_keeps_the_operation_s_e_stop(console, monkeypatch):
+    from orca_ui.hand.operations import simulated
+    monkeypatch.setattr(simulated, "DEFAULT_STEP_S", 0.5)
+    _runs(console)
+    console.post(f"{VC}/hand-chain/start")
+    assert _wait_for(lambda: (console.get("/api/operation").json()["operation"] or {}).get("state") == "running")
+    console.post("/api/estop")
+    end = _chain_end(console)
+    assert (end["state"], end["stopped"], end["failed_step"]) == ("stopped", "e-stop", "calibrate")
+    assert _wait_for(lambda: console.get("/api/operation").json()["operation"]["state"] == "error")
+    assert console.get("/api/operation").json()["operation"]["error"] == "stopped (e-stop)"
+
+
+def test_a_stop_while_the_one_button_is_starting_refuses_it(console, monkeypatch):
+    from orca_ui.api import visual_calibration
+    visual = console.app.state.visual
+    asked = _runs(console)
+    offs = _torque_offs(console, monkeypatch)
+    real = visual_calibration.rig_dependencies
+
+    def checked():                                 # a Stop lands during the start's checks
+        visual.hand_chain.stop("stopped")
+        return real()
+    monkeypatch.setattr(visual_calibration, "rig_dependencies", checked)
+    r = console.post(f"{VC}/hand-chain/start")
+    assert r.status_code == 409 and "Stop or E-STOP came while the one button was starting" in r.json()["detail"]
+    assert console.get(f"{VC}/hand-chain").json()["state"] == "idle" and asked == [] and offs
+    assert console.get("/api/operation").json()["operation"] is None, "nothing moved"
+    monkeypatch.setattr(visual_calibration, "rig_dependencies", real)
+    assert console.post(f"{VC}/hand-chain/start").json()["state"] == "running", "the next press starts"
+    _chain_end(console)
+
+
+def test_a_calibration_that_misses_a_joint_fails_the_chain(console):
+    from orca_ui.hand.operations import simulated
+    manager = console.app.state.service.operation_manager
+    hand = console.app.state.service.session.hand
+    joints = [j for j in hand.config.joint_ids if j != "wrist" and j in hand.config.joint_to_motor_map]
+
+    class Partial(simulated.SimulatedCalibrateOperation):
+        def run(self, ctx):
+            return {"calibrated": True, "joints_calibrated": joints[1:]}
+    manager.register(Partial)
+    asked = _runs(console)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("failed", "calibrate") and asked == []
+    assert end["reason"] == f"the motor calibration did not calibrate every joint: not calibrated: {joints[0]}"
+
+    class Uncalibrated(simulated.SimulatedCalibrateOperation):
+        def run(self, ctx):
+            return {"calibrated": False, "joints_calibrated": joints}
+    manager.register(Uncalibrated)
+    console.post(f"{VC}/hand-chain/start")
+    assert _chain_end(console)["reason"].endswith(": the hand is not calibrated")
+
+
+@pytest.mark.parametrize("firmware, board", [(None, False), (3, True)])
+def test_a_hand_whose_board_keeps_no_calibration_is_measured_and_checked_but_not_passed(
+        console, monkeypatch, tmp_path, firmware, board):
+    pushed = _board(console, monkeypatch, tmp_path, firmware=firmware)
+    if not board:
+        hand = console.app.state.service.session.hand
+        monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: None))
+    asked = _runs(console, missing=False)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert [s["state"] for s in end["steps"]] == ["done", "done", "skipped", "done"] and len(asked) == 2
+    assert pushed == []
+    s = end["summary"]
+    why = "it is on a plain adapter" if not board else "runs firmware 3, which keeps no calibration (needs 4 or later)"
+    assert s["verdict"] == "not_written" and why in s["next"] and s["next"].startswith("Measured, but the board was not written")
+    assert "take the next one" not in s["next"]
+
+
+def test_a_check_with_other_ranges_in_force_than_measured_fails(console):
+    _runs(console, missing=False, differs=("index_mcp",))
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("failed", "check")
+    assert "the ranges in force are not the ones" in end["reason"] and "index_mcp" in end["reason"]
+    assert end["summary"]["verdict"] == "fail"
+
+
+def test_a_check_that_solved_too_few_poses_fails_the_chain_naming_them(console):
+    hand = console.app.state.service.session.hand
+    visual = console.app.state.visual
+    visual.run_command = lambda of: _fake_run(hand.hand_id, hand.hand_dir, of, ok=of is None, missing=False)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("failed", "check")
+    assert "solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2" in end["reason"]

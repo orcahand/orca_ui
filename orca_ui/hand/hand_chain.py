@@ -4,7 +4,9 @@ calibrate (orca_core's normal motor calibration, the hand on the plate) -> measu
 run, ~65 min) -> write (the board_write operation; skipped, with why, without a firmware checkout)
 -> check (the ~5 min camera check with the ranges just written). Every step stays runnable on its
 own; this only chains them. A step that fails or is stopped ends the chain there, saying which and
-why; Stop and E-STOP end the step that is running (its process group, its operation) and the chain.
+why; Stop and E-STOP end the step that is running (its process group, its operation) and the chain,
+and one that comes while the chain is being started refuses the start. Every step works on the hand
+the chain was started for, and ends the chain when another one is connected.
 The steps are the caller's (orca_ui.api.visual_calibration): each takes the chain, waits on it
 (stop-aware) and returns what came of it, or raises StepFailed / StepSkipped.
 """
@@ -36,7 +38,15 @@ class StepSkipped(Exception):
 
 
 class ChainStopped(Exception):
-    """Stop or E-STOP: the chain ends at once."""
+    """Stop or E-STOP: the chain ends at once (`result`: what the step did before it ended)."""
+
+    def __init__(self, why: str = "stopped", result: dict | None = None):
+        super().__init__(why)
+        self.result = result
+
+
+class StartStopped(RuntimeError):
+    """A Stop or E-STOP came while the chain was being started: it was not started."""
 
 
 class HandChain:
@@ -50,6 +60,7 @@ class HandChain:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._why: str | None = None
+        self._stops = 0                           # Stop / E-STOP calls: one while a start is checked cancels it
         self._thread: threading.Thread | None = None
         self._state: dict = {"state": "idle"}
 
@@ -57,10 +68,18 @@ class HandChain:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def start(self, hand_id: str) -> dict:
+    def stops(self) -> int:
+        """How many times Stop or E-STOP was asked: a start passes the count it saw before its checks."""
+        return self._stops
+
+    def start(self, hand_id: str, stops: int | None = None) -> dict:
+        """Run the steps for `hand_id` (each step checks it is still the hand connected). `stops`:
+        stops() before the caller's checks; a Stop or E-STOP since refuses the start (StartStopped)."""
         with self._lock:
             if self.alive():
                 raise RuntimeError("the hand's steps are already running: stop them first")
+            if stops is not None and stops != self._stops:
+                raise StartStopped("Stop or E-STOP came while the one button was starting: nothing was started")
             self._stop = threading.Event()
             self._why = None
             self._state = {"state": "running", "hand": hand_id, "started": time.time(), "ended": None,
@@ -73,7 +92,9 @@ class HandChain:
 
     def stop(self, why: str = "stopped", release: bool = True) -> bool:
         """End the chain now: the running step is ended (on_stop) and no further step starts. Never
-        raises (E-STOP calls it). True if the chain was running."""
+        raises (E-STOP calls it). True if the chain was running. Counted even when none is: a start
+        being checked meanwhile is refused."""
+        self._stops += 1
         if not self.alive():
             return False
         self._why = why
@@ -136,7 +157,7 @@ class HandChain:
             except StepSkipped as e:
                 self._step(name, state="skipped", reason=str(e), ended=time.time())
             except ChainStopped as e:
-                self._step(name, state="stopped", reason=str(e), ended=time.time())
+                self._step(name, state="stopped", reason=str(e), result=e.result, ended=time.time())
                 state, failed, reason = "stopped", name, str(e)
                 break
             except StepFailed as e:

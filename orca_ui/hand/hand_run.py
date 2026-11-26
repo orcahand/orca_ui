@@ -48,6 +48,7 @@ class HandRun:
         self._starting = False
         self._stops = 0                            # Stop / E-STOP calls: one between a start's checks and its spawn cancels it
         self._info: dict = {}
+        self._measurement: dict | None = None      # beside a check: the hand's measurement before it, as it ended
         self._settled = threading.Event()          # the last run ended and what follows its end (on_end) is done
         self._settled.set()
 
@@ -72,6 +73,7 @@ class HandRun:
         same lock as the start, while alive() already says True (`command`: another program, for tests).
         `stops`: stops() before the caller's checks; a Stop or E-STOP since cancels the start.
         RuntimeError if a run is running or the start was cancelled."""
+        before = self.status() if check_of else None
         with self._lock:
             if self.alive():
                 raise RuntimeError("a hand run is already running: stop it first")
@@ -81,7 +83,11 @@ class HandRun:
             try:
                 if guard is not None:
                     guard()
+                kept = self._measurement if check_of else None
+                if before and before.get("kind") == "measure" and before.get("hand") == hand_id:
+                    kept = {k: v for k, v in before.items() if k != "measurement"}
                 self._launch(hand_id, dry, limit, rig_id, command, check_of)
+                self._measurement = kept if kept and kept.get("hand") == hand_id else None
             finally:
                 self._starting = False
         proc = self._proc
@@ -222,6 +228,8 @@ class HandRun:
                     self._info["run"] = info["run"]
         info["state"] = "running" if info["ended"] is None else "stopped" if info["stopped"] else "ended"
         info["log_tail"] = self._tail(Path(info["log"])).splitlines()[-12:]
+        if info.get("kind") == "check" and self._measurement:
+            info["measurement"] = dict(self._measurement)
         return info
 
     @staticmethod
