@@ -22,6 +22,7 @@ import {
   durationParts,
   handBoards,
   MANUAL,
+  mmss,
   parkedAt,
   prepLeft,
   stopAt,
@@ -50,7 +51,6 @@ const RUNNING_TITLE: Record<string, string> = {
 };
 
 const short = (d: string) => d.split("/").pop() || d;
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const side = (b: BoardEntry) => (b.side === "left" ? "Left hand" : b.side === "right" ? "Right hand" : "Hand");
 
 /** The plate from above: the thumb and index side toward camera A, the little finger away. */

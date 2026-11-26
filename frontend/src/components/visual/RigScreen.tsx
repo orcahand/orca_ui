@@ -11,6 +11,7 @@ import {
   checkText,
   exposureMs,
   gateOf,
+  mmss,
   PRECISION_DEG,
   PRECISION_MM,
   precisionOk,
@@ -22,7 +23,6 @@ import {
 import { Check, Fact, FitGauge, itemOf, Note } from "./rigHandsUi";
 import { StopDial } from "./StopDial";
 
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});

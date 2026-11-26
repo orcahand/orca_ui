@@ -8,6 +8,7 @@ import {
   chainProgress,
   gateOf,
   handBoards,
+  mmss,
   opensOn,
   parkedAt,
   prepLeft,
@@ -146,4 +147,11 @@ test('the plate\'s stop and the fit line', () => {
   const line = trendLine([0.6, null, 0.8], 0.6, 400, 80)
   assert.equal(line.points.split(' ').length, 2)
   assert.ok(line.baseY > 0 && line.baseY < 80)
+})
+
+test('m:ss rounds first: never 1:60', () => {
+  assert.equal(mmss(119.6), '2:00')
+  assert.equal(mmss(59.5), '1:00')
+  assert.equal(mmss(61.2), '1:01')
+  assert.equal(mmss(-3), '0:00')
 })

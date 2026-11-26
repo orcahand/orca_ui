@@ -251,6 +251,12 @@ export function durationParts(s: number | null | undefined): [string, string] {
   return m < 90 ? [String(m), "min"] : [`${Math.floor(m / 60)} h ${m % 60}`, "min"];
 }
 
+/** Seconds as m:ss, rounded first: 119.6 s is 2:00, never 1:60. */
+export function mmss(s: number): string {
+  const t = Math.max(0, Math.round(s));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
 /** A wall-clock time from epoch seconds: 19:07. */
 export function clock(epochS: number): string {
   return new Date(epochS * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
