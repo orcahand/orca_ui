@@ -45,6 +45,7 @@ def console(tmp_path, monkeypatch):
         return {"at": f"2026-11-26T10:0{len(seen)}:00", "target": "tower", "rotation_deg": 0.02,
                 "translation_mm": 0.15, "reprojection_px": {"b": 0.6, "a": 0.7}, "thresholds": "off", "warnings": []}
     monkeypatch.setattr(rig_check, "check_frames", check_frames)
+    monkeypatch.setattr(rig_check, "saved_cameras", lambda rig, calibration=None: (("a", "b"), {}, {}))
     return c, cams, seen
 
 
@@ -75,6 +76,17 @@ def test_a_check_that_cannot_run_is_a_409_and_nothing_is_kept(console, monkeypat
     r = c.post(API)
     assert r.status_code == 409 and "camera b sees 0 target corners" in r.json()["detail"]
     assert c.get(API).json()["last_check"] is None
+
+
+def test_an_uncalibrated_rig_is_refused_before_the_cameras_open(console, monkeypatch):
+    c, cams, seen = console
+    from visual_calibration import rig_check
+
+    def uncalibrated(rig, calibration=None):
+        raise rig_check.RigCheckError("camera a is not calibrated: calibrate the rig (1a + 1b with both cameras) first")
+    monkeypatch.setattr(rig_check, "saved_cameras", uncalibrated)
+    r = c.post(API)
+    assert r.status_code == 409 and "camera a is not calibrated" in r.json()["detail"] and cams.calls == []
 
 
 def test_the_check_waits_while_a_sweep_holds_the_plate(console):

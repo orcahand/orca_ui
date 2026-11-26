@@ -784,6 +784,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         from visual_calibration import rig_check
         from visual_calibration.rig_config import RigConfigError
         r, detector = rig_config(), preview_detector()
+        try:
+            rig_check.saved_cameras(r)             # said before the cameras are opened for nothing
+        except rig_check.RigCheckError as e:
+            raise HTTPException(409, str(e)) from e
 
         def take(cams) -> dict:
             if not cams.ok:
