@@ -53,9 +53,12 @@ class HandRun:
         self._settled.set()
 
     def alive(self) -> bool:
-        """A run is running, or being started (so a check made meanwhile already sees it)."""
+        """A run is running, or being started (so a check made meanwhile already sees it). `_starting`
+        is read first: a start sets the process before it clears `_starting`, so one of the two is seen."""
+        if self._starting:
+            return True
         proc = self._proc
-        return self._starting or (proc is not None and proc.poll() is None)
+        return proc is not None and proc.poll() is None
 
     def stops(self) -> int:
         """How many times Stop or E-STOP was asked: a start passes the count it saw before its checks."""

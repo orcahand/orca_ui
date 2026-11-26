@@ -412,6 +412,41 @@ def test_a_starting_console_leaves_a_run_alone_that_is_not_its_to_end(monkeypatc
             p.wait()
 
 
+def test_a_start_finishing_between_alive_s_two_reads_is_still_seen(tmp_path):
+    """A start sets its process, then clears `_starting`: alive() must read them in the other order,
+    or a check landing between the two (the rig chain's start) sees neither and starts beside the run."""
+    import subprocess
+    from orca_ui.hand.hand_run import HandRun
+    live = subprocess.Popen(SLEEPER)
+
+    class Racing(HandRun):
+        @property
+        def _proc(self):
+            got = self.__dict__.get("proc")
+            if self.__dict__.get("starting"):      # the start completes right after this read
+                self.__dict__.update(proc=live, starting=False)
+            return got
+
+        @_proc.setter
+        def _proc(self, value):
+            self.__dict__["proc"] = value
+
+        @property
+        def _starting(self):
+            return self.__dict__.get("starting", False)
+
+        @_starting.setter
+        def _starting(self, value):
+            self.__dict__["starting"] = value
+    try:
+        run = Racing(tmp_path, "http://127.0.0.1:1", lambda: tmp_path, safe_off=lambda: None)
+        run._starting = True
+        assert run.alive() and run.alive(), "being started, then running: never neither"
+    finally:
+        live.kill()
+        live.wait()
+
+
 def test_a_stop_during_the_camera_check_cancels_the_start(client, monkeypatch):
     _experiment_on_path()
     from visual_calibration.rig_cameras import RigCameras
