@@ -34,4 +34,14 @@ to board refuses ranges that a successful run of the hand did not record (`servi
 and replaces newer ranges on the board only after the operator confirms (`replace_newer`); the line
 under it says whether what the board held was read at connect, is the copy last read (with its
 date), or could not be read. Only this write carries a hand's measured ranges to its board:
-`scripts/calibrate.py` keeps the board's.
+`scripts/calibrate.py` keeps the board's. "Newer" ranges are ones chosen later (orca_core.hand_units):
+every write puts each unit's dates on the board, and ranges written over newer ones are chosen now.
+
+Per unit (motor calibration, touch zero, joint ranges) the version chosen later is in force at
+connect: this computer's file or the hand's board, a tie to this computer, nothing copied from the
+board (a fresh `ORCA_HOME` runs on the board's). The hand menu says per unit which one is in force
+with its dates and offers "use the board's" / "use this computer's" (chosen now; the hand
+reconnects); a banner says when a unit is in force from the board while this computer has its own
+(`/api/hand/unit-choice`, `/api/hand/board-in-force/acknowledge`). Calibrate, Zero, Reset Zero and
+restore previous calibration each choose what they put in force. The touch zero is kept in
+`touch_zero.yaml`; one in an older `calibration.yaml` is moved there on the next write.
