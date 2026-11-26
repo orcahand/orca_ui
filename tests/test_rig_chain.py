@@ -90,6 +90,7 @@ class Cameras:
         self.scene, self.plate = scene, plate
         self.ok, self.fail, self.gate, self.in_stills = False, None, None, threading.Event()
         self.preflights, self.tunes = [], 0
+        self.tune_extra: dict = {}   # per camera, over tune's answer
         self.streams = {}
 
     def preflight(self, detector=None, write=True):
@@ -103,7 +104,9 @@ class Cameras:
     def tune(self, detector, check=None):
         self.tunes += 1
         check and check()
-        return {c: {"tuned": True, "absolute_focus": 21 + i, "absolute_exposure_time": 300, "exposure": {"ok": True}}
+        return {c: {"tuned": True, "absolute_focus": 21 + i, "absolute_exposure_time": 300,
+                    "focus": {"ok": True, "why": None}, "exposure": {"ok": True, "why": None},
+                    **self.tune_extra.get(c, {})}
                 for i, c in enumerate(self.names)}
 
     def stills(self, after=None):
@@ -240,6 +243,19 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
     assert not rig.opened[-1].torque, "torque off at the end"
     sid = end["steps"][3]["result"]["session"]
     assert c.get(f"{VC}/sessions/{sid}").json()["gate"]["verdict"] == "ok", "the manual Save to rig sees the gate"
+
+
+def test_the_cameras_step_warns_of_a_kept_focus_as_of_a_kept_exposure(rig):
+    """The tuner kept config.yaml's focus (the tuned one found fewer corners): its why is among the
+    step's warnings, as the exposure's is."""
+    rig.cams.tune_extra = {
+        "a": {"focus": {"ok": False, "why": "focus 30 found 40 tile corners, config.yaml's 21 48: kept 21"}},
+        "b": {"exposure": {"ok": False, "why": "no exposure kept its corners from frame to frame: kept 300"}}}
+    rig.client.post(f"{RC}/start")
+    end = _end(rig.client)
+    assert end["steps"][0]["result"]["warnings"] == [
+        "camera a: focus 30 found 40 tile corners, config.yaml's 21 48: kept 21",
+        "camera b: no exposure kept its corners from frame to frame: kept 300"]
 
 
 def test_a_chain_session_saved_by_hand_brings_the_controls_its_photos_were_taken_at(rig):

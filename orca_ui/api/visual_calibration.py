@@ -2054,8 +2054,10 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         report = chain_camera(chain, lambda c: c.preflight(detector, write=True), "the camera check, tuned")
         return _plain({"identified_by": report.get("identified_by"), "indices": report.get("indices"),
                        "tiles": report.get("tiles"), "tuned": tuned,
-                       "warnings": [f"camera {c}: {r['exposure']['why']}" for c, r in tuned.items()
-                                    if r.get("tuned") and not r["exposure"]["ok"]]})
+                       # the tuner kept config.yaml's focus or exposure: each one's why
+                       "warnings": [f"camera {c}: {r[k]['why']}" for c, r in tuned.items() if r.get("tuned")
+                                    for k in ("focus", "exposure")
+                                    if not (r.get(k) or {}).get("ok", True) and r[k].get("why")]})
 
     def rig_light_step(chain) -> dict:
         """Every tile seen by both cameras: home, then every LIGHT_STRIDE-th stop, a still from each
