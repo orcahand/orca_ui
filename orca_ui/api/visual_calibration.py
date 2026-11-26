@@ -13,7 +13,9 @@ preview (``/cameras/{cam}/preview.jpg``), and the hand run takes its stills from
 "Measure joint ranges" starts that run for the connected hand as a child process
 (``/hand-run``, orca_ui.hand.hand_run; with ``check`` the short camera check after it);
 ``/board-write`` says whether this computer can then write the hand's board (the ``board_write``
-operation) and what the board held when last read. ``/doctor`` runs orca_core's rig doctor
+operation) and what the board held when last read. ``/hand-chain`` is the assemblers' one button:
+calibrate, measure, write, check in order, each the step above (orca_ui.hand.hand_chain), and what
+came of it for the pop-up at its end. ``/doctor`` runs orca_core's rig doctor
 (visual_calibration.doctor: what this computer has for the rig).
 Sessions live in the rig's folder, ``<ORCA_HOME>/rigs/<rig id>/sessions/<id>/``,
 beside its calibrations (visual_calibration.session, visual_calibration.rig_home); the rig id
@@ -1061,16 +1063,24 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         plate's torque go off when they connect again."""
         from orca_ui.hand.hand_run import HandRun
         from orca_ui.home import ui_home
+        from orca_ui.hand.hand_chain import HandChain
         hand["service"] = service
         measure["run"] = router.hand_run = HandRun(EXPERIMENT, ui_url, lambda: ui_home() / "visual_calibration" / "hand_runs",
                                                    safe_off=run_safe_off, on_end=run_ended)
+        measure["chain"] = router.hand_chain = HandChain(CHAIN_STEPS, on_stop=chain_stop, summarize=chain_summary)
         try:
             measure["run"].reap_leftover()
         except Exception:                          # never in the way of the console starting
             logger.exception("hand run: looking for a run left behind")
 
     def stop_hand_run(why: str = "stopped", release: bool = True) -> bool:
-        return measure["run"] is not None and measure["run"].stop(why, release)
+        """Stop, E-STOP, shutdown: the one-button chain first (no next step starts), then the run. True
+        if a run was running."""
+        run = measure["run"]
+        running = run is not None and run.alive()
+        if measure.get("chain") is not None:
+            measure["chain"].stop(why, release)    # ends its run too
+        return (run is not None and run.stop(why, release)) or running
 
     router.attach_service = attach_service
     router.stop_hand_run = stop_hand_run
@@ -1282,6 +1292,205 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             why = board_write_guard(session.hand)
             out.update(hand=session.hand.hand_id, board=board_held(session.hand), allowed=why is None, why_not=why)
         return out
+
+    # ---- the one button (orca_ui.hand.hand_chain): calibrate -> measure -> write -> check, each the
+    # console's own step; a step that fails or is stopped ends it there.
+    CHAIN_CONNECT_S = 180.0                        # the hand back after an operation or a run
+
+    def hand_back(chain) -> None:
+        """Until the hand is connected again (after a maintenance lease or a reconnect)."""
+        sup = hand["service"].supervisor
+
+        def connected() -> bool:
+            st = sup.status()
+            return st.state.value == "connected" and not getattr(st, "leaving_maintenance", False)
+        chain.wait(connected, "the hand reconnecting", CHAIN_CONNECT_S)
+
+    def chain_operation(chain, kind: str, params: dict) -> dict:
+        """Start operation `kind` and wait for it to end: its result, or StepFailed / ChainStopped."""
+        from orca_ui.hand.hand_chain import ChainStopped, StepFailed
+        from orca_ui.hand.service import ServiceError
+        manager = hand["service"].operation_manager
+        chain.check_stop()
+        try:
+            run_id = manager.start(kind, params).get("run_id")
+        except ServiceError as e:
+            raise StepFailed(str(e)) from e
+        if chain.stopped():                        # a stop came while it started
+            manager.stop()
+
+        def ended() -> bool:
+            snap = manager.snapshot() or {}
+            return snap.get("run_id") != run_id or snap.get("state") in ("done", "error")
+        try:
+            chain.wait(ended, kind)
+        except ChainStopped:
+            manager.stop()
+            raise
+        snap = manager.snapshot() or {}
+        if snap.get("run_id") != run_id:
+            raise StepFailed(f"the {kind} operation was replaced by another")
+        if snap.get("state") == "error":
+            raise StepFailed(snap.get("error") or f"the {kind} operation failed")
+        if str(snap.get("detail") or "").startswith("stopped"):
+            raise ChainStopped(snap.get("detail"))
+        return snap.get("result") or {}
+
+    def chain_calibrate(chain) -> dict:
+        """orca_core's normal motor calibration, always, with the hand on the plate."""
+        hand_back(chain)
+        result = chain_operation(chain, "calibrate", {"joints": None, "force_wrist": False})
+        hand_back(chain)
+        return {k: v for k, v in result.items() if isinstance(v, (str, int, float, bool, type(None)))}
+
+    def chain_run(chain, check_of: str | None) -> dict:
+        """The hand run (a measurement, or the check of `check_of`), until it ended and the hand is back."""
+        from orca_ui.hand.hand_chain import StepFailed
+        run = runner()
+        stops = run.stops()
+        chain.check_stop()
+        try:
+            hand_id = hand_to_measure()
+            turntable_connect(Connect(torque=False))      # read-only, if the watcher has not connected it
+            status = start_run(hand_id, check_of=check_of, stops=stops)
+        except HTTPException as e:
+            chain.check_stop()                     # a stop cancelled the start
+            raise StepFailed(str(e.detail)) from e
+        chain.wait(lambda: not run.alive() and run.settled(0), "the run")
+        view = run_view(run.status())
+        if view["state"] == "stopped":
+            from orca_ui.hand.hand_chain import ChainStopped
+            raise ChainStopped(view.get("stopped") or "stopped")
+        if view["state"] != "done":
+            raise StepFailed(view.get("reason") or f"the run {view['state']}")
+        hand_back(chain)
+        return {"run": view.get("run") or status.get("run")}
+
+    def chain_measure(chain) -> dict:
+        out = chain_run(chain, None)
+        o = run_hand_module().outcome(Path(out["run"]))
+        return {**out, "recorded": o["recorded"], "missing": o["missing"]}
+
+    def chain_write(chain) -> dict:
+        """The board_write operation, when this computer can write boards; the read-back must match."""
+        from orca_ui.hand.hand_chain import StepFailed, StepSkipped
+        from orca_ui.hand.operations.board_write import board_writer
+        writer = board_writer()
+        if not writer["available"]:
+            # TODO(decision): without a firmware checkout the chain goes on to the check with the ranges in
+            # force on this computer, and passes saying the board was not written.
+            raise StepSkipped(f"the board was not written: {writer['reason']}. The ranges are in force on "
+                              "this computer only")
+        hand_back(chain)
+        hand["service"].disable_torque()
+        result = chain_operation(chain, "board_write", {"replace_newer": False})
+        hand_back(chain)
+        if not result.get("written"):
+            raise StepFailed(f"the board was not written: {result.get('reason')}", result)
+        if not result.get("confirmed"):
+            board = result.get("board") or {}
+            raise StepFailed(f"the board's read-back differs from what was written: it holds calibration "
+                             f"{board.get('sequence')} (wrote {result.get('sequence')}) and the ranges of "
+                             f"{len(board.get('ranges') or [])} joints (the file: {len(result.get('file_ranges') or [])})",
+                             result)
+        return result
+
+    def chain_check(chain) -> dict:
+        measured = chain.result("measure") or {}
+        out = chain_run(chain, measured.get("run"))
+        return {**out, **(run_hand_module().check_results(Path(out["run"])) or {})}
+
+    CHAIN_STEPS = {"calibrate": chain_calibrate, "measure": chain_measure, "write": chain_write,
+                   "check": chain_check}
+
+    def chain_stop(why: str, release: bool) -> None:
+        """Stop / E-STOP of the chain: the run's process group, the chain's operation; torque off."""
+        if measure["run"] is not None:
+            measure["run"].stop(why, release)
+        manager = hand["service"].operation_manager if hand["service"] is not None else None
+        snap = (manager.snapshot() or {}) if manager is not None else {}
+        if why != "e-stop" and snap.get("kind") in ("calibrate", "board_write"):
+            manager.stop()                         # E-STOP stops it itself (service.estop)
+        if release and why != "e-stop":
+            run_safe_off()
+
+    NEXT = {"calibrate": "Fix it, then press the one button again (or Calibrate on its own first).",
+            "measure": "Fix it, then Measure on its own (or the one button again), then Write to board and Check.",
+            "write": "The ranges are in force on this computer. Fix it, then Write to board on its own, then Check on "
+                     "its own.",
+            "check": "Run Check on its own again."}
+
+    def chain_summary(status: dict) -> dict:
+        """What the pop-up at the end of the chain shows: per joint results, the joints not measured,
+        the board (written, read back), the check's numbers beside the run's, pass or fail and what to
+        do next."""
+        rh = run_hand_module()
+        steps = {s["name"]: s for s in status["steps"]}
+        measured = (steps["measure"].get("result") or {}).get("run")
+        results = _plain(rh.results(Path(measured))) if measured else None
+        write, check = steps["write"], steps["check"]
+        failed, reason = status.get("failed_step"), status.get("reason")
+        verdict = {"done": "pass", "stopped": "stopped"}.get(status["state"], "fail")
+        missing = (steps["measure"].get("result") or {}).get("missing") or []
+        if verdict == "pass":
+            nxt = ("Results look fine: unplug the hand and take the next one."
+                   if write["state"] == "done" else
+                   "Measured and checked, but the board was not written: the ranges are in force on this computer "
+                   "only. Set ORCA_FIRMWARE_REPO, restart orca-ui, then Write to board and Check on their own.")
+            if missing:
+                # TODO(decision): what an assembler does with a hand whose run missed joints (no re-run of
+                # the missing joints yet); for now they are named and the hand goes on.
+                nxt = f"Not measured: {', '.join(missing)} (they keep the model's range). " + nxt
+        elif verdict == "stopped":
+            nxt = (f"Stopped ({status.get('stopped')}) during {steps[failed]['label'] if failed else 'the steps'}: "
+                   "hand and plate torque off. Run that step on its own, or the one button again.")
+        else:
+            nxt = f"{steps[failed]['label']} failed: {reason} " + NEXT.get(failed, "")
+            if failed == "write" and (write.get("result") or {}).get("newer_on_board"):
+                nxt += (" The board holds ranges measured later than this run: Write to board on its own can "
+                        "replace them, after a warning.")
+        return {"verdict": verdict, "failed_step": failed, "reason": reason, "next": nxt, "results": results,
+                "missing": missing, "recorded": (steps["measure"].get("result") or {}).get("recorded") or [],
+                "board": {**(write.get("result") or {}), "state": write["state"],
+                          "reason": write.get("reason") or (write.get("result") or {}).get("reason")},
+                "check": {**(check.get("result") or {}), "state": check["state"], "reason": check.get("reason")}}
+
+    @router.get("/hand-chain")
+    def hand_chain_state() -> dict:
+        if measure.get("chain") is None:
+            raise HTTPException(409, "this console has no hand to measure")
+        return _plain(measure["chain"].status())
+
+    @router.post("/hand-chain/start")
+    def hand_chain_start() -> dict:
+        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~75 min)."""
+        hand_id = hand_to_measure()
+        chain = measure.get("chain")
+        if chain is None:
+            raise HTTPException(409, "this console has no hand to measure")
+        if measure["run"].alive():
+            raise HTTPException(409, "a hand run is already running: stop it first")
+        manager = hand["service"].operation_manager
+        if manager is not None and manager.active():
+            raise HTTPException(409, "an operation is running: wait for it or stop it")
+        missing = [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
+        if missing:                                # said now, not after the calibration
+            raise HTTPException(503, f"the run needs {', '.join(PACKAGES.get(m, m) for m in missing)}, missing "
+                                     f"from this Python ({sys.executable}): {RIG_EXTRA_FIX}",
+                                headers={MISSING_HEADER: missing[0]})
+        if "t" not in table:
+            turntable_connect(Connect(torque=False))
+        try:
+            return _plain(chain.start(hand_id))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @router.post("/hand-chain/stop")
+    def hand_chain_stop() -> dict:
+        """End the chain now: the running step ends (its run killed, its operation stopped), torque off."""
+        if measure.get("chain") is not None:
+            measure["chain"].stop("stopped")
+        return hand_chain_state()
 
     def doctor_module():
         """visual_calibration.doctor, or None with an orca_core that has none."""

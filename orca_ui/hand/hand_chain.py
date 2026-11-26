@@ -1,0 +1,164 @@
+"""The assemblers' one button for a hand on the rig: its steps in order, each the console's own.
+
+calibrate (orca_core's normal motor calibration, the hand on the plate) -> measure (the rig's hand
+run, ~65 min) -> write (the board_write operation; skipped, with why, without a firmware checkout)
+-> check (the ~5 min camera check with the ranges just written). Every step stays runnable on its
+own; this only chains them. A step that fails or is stopped ends the chain there, saying which and
+why; Stop and E-STOP end the step that is running (its process group, its operation) and the chain.
+The steps are the caller's (orca_ui.api.visual_calibration): each takes the chain, waits on it
+(stop-aware) and returns what came of it, or raises StepFailed / StepSkipped.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+STEPS = ("calibrate", "measure", "write", "check")
+LABELS = {"calibrate": "Calibrate the motors", "measure": "Measure joint ranges",
+          "write": "Write to board", "check": "Check with the cameras"}
+
+
+class StepFailed(Exception):
+    """The step ran and did not do its job: the chain ends here, saying why (`result`: what it did)."""
+
+    def __init__(self, reason: str, result: dict | None = None):
+        super().__init__(reason)
+        self.result = result
+
+
+class StepSkipped(Exception):
+    """The step cannot run on this computer (no firmware checkout): the chain goes on, saying why."""
+
+
+class ChainStopped(Exception):
+    """Stop or E-STOP: the chain ends at once."""
+
+
+class HandChain:
+    def __init__(self, steps: dict[str, Callable[["HandChain"], dict | None]],
+                 on_stop: Callable[[str, bool], None], summarize: Callable[[dict], dict] | None = None,
+                 order: tuple[str, ...] = STEPS):
+        """`on_stop(why, release)`: end the step running now (never raises); `summarize(status)`: what
+        the end of the chain shows, from its steps' results (never fatal)."""
+        self.steps, self.order = steps, order
+        self.on_stop, self.summarize = on_stop, summarize
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._why: str | None = None
+        self._thread: threading.Thread | None = None
+        self._state: dict = {"state": "idle"}
+
+    def alive(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def start(self, hand_id: str) -> dict:
+        with self._lock:
+            if self.alive():
+                raise RuntimeError("the hand's steps are already running: stop them first")
+            self._stop = threading.Event()
+            self._why = None
+            self._state = {"state": "running", "hand": hand_id, "started": time.time(), "ended": None,
+                           "step": None, "stopped": None, "failed_step": None, "reason": None, "summary": None,
+                           "steps": [{"name": n, "label": LABELS.get(n, n), "state": "todo", "reason": None,
+                                      "result": None, "started": None, "ended": None} for n in self.order]}
+            self._thread = threading.Thread(target=self._run, name="hand-chain", daemon=True)
+            self._thread.start()
+        return self.status()
+
+    def stop(self, why: str = "stopped", release: bool = True) -> bool:
+        """End the chain now: the running step is ended (on_stop) and no further step starts. Never
+        raises (E-STOP calls it). True if the chain was running."""
+        if not self.alive():
+            return False
+        self._why = why
+        self._stop.set()
+        try:
+            self.on_stop(why, release)
+        except Exception:
+            logger.exception("hand chain: ending the running step")
+        return True
+
+    def stopped(self) -> str | None:
+        return self._why if self._stop.is_set() else None
+
+    def check_stop(self) -> None:
+        if self._stop.is_set():
+            raise ChainStopped(self._why or "stopped")
+
+    def wait(self, done: Callable[[], bool], what: str, timeout_s: float | None = None, poll_s: float = 0.5) -> None:
+        """Until done(); a stop ends it (ChainStopped), as does `timeout_s` (StepFailed: `what` did not
+        happen in time)."""
+        t0 = time.monotonic()
+        while not done():
+            self.check_stop()
+            if timeout_s is not None and time.monotonic() - t0 > timeout_s:
+                raise StepFailed(f"{what} did not happen within {timeout_s:.0f} s")
+            self._stop.wait(poll_s)
+        self.check_stop()
+
+    def status(self) -> dict:
+        with self._lock:
+            out = dict(self._state)
+            out["steps"] = [dict(s) for s in self._state.get("steps", [])]
+        return out
+
+    def result(self, name: str) -> dict | None:
+        """What step `name` returned in this chain (None before it is done)."""
+        return next((s["result"] for s in self.status().get("steps", []) if s["name"] == name), None)
+
+    def _step(self, name: str, **kv) -> None:
+        with self._lock:
+            for s in self._state["steps"]:
+                if s["name"] == name:
+                    s.update(kv)
+
+    def _run(self) -> None:
+        state, failed, reason = "done", None, None
+        for name in self.order:
+            try:
+                self.check_stop()
+            except ChainStopped:
+                state = "stopped"
+                break
+            with self._lock:
+                self._state["step"] = name
+            self._step(name, state="running", started=time.time())
+            logger.warning("hand chain: %s", name)
+            try:
+                result = self.steps[name](self)
+                self._step(name, state="done", result=result, ended=time.time())
+            except StepSkipped as e:
+                self._step(name, state="skipped", reason=str(e), ended=time.time())
+            except ChainStopped as e:
+                self._step(name, state="stopped", reason=str(e), ended=time.time())
+                state, failed, reason = "stopped", name, str(e)
+                break
+            except StepFailed as e:
+                self._step(name, state="failed", reason=str(e), result=e.result, ended=time.time())
+                state, failed, reason = "failed", name, str(e)
+                break
+            except Exception as e:
+                logger.exception("hand chain: %s", name)
+                self._step(name, state="failed", reason=f"{type(e).__name__}: {e}", ended=time.time())
+                state, failed, reason = "failed", name, f"{type(e).__name__}: {e}"
+                break
+        if state == "done" and self._stop.is_set():
+            state, reason = "stopped", self._why
+        with self._lock:
+            self._state.update(state=state, step=None, failed_step=failed, reason=reason,
+                               stopped=self._why if state == "stopped" else None)
+        summary = None
+        if self.summarize is not None:
+            try:
+                summary = self.summarize(self.status())
+            except Exception:
+                logger.exception("hand chain: its summary")
+        with self._lock:
+            self._state.update(summary=summary, ended=time.time())
+        logger.warning("hand chain ended: %s%s", state, f" at {failed}: {reason}" if failed else "")
