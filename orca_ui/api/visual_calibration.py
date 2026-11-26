@@ -11,9 +11,9 @@ its own stills from every camera (``/sessions/{id}/capture``), the page only sho
 preview (``/cameras/{cam}/preview.jpg``), and the hand run takes its stills from
 ``/cameras/stills``. Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 "Measure joint ranges" starts that run for the connected hand as a child process
-(``/hand-run``, orca_ui.hand.hand_run); ``/board-write`` says whether this computer can then
-write the hand's board (the ``board_write`` operation) and what the board held when last read.
-``/doctor`` runs orca_core's rig doctor
+(``/hand-run``, orca_ui.hand.hand_run; with ``check`` the short camera check after it);
+``/board-write`` says whether this computer can then write the hand's board (the ``board_write``
+operation) and what the board held when last read. ``/doctor`` runs orca_core's rig doctor
 (visual_calibration.doctor: what this computer has for the rig).
 Sessions live in the rig's folder, ``<ORCA_HOME>/rigs/<rig id>/sessions/<id>/``,
 beside its calibrations (visual_calibration.session, visual_calibration.rig_home); the rig id
@@ -73,6 +73,7 @@ class Preflight(BaseModel):
 class MeasureStart(BaseModel):
     dry: bool = False                              # build the hand run and list its steps; nothing moves
     limit: int | None = None                       # poses per block: a short trial
+    check: bool = False                            # the camera check of the hand's newest successful measurement
 
 
 class StudyMapSwitch(BaseModel):
@@ -1094,28 +1095,33 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         return run_hand
 
     def run_view(status: dict) -> dict:
-        """The process, the run's progress from its files and, once it ended, how: done (its night
-        finished and its fit recorded the ranges: hardstops.json holds a joint_ranges record), failed
-        (anything else, `reason` saying why), stopped, or ended (a dry run lists its steps only)."""
-        progress = run_hand_module().progress(Path(status["run"])) if status.get("run") else None
+        """The process, the run's progress from its files and, once it ended, how: done (it succeeded,
+        run_hand.outcome: its night finished every step and its fit recorded at least one joint's
+        range; a check: run_hand.check_outcome), failed (anything else, `reason` saying why), stopped,
+        or ended (a dry run lists its steps only)."""
+        rh = run_hand_module()
+        progress = rh.progress(Path(status["run"])) if status.get("run") else None
         p = progress or {}
         state, reason = status["state"], None
         if state == "ended" and not status.get("dry"):
-            if p.get("state") == "done" and p.get("recorded"):
+            o = ((rh.check_outcome if p.get("check") else rh.outcome)(Path(status["run"]))
+                 if status.get("run") else None)
+            if o and o["successful"]:
                 state = "done"
             else:
                 state = "failed"
                 last = next((x for x in reversed(status.get("log_tail") or []) if x.strip()), None)
                 reason = (p.get("error")
                           or (p.get("cut_short") and f"the run reached its deadline before {p['cut_short']}")
-                          or (p.get("state") == "done" and "the run ended without recording joint ranges")
+                          or (p.get("state") == "done" and o and o["why"])
                           or last or f"the run exited with {status.get('returncode')}")
         dead = [w["log"] for w in p.get("workers") or [] if not w["alive"] and w.get("returncode") not in (None, -15)]
         return {**status, "state": state, "reason": reason, "progress": progress, "dead_workers": dead}
 
     def run_ended(status: dict) -> None:
-        """A finished run recorded the hand's ranges: the hand reconnects, so they are in force now."""
-        if not status.get("dry") and run_view(status)["state"] == "done":
+        """A measurement that succeeded recorded the hand's ranges: the hand reconnects, so they are in
+        force now (a check changes none)."""
+        if not status.get("dry") and status.get("kind") != "check" and run_view(status)["state"] == "done":
             hand["service"].reconnect()
 
     def hand_to_measure() -> str:
@@ -1132,23 +1138,22 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def hand_run_state() -> dict:
         return run_view(runner().status())
 
-    @router.post("/hand-run/start")
-    def hand_run_start(body: MeasureStart | None = None) -> dict:
-        """Measure the connected hand (~65 min): both cameras proven first, the plate connected, no
-        operation running. The run turns the plate and moves the hand, never both at once."""
-        body = body or MeasureStart()
+    def start_run(hand_id: str, dry: bool = False, limit: int | None = None, check_of: str | None = None,
+                  stops: int | None = None) -> dict:
+        """Start the hand run (a measurement, or with `check_of` the camera check of that measurement):
+        the plate connected, the run's dependencies here, both cameras proven, no operation running.
+        `stops`: the run's stops() the caller saw first (a Stop or E-STOP since cancels the start)."""
         run = runner()
-        hand_id = hand_to_measure()
         if run.alive():
             raise HTTPException(409, "a hand run is already running")
         if "t" not in table:
             raise HTTPException(409, "the rig's plate is not connected")
-        missing = [] if body.dry else [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
+        missing = [] if dry else [m for m in rig_dependencies() if importlib.util.find_spec(m) is None]
         if missing:                                # said before the cameras are opened for nothing
             raise HTTPException(503, f"the run needs {', '.join(PACKAGES.get(m, m) for m in missing)}, missing "
                                      f"from this Python ({sys.executable}): {RIG_EXTRA_FIX}",
                                 headers={MISSING_HEADER: missing[0]})
-        stops = run.stops()                        # a Stop or E-STOP from here on cancels this start
+        stops = run.stops() if stops is None else stops   # a Stop or E-STOP from here on cancels this start
         camera_call(lambda c: c.preflight(None, write=True))
 
         def no_operation() -> None:                # under the run's start lock: an operation starting
@@ -1156,10 +1161,32 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             if manager is not None and manager.active():
                 raise HTTPException(409, "an operation is running: wait for it or stop it")
         try:
-            return run_view(run.start(hand_id, dry=body.dry, limit=body.limit, rig_id=table.get("rig_id"),
-                                      guard=no_operation, stops=stops))
+            return run_view(run.start(hand_id, dry=dry, limit=limit, rig_id=table.get("rig_id"), guard=no_operation,
+                                      stops=stops, check_of=check_of, command=router.run_command(check_of)))
         except (RuntimeError, OSError) as e:
             raise HTTPException(409, str(e)) from e
+
+    router.run_command = lambda check_of: None     # tests: another program in place of run_hand
+
+    def successful_run(hand_id: str) -> Path:
+        """The hand's newest successful measurement on this rig, the one a check checks (409 without)."""
+        from visual_calibration.rig_config import RigConfigError
+        try:
+            run = run_hand_module().latest_successful(hand_id, rig_id=table.get("rig_id"))
+        except RigConfigError as e:
+            raise HTTPException(409, str(e)) from e
+        if run is None:
+            raise HTTPException(409, f"no successful measurement of {hand_id} on this rig to check: measure it first")
+        return run
+
+    @router.post("/hand-run/start")
+    def hand_run_start(body: MeasureStart | None = None) -> dict:
+        """Measure the connected hand (~65 min), or with `check` run the ~5 min camera check of its
+        newest successful measurement. The run turns the plate and moves the hand, never both at once."""
+        body = body or MeasureStart()
+        hand_id = hand_to_measure()
+        check_of = str(successful_run(hand_id)) if body.check else None
+        return start_run(hand_id, dry=body.dry, limit=body.limit, check_of=check_of)
 
     @router.post("/hand-run/stop")
     def hand_run_stop() -> dict:
@@ -1193,6 +1220,21 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise HTTPException(409, str(e)) from e
         return {"hand": hand_id, "latest": str(latest) if latest else None,
                 "results": _plain(rh.results(run)) if run else None}
+
+    @router.get("/hand-run/check")
+    def hand_run_check() -> dict:
+        """The connected hand's newest camera check on this rig: its numbers beside its measurement's
+        own (run_hand.check_results), whether it succeeded (`outcome`); None before one ran."""
+        from visual_calibration.rig_config import RigConfigError
+        hand_id = hand_to_measure()
+        rh = run_hand_module()
+        try:
+            run = rh.latest_run(hand_id, with_results=True, rig_id=table.get("rig_id"), check=True)
+            latest = rh.latest_successful(hand_id, rig_id=table.get("rig_id"))
+        except RigConfigError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"hand": hand_id, "measured": str(latest) if latest else None,
+                "check": _plain({**rh.check_results(run), "outcome": rh.check_outcome(run)}) if run else None}
 
     def board_write_guard(hand_obj) -> str | None:
         """Why the hand's ranges may not be written to its board (service.board_write_guard): only the

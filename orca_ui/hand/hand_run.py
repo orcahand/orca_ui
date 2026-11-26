@@ -2,7 +2,8 @@
 
 ``python -m hand_study.run_hand --hand-id <id>`` (orca_core's visual calibration experiment) measures
 the hand on the camera rig: about an hour of poses, each photographed by both cameras at every plate
-stop, then the joint ranges fit and the accuracy check. It drives the hand and the plate through this
+stop, then the joint ranges fit and the accuracy check. With ``--check <run>`` it is the ~5 min
+camera check of that measurement instead (a few poses, the ranges in force). It drives the hand and the plate through this
 console's own REST API, so the console only starts it, follows its files and kills it. Its process
 group (the runner, the plan builder, the solve workers) dies together: on Stop, on E-STOP and when
 the console shuts down. Hand and plate torque goes off whenever a run ends. A console that died
@@ -47,6 +48,8 @@ class HandRun:
         self._starting = False
         self._stops = 0                            # Stop / E-STOP calls: one between a start's checks and its spawn cancels it
         self._info: dict = {}
+        self._settled = threading.Event()          # the last run ended and what follows its end (on_end) is done
+        self._settled.set()
 
     def alive(self) -> bool:
         """A run is running, or being started (so a check made meanwhile already sees it)."""
@@ -57,10 +60,15 @@ class HandRun:
         """How many times Stop or E-STOP was asked: a start passes the count it saw before its checks."""
         return self._stops
 
+    def settled(self, timeout: float | None = None) -> bool:
+        """Wait until the last run ended and its on_end (the hand's reconnect) ran; True when it has."""
+        return self._settled.wait(timeout)
+
     def start(self, hand_id: str, dry: bool = False, limit: int | None = None, rig_id: str | None = None,
               guard: Callable[[], None] | None = None, command: list[str] | None = None,
-              stops: int | None = None) -> dict:
-        """Start a run for `hand_id` on the rig `rig_id`. `guard()` raises to refuse; it runs under the
+              stops: int | None = None, check_of: str | None = None) -> dict:
+        """Start a run for `hand_id` on the rig `rig_id`: a measurement, or with `check_of` (a
+        measurement's run folder) the camera check of it. `guard()` raises to refuse; it runs under the
         same lock as the start, while alive() already says True (`command`: another program, for tests).
         `stops`: stops() before the caller's checks; a Stop or E-STOP since cancels the start.
         RuntimeError if a run is running or the start was cancelled."""
@@ -73,7 +81,7 @@ class HandRun:
             try:
                 if guard is not None:
                     guard()
-                self._launch(hand_id, dry, limit, rig_id, command)
+                self._launch(hand_id, dry, limit, rig_id, command, check_of)
             finally:
                 self._starting = False
         proc = self._proc
@@ -82,7 +90,7 @@ class HandRun:
         return self.status()
 
     def _launch(self, hand_id: str, dry: bool, limit: int | None, rig_id: str | None,
-                command: list[str] | None) -> None:
+                command: list[str] | None, check_of: str | None = None) -> None:
         """The run's process in a new session (its own group), its record in ACTIVE_FILE."""
         folder = self.log_dir()
         folder.mkdir(parents=True, exist_ok=True)
@@ -92,6 +100,7 @@ class HandRun:
             k += 1
             log = folder / f"{stamp}-{k}.log"
         cmd = command or [sys.executable, "-m", "hand_study.run_hand", "--hand-id", hand_id,
+                          *(["--check", check_of] if check_of else []),
                           *(["--dry"] if dry else []), *(["--limit", str(limit)] if limit else [])]
         # As hand_study.run_hand.run_env gives every process of a run: this ORCA_HOME (absolute) and
         # the experiment on the path; the run adds its own folder and config for its children.
@@ -106,7 +115,9 @@ class HandRun:
             proc = subprocess.Popen(cmd, cwd=self.experiment, env=env, stdout=out, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         self._proc = proc
+        self._settled.clear()
         self._info = {"hand": hand_id, "dry": dry, "pid": proc.pid, "started": started, "log": str(log),
+                      "kind": "check" if check_of else "measure", "check_of": check_of,
                       "run": None, "ended": None, "returncode": None, "stopped": None}
         try:
             (folder / ACTIVE_FILE).write_text(json.dumps({"pgid": proc.pid, "hand": hand_id, "log": str(log),
@@ -116,6 +127,13 @@ class HandRun:
             logger.exception("hand run: could not record its process group")
 
     def _wait(self, proc: subprocess.Popen) -> None:
+        try:
+            self._ended(proc)
+        finally:
+            if self._proc is proc:
+                self._settled.set()
+
+    def _ended(self, proc: subprocess.Popen) -> None:
         proc.wait()
         with self._lock:
             if self._proc is not proc:

@@ -244,7 +244,7 @@ def test_a_run_is_done_only_when_it_recorded_the_ranges(client, tmp_path, monkey
     assert _wait_for(lambda: reconnects == [1])
     nothing = {"stops": {}, "joint_ranges": {"path": None, "recorded": [], "rejected": {}, "gone": []}}
     none_measured = ended(_fake_run(tmp_path, "none", {"state": "done", "done": {}}, nothing, 1))
-    assert none_measured["state"] == "failed" and "without recording" in none_measured["reason"]
+    assert none_measured["state"] == "failed" and "no range was recorded" in none_measured["reason"]
     # The ranges recorded, then the accuracy check died: failed, and it says the ranges are on file.
     late = ended(_fake_run(tmp_path, "late", {"state": "aborted", "done": {}, "error": "Abort('a solve worker died')"},
                            record, 1))
@@ -252,7 +252,7 @@ def test_a_run_is_done_only_when_it_recorded_the_ranges(client, tmp_path, monkey
     cut = ended(_fake_run(tmp_path, "cut", {"state": "done", "done": {}, "cut_short": "N07-short"}, None, 1))
     assert cut["state"] == "failed" and cut["reason"] == "the run reached its deadline before N07-short"
     unrecorded = ended(_fake_run(tmp_path, "unrecorded", {"state": "done", "done": {}}, {"stops": {}}, 1))
-    assert unrecorded["state"] == "failed" and "without recording" in unrecorded["reason"]
+    assert unrecorded["state"] == "failed" and "no range was recorded" in unrecorded["reason"]
     died = ended(_fake_run(tmp_path, "died", None, None, 3, say="ImportError: no torch"))
     assert (died["state"], died["reason"]) == ("failed", "ImportError: no torch")
     assert reconnects == [1]
