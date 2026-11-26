@@ -99,6 +99,11 @@ export function rigNeedsWork(status: RigStatus): boolean {
   return !status.calibrated_at || status.due || checkWarns(status);
 }
 
+/** A one button still using the rig: running, or stopping (its steps not ended yet). */
+export function chainBusy(c: { state: string } | null | undefined): boolean {
+  return c?.state === "running" || c?.state === "stopping";
+}
+
 /** A hand chain that ended and whose verdict this browser has not closed (`seen`: its started). */
 export function verdictUnseen(hand: HandChain | null, seen: number | null): boolean {
   return !!hand?.ended && hand.state !== "idle" && hand.started !== seen;
@@ -120,8 +125,8 @@ export function opensOn({
   run: HandRun | null;
   handSeen: number | null;
 }): Screen | null {
-  if (rig?.state === "running") return "rig";
-  if (hand?.state === "running" || run?.state === "running") return "hand";
+  if (chainBusy(rig)) return "rig";
+  if (chainBusy(hand) || run?.state === "running") return "hand";
   if (verdictUnseen(hand, handSeen)) return "hand";
   if (!status) return null;
   return rigNeedsWork(status) ? "rig" : "hand";
@@ -158,6 +163,7 @@ export function rigStation(
   drift: RunDrift | null | undefined,
   now = new Date(),
 ): Station {
+  if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: chain.stopped ?? "" };
   if (chain?.state === "running") {
     const step = chain.steps?.find((s) => s.state === "running");
     const p = chain.progress;
@@ -202,6 +208,7 @@ export function handStation({
   now: number;
 }): Station {
   const running = run?.state === "running" ? run : null;
+  if (chain?.state === "stopping") return { tone: "run", word: "Stopping", meta: [`hand ${chain.hand}`, chain.stopped].filter(Boolean).join(" · ") };
   if (chain && chain.state !== "idle" && !chain.ended) {
     const p = chainProgress(chain, running, op, now);
     return {

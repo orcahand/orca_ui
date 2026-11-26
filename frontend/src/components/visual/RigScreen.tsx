@@ -89,7 +89,7 @@ function RigRunning({ chain, rig, onStop }: { chain: RigChain; rig: RigInfo | nu
       <div className="rh-card">
         <div>
           <p className="rh-kicker">Tower on the plate</p>
-          <h2 className="rh-title">Calibrating the rig</h2>
+          <h2 className="rh-title">{chain.state === "stopping" ? "Stopping the rig calibration…" : "Calibrating the rig"}</h2>
           <p className="rh-lead">Keep clear of the plate and don’t touch the cameras.</p>
         </div>
         <ol className="rh-checklist">

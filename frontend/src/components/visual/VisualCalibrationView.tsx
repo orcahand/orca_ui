@@ -66,6 +66,7 @@ import { fitOf, saveBlocks, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
 import { StopDial } from "./StopDial";
+import { chainBusy } from "./rigHandsModel";
 import { ControlSandbox } from "./ControlSandbox";
 import { latest } from "../../state/streamStore";
 
@@ -871,12 +872,12 @@ export function VisualCalibrationView({ initialStep }: { initialStep: StepId }) 
   const { mine: myRun, other: otherRun } = runsFor(handRun, handId);
   // The one button (Rig & hands): while it runs, the steps it chains wait.
   const [chain] = useHandChain(pageVisible);
-  const chainRunning = chain?.state === "running";
+  const chainRunning = chainBusy(chain);
   const { chain: rigChain } = useRigChain(pageVisible);
   // A chain or a hand run is using the plate: closing this page must not let it go (the backend
   // refuses that beacon too, for what this page has not seen yet).
   const plateInUse = useRef(false);
-  plateInUse.current = chainRunning || rigChain?.state === "running" || handRun?.state === "running";
+  plateInUse.current = chainRunning || chainBusy(rigChain) || handRun?.state === "running";
 
   // The live views are the backend's stream of every camera (it owns them), side by side, while a
   // step shows the cameras and the tab is visible; a photo is the backend's stills from all of them.

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  chainBusy,
   chainProgress,
   gateOf,
   handBoards,
@@ -218,4 +219,16 @@ test('a poll never stacks: a tick is skipped while one is pending, an asked-for 
   assert.equal(p.pending(), false)
   p.tick()
   assert.equal(calls.length, 3)
+})
+
+test('a chain that is stopping still holds the rig: the page stays on it and says Stopping', () => {
+  const stopping = { state: 'stopping', hand: 'ser-2161', stopped: 'stopped', started: 500, ended: null, steps: [] }
+  assert.equal(chainBusy(stopping), true)
+  assert.equal(chainBusy({ state: 'running' }), true)
+  assert.equal(chainBusy({ state: 'stopped', ended: 900 }), false)
+  assert.equal(chainBusy(null), false)
+  assert.equal(opensOn({ status: status({ due: true }), hand: stopping, rig: null, run: null, handSeen: null }), 'hand')
+  assert.equal(opensOn({ status: status(), hand: null, rig: { state: 'stopping' }, run: null, handSeen: null }), 'rig')
+  assert.equal(handStation({ chain: stopping, run: null, op: null, verdict: null, now: 1000 }).word, 'Stopping')
+  assert.equal(rigStation(status(), { state: 'stopping', stopped: 'e-stop' }, null).word, 'Stopping')
 })

@@ -15,7 +15,7 @@ import { STEPS, type StepId } from "./instructions";
 import { useHandChain, useHandRun } from "./MeasureJointRanges";
 import { useRigMissing } from "./missing";
 import { clearPrep, store, stored, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
-import { handStation, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
+import { chainBusy, handStation, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
 import { Pill } from "./rigHandsUi";
 import { RigScreen } from "./RigScreen";
 import { VisualCalibrationView } from "./VisualCalibrationView";
@@ -99,7 +99,7 @@ export function RigHandsView() {
 
   // Running until its verdict is made (the state turns before the summary is written).
   const handRunning = !!chain && chain.state !== "idle" && !chain.ended;
-  const rigRunning = rigChain.chain?.state === "running";
+  const rigRunning = chainBusy(rigChain.chain);
   const verdictShown = verdictUnseen(chain, chainSeen);
   const summary = chain ? (chain.summary ?? fallbackSummary(chain)) : null;
   const [prepEpoch, setPrepEpoch] = useState(0); // a new one starts the hand's list again
@@ -187,7 +187,7 @@ export function RigHandsView() {
             n={2}
             title={
               <>
-                Hand {(chain?.state === "running" ? chain.hand : handId) && <span className="rh-num">{chain?.state === "running" ? chain.hand : handId}</span>}
+                Hand {(chainBusy(chain) ? chain!.hand : handId) && <span className="rh-num">{chainBusy(chain) ? chain!.hand : handId}</span>}
               </>
             }
             station={hand2}

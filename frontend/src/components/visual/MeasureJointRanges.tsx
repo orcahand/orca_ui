@@ -24,7 +24,7 @@ import {
   type HandRunResults,
 } from "./api";
 import { usePoll, type PollHealth } from "./rigHandsData";
-import { driftText } from "./rigHandsModel";
+import { chainBusy, driftText } from "./rigHandsModel";
 
 const POLL_MS = 2000;
 const SWAPPED = /swapped/i; // the camera check found camera A where B should be, or the other way round
@@ -650,7 +650,7 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
  * request at a time. */
 export function useHandChain(on: boolean): [HandChain | null, () => void, PollHealth] {
   const [chain, setChain] = useState<HandChain | null>(null);
-  const running = chain?.state === "running" || (!!chain && chain.state !== "idle" && !chain.ended);
+  const running = chainBusy(chain) || (!!chain && chain.state !== "idle" && !chain.ended);
   const { refresh, health } = usePoll(visualApi.handChain, { onValue: setChain, ms: running ? POLL_MS : 5 * POLL_MS, on });
   return [chain, refresh, health];
 }

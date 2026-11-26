@@ -449,7 +449,7 @@ export function HandRunning({
             Hand <span className="rh-num">{chain.hand}</span>
             {chain.started ? ` · started ${clock(chain.started)}` : ""}
           </p>
-          <h2 className="rh-title">{step ? RUNNING_TITLE[step] : chain.state === "running" ? "Starting…" : "Finishing…"}</h2>
+          <h2 className="rh-title">{chain.state === "stopping" ? "Stopping…" : step ? RUNNING_TITLE[step] : chain.state === "running" ? "Starting…" : "Finishing…"}</h2>
           <div className="rh-state">
             <Pill tone={state.tone}>{state.word}</Pill>
           </div>

@@ -542,7 +542,9 @@ export interface ChainSummary {
 
 /** The one button: calibrate, measure, write, check (orca_ui.hand.hand_chain). */
 export interface HandChain {
-  state: "idle" | "running" | "done" | "failed" | "stopped";
+  // stopping: Stop or E-STOP asked, the steps not ended yet (`stopped` says why); done, failed
+  // and stopped come with `summary` and `ended`, never before
+  state: "idle" | "running" | "stopping" | "done" | "failed" | "stopped";
   hand?: string;
   started?: number;
   ended?: number | null; // set once its summary is made
@@ -585,7 +587,7 @@ export interface RigChainSummary {
 
 /** The rig's one button: cameras, light, camera sweep, rotation sweep, save (shaped like the hand's). */
 export interface RigChain {
-  state: "idle" | "running" | "done" | "failed" | "stopped";
+  state: HandChain["state"]; // the same chain as the hand's (stopping, then the end with its summary)
   started?: number;
   ended?: number | null;
   step?: RigChainStepName | null;
