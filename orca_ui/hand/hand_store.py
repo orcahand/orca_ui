@@ -128,9 +128,12 @@ def units(hand) -> dict:
     """Per unit (``motor`` calibration, ``touch`` zero, joint ``ranges``): which
     version is in force (``computer``, ``board`` or None with neither) and the
     dates of both (``measured_at``, ``chosen_at``, ``how``; None where there is
-    none). The version chosen later is in force at connect (orca_core.hand_units)."""
+    none), and ``board_source``: where the board's is known from (``connect``,
+    ``written``, ``copy``: board.bin, ``unreadable``: board.bin for a store not
+    readable at connect). The version chosen later is in force at connect
+    (orca_core.hand_units)."""
     info = getattr(hand, "units_info", None) if hand is not None else None
-    empty = {"in_force": None, "computer": None, "board": None}
+    empty = {"in_force": None, "computer": None, "board": None, "board_source": None}
     return {unit: dict((info or {}).get(unit) or empty) for unit in UNITS}
 
 

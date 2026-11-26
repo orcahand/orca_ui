@@ -53,7 +53,7 @@ def test_hand_info_and_geometry(client):
     assert {"calibrated_at", "chosen_at", "stored_on", "path", "previous_available", "previous_at"} <= \
         set(hand["calibration"])
     assert set(hand["units"]) == {"motor", "touch", "ranges"}
-    assert all({"in_force", "computer", "board"} == set(u) for u in hand["units"].values())
+    assert all({"in_force", "computer", "board", "board_source"} == set(u) for u in hand["units"].values())
     assert hand["joint_ranges"]["source"] in ("model", "measured")
     assert hand["joint_ranges"]["stored_on"] in (None, "file", "board")
     # The menu's tooltips name the hand's folder and its joint ranges file.
@@ -290,11 +290,17 @@ def test_a_unit_in_force_from_the_board_is_said_until_acknowledged(client, monke
     hand = client.app.state.service.session.hand
     dates = {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z", "how": None}
     units = {"motor": {"in_force": "board", "computer": {**dates, "chosen_at": "2026-11-19T00:00:00Z"},
-                       "board": dates},
-             "touch": {"in_force": "board", "computer": None, "board": dates},
-             "ranges": {"in_force": None, "computer": None, "board": None}}
+                       "board": dates, "board_source": "connect"},
+             "touch": {"in_force": "board", "computer": None, "board": dates, "board_source": "connect"},
+             "ranges": {"in_force": None, "computer": None, "board": None, "board_source": None}}
     monkeypatch.setattr(type(hand), "units_info", property(lambda self: units))
     info = client.get("/api/hand/info").json()["hand"]
     assert info["units"] == units
     assert info["board_in_force"] == ["motor"], "a unit with no version here is no surprise"
     assert client.post("/api/hand/board-in-force/acknowledge").json()["board_in_force"] == []
+    units["ranges"] = {"in_force": "board", "computer": dates, "board": {**dates, "chosen_at": "2026-11-21T00:00:00Z"},
+                       "board_source": "connect"}
+    assert client.get("/api/hand/info").json()["hand"]["board_in_force"] == ["ranges"], "a unit acknowledged is not another"
+    units["motor"]["board"] = {**dates, "chosen_at": "2026-11-22T00:00:00Z"}
+    assert client.get("/api/hand/info").json()["hand"]["board_in_force"] == ["motor", "ranges"], \
+        "nor another version of it"

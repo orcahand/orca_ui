@@ -235,7 +235,7 @@ class HandService:
         self._config_gains: dict[str, dict] = {}
         # The operator chose not to take the board's calibration until another
         # hand connects or a Disconnect.
-        self._kept_over_board = False
+        self._acknowledged: dict = {}       # unit -> the board version whose banner was acknowledged
         # The hand the hand block describes: the connected one, else the last to
         # connect, until a Disconnect.
         self._last_hand_id: str | None = None
@@ -703,12 +703,14 @@ class HandService:
         session = self.session
         hand = session.hand if session is not None and session.caps.motors else None
         state = hand_store.details(hand, self._last_hand_id)
-        # The banner: units in force from the board while this computer holds its own version
-        # (hidden for the session once acknowledged). TODO(decision): a unit in force from the
-        # board with none here (a fresh computer) raises no banner, only the hand menu says so.
-        state["board_in_force"] = [] if self._kept_over_board else [
+        # The banner: units in force from the board while this computer holds its own version,
+        # but for the very board versions acknowledged this session. TODO(decision): a unit in
+        # force from the board with none here (a fresh computer) raises no banner, only the hand
+        # menu says so.
+        state["board_in_force"] = [
             unit for unit, u in state["units"].items()
-            if u["in_force"] == "board" and u["computer"] is not None]
+            if u["in_force"] == "board" and u["computer"] is not None
+            and self._acknowledged.get(unit) != u["board"]]
         state["legacy_files"] = hand_store.legacy_files(hand)
         return state
 
@@ -736,9 +738,12 @@ class HandService:
             f"use {whose} {label}", lambda hand: hand_store.choose_version(hand, unit, version))
 
     def acknowledge_board_in_force(self) -> dict:
-        """Hide the "in force from the board" banner until a Disconnect or another hand connects."""
-        self._store_hand("acknowledge the notice")
-        self._kept_over_board = True
+        """Hide the "in force from the board" banner for the board versions it shows, until a
+        Disconnect or another hand connects: another unit, or another version, raises it again."""
+        hand = self._store_hand("acknowledge the notice")
+        for unit, u in hand_store.units(hand).items():
+            if u["in_force"] == "board":
+                self._acknowledged[unit] = u["board"]
         return self.hand_store_state()
 
     def dismiss_legacy_notice(self) -> dict:
@@ -947,7 +952,7 @@ class HandService:
         hand_id = getattr(session.hand, "hand_id", None)
         if hand_id != self._last_hand_id:
             # Another hand, or the first since a Disconnect: the board banner asks again.
-            self._kept_over_board = False
+            self._acknowledged = {}
         self._last_hand_id = hand_id
         if session.caps.motors:
             self._apply_default_profile(session)
