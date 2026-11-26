@@ -63,10 +63,13 @@ SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)", "hand_study"]   
 
 
 def _fake_run(tmp_path, name: str, state: dict | None, fit: dict | None, exit_code: int = 0, say: str = "") -> list:
-    """A command standing in for run_hand: announces a run folder holding `state` and `fit`, then exits."""
+    """A command standing in for run_hand: announces a run folder holding `state` and `fit`, ends it
+    as run_hand does (run_hand.finish: its verdict in run.yaml) unless it died before its night ran,
+    then exits."""
     import json
     run = tmp_path / name
     (run / "night").mkdir(parents=True)
+    (run / "run.yaml").write_text("hand: ser-0001\nprotocol: night_quick\ntag: t\n")
     (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": [
         {"name": "preflight", "kind": "preflight", "minutes": 1}, {"name": "N07-short", "kind": "ranges", "minutes": 1}]}))
     if state is not None:
@@ -74,7 +77,9 @@ def _fake_run(tmp_path, name: str, state: dict | None, fit: dict | None, exit_co
     if fit is not None:
         (run / "proposed").mkdir()
         (run / "proposed" / "hardstops.json").write_text(json.dumps(fit))
-    return [sys.executable, "-c", f"import sys; print('run {run}'); print({say!r}); sys.exit({exit_code})"]
+    finish = (f"from hand_study import run_hand; run_hand.finish(pathlib.Path({str(run)!r}), {exit_code}); "
+              if state is not None else "")
+    return [sys.executable, "-c", f"import pathlib, sys; print('run {run}'); {finish}print({say!r}); sys.exit({exit_code})"]
 
 
 def _hand_on_file(client) -> str:
@@ -156,9 +161,17 @@ def test_estop_kills_the_whole_hand_run_and_operations_wait_for_it(client, tmp_p
     assert _wait_for(lambda: gone(grandchild), timeout=5)
 
 
+def run_source(run: Path) -> str:
+    """What a joint_ranges.yaml measured by `run` says measured it (hardstops.measured_by)."""
+    _experiment_on_path()
+    from hand_study import paths
+    return f"camera rig {paths.run_info(run)['rig']}, run {run.name}, sessions t-N07-short, calibration q{run.name}"
+
+
 def successful_run(hand_obj, roms: dict, state: dict | None = None) -> Path:
-    """A measurement of the hand on this rig that succeeded (run_hand.outcome) and recorded `roms` as its
-    joint_ranges.yaml, named in the file's source as hardstops.measured_by names it."""
+    """A measurement of the hand on this rig that ended (run_hand.finish) as `state` says, staging `roms`:
+    successful by default, so they became its joint_ranges.yaml, named in the file's source as
+    hardstops.measured_by names it."""
     import json
     from orca_core import hand_store
     _experiment_on_path()
@@ -172,10 +185,13 @@ def successful_run(hand_obj, roms: dict, state: dict | None = None) -> Path:
              for j, r in roms.items()}
     stops["wrist"] = {"old": [-30.0, 30.0], "new": [-30.0, 30.0], "n": 70, "rms": 1.0, "t_span": [0.4, 0.5],
                       "identifiable": False}
+    staged = hand_store.write_joint_ranges(run / "proposed", roms, source=run_source(run))
     (run / "proposed" / "hardstops.json").write_text(json.dumps({"n": 70, "min_span": 0.4, "stops": stops, "joint_ranges": {
-        "path": str(Path(hand_obj.hand_dir) / "joint_ranges.yaml"), "recorded": sorted(roms), "rejected": {}, "gone": []}}))
-    hand_store.write_joint_ranges(hand_obj.hand_dir, roms, source=f"camera rig {paths.run_info(run)['rig']}, run "
-                                  f"{run.name}, sessions t-N07-short, calibration q{run.name}")
+        "path": str(Path(hand_obj.hand_dir) / "joint_ranges.yaml"), "staged": str(staged), "recorded": sorted(roms),
+        "rejected": {}, "gone": []}}))
+    from unittest import mock
+    with mock.patch.object(hand_store, "hand_dir", lambda hand_id: Path(hand_obj.hand_dir)):   # a mock's folder
+        run_hand.finish(run, 0)
     return run
 
 
@@ -253,6 +269,8 @@ def test_a_run_is_done_only_when_it_recorded_the_ranges(client, tmp_path, monkey
     assert cut["state"] == "failed" and cut["reason"] == "the run reached its deadline before N07-short"
     unrecorded = ended(_fake_run(tmp_path, "unrecorded", {"state": "done", "done": {}}, {"stops": {}}, 1))
     assert unrecorded["state"] == "failed" and "no range was recorded" in unrecorded["reason"]
+    nonzero = ended(_fake_run(tmp_path, "nonzero", {"state": "done", "done": {}}, record, 1))
+    assert (nonzero["state"], nonzero["reason"]) == ("failed", "the night exited with 1"), "one verdict: run_hand's"
     died = ended(_fake_run(tmp_path, "died", None, None, 3, say="ImportError: no torch"))
     assert (died["state"], died["reason"]) == ("failed", "ImportError: no torch")
     assert reconnects == [1]
@@ -404,6 +422,8 @@ def test_only_a_successful_run_s_ranges_are_written(client, monkeypatch, tmp_pat
     hand_store.write_joint_ranges(hand.hand_dir, {"index_mcp": [-12.0, 95.5]}, source="by hand")
     assert "not measured by a run on a camera rig" in start().json()["detail"]
     failed = successful_run(hand, {"index_mcp": [-12.0, 95.5]}, state={"state": "aborted", "error": "x", "done": {}})
+    assert "not measured by a run on a camera rig" in start().json()["detail"], "a failed run's ranges stay staged"
+    hand_store.write_joint_ranges(hand.hand_dir, {"index_mcp": [-12.0, 95.5]}, source=run_source(failed))
     r = start()
     assert r.status_code == 409 and f"{failed.name}, did not succeed" in r.json()["detail"]
     successful_run(hand, {"index_mcp": [-12.0, 95.5]})

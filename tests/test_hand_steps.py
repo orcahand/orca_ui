@@ -99,40 +99,51 @@ def test_a_wait_that_never_ends_fails_its_step():
 
 # ---- through the console (mock hand, mock rig): the run is a stand-in writing a run's files
 
-def _fake_run(hand_id: str, folder: str, check_of: str | None, ok: bool = True, sleep_s: float = 0.0) -> list[str]:
+def _fake_run(hand_id: str, folder: str, check_of: str | None, ok: bool = True, sleep_s: float = 0.0,
+              missing: bool = True, exit_code: int | None = None, differs: tuple = ()) -> list[str]:
     """A command standing in for run_hand: a measurement (or the check of `check_of`) of `hand_id` (its
-    files in `folder`) on the rig, written as run_hand would, `ok` or failed; it announces its folder."""
+    files in `folder`) on the rig, written as run_hand would (its ranges staged, then run_hand.finish:
+    made the hand's only when it succeeded), `ok` or failed; it announces its folder."""
     script = f"""
 import json, sys, time
 from pathlib import Path
 from orca_core import hand_store
 from hand_study import paths, run_hand
-hand, of, ok = {hand_id!r}, {check_of!r}, {ok!r}
+hand, of, ok, missing, differs = {hand_id!r}, {check_of!r}, {ok!r}, {missing!r}, {list(differs)!r}
+exit_code = {exit_code!r} if {exit_code!r} is not None else (0 if ok else 1)
 run = paths.new_run(run_hand.the_rig(), hand, protocol=run_hand.CHECK if of else run_hand.MEASURE, tag="t",
                     **({{"check_of": of}} if of else {{}}))
 print(f"run {{run}}", flush=True)
 time.sleep({sleep_s!r})
 (run / "night").mkdir()
 (run / "night" / "t.json").write_text(json.dumps({{"tag": "t", "steps": [{{"name": "preflight", "kind": "preflight", "minutes": 1}}]}}))
-state = {{"state": "done", "done": {{}}}} if ok else {{"state": "aborted", "error": "Abort('a solve worker died')", "done": {{}}}}
+failure = ("Abort('the check solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2')" if of
+           else "Abort('a solve worker died')")
+state = {{"state": "done", "done": {{}}}} if ok else {{"state": "aborted", "error": failure, "done": {{}}}}
 (run / "night" / "t.state.json").write_text(json.dumps(state))
 (run / "proposed").mkdir()
 if of:
     after = json.loads((Path(of) / "proposed" / "accuracy.json").read_text())["after"]
-    (run / "proposed" / "check.json").write_text(json.dumps({{"n": 5, "n_all": 5, "poses": 6, "min_solved": 4, "ok": ok,
+    (run / "proposed" / "check.json").write_text(json.dumps({{"n": 6 if ok else 5, "n_all": 6, "poses": 6, "min_solved": 6,
+        "ok": ok, "unsolved": [] if ok else ["v-random-2"],
         "accuracy": {{"index_mcp": {{"rms": 1.5, "max": 3.0}}, "all": {{"rms": 1.5, "max": 3.0}}}},
-        "measured_after": after, "differs": [], "of": of}}))
+        "measured_after": after, "differs": differs, "of": of}}))
 else:
     roms = {{"index_mcp": [-12.0, 95.5]}}
     stops = {{"index_mcp": {{"old": [-20.0, 100.0], "new": roms["index_mcp"], "n": 70, "rms": 1.0, "t_span": [0, 1], "identifiable": True}},
               "wrist": {{"old": [-30.0, 30.0], "new": [-30.0, 30.0], "n": 70, "rms": 1.0, "t_span": [0.4, 0.5], "identifiable": False}}}}
-    path = hand_store.write_joint_ranges(Path({folder!r}), roms,
+    if not missing:
+        del stops["wrist"]
+    staged = hand_store.write_joint_ranges(run / "proposed", roms,
         source=f"camera rig {{paths.run_info(run)['rig']}}, run {{run.name}}, sessions t-N07-short, calibration q{{run.name}}")
     (run / "proposed" / "hardstops.json").write_text(json.dumps({{"n": 70, "min_span": 0.4, "stops": stops,
-        "joint_ranges": {{"path": str(path), "recorded": ["index_mcp"], "rejected": {{}}, "gone": []}}}}))
+        "joint_ranges": {{"path": str(Path({folder!r}) / "joint_ranges.yaml"), "staged": str(staged),
+                         "recorded": ["index_mcp"], "rejected": {{}}, "gone": []}}}}))
     (run / "proposed" / "accuracy.json").write_text(json.dumps({{"n": 20, "n_all": 25,
         "before": {{"all": {{"rms": 4.0, "max": 9.0}}}}, "after": {{"index_mcp": {{"rms": 1.2, "max": 2.5}}, "all": {{"rms": 1.4, "max": 4.0}}}}}}))
-sys.exit(0 if ok else 1)
+hand_store.hand_dir = lambda hand_id: Path({folder!r})     # the mock hand's folder, where orca-ui reads it
+run_hand.finish(run, exit_code)
+sys.exit(exit_code)
 """
     return [sys.executable, "-c", script, "hand_study"]
 
@@ -250,6 +261,19 @@ def test_a_failed_measurement_ends_the_chain_and_writes_nothing(console):
     assert "a solve worker died" in end["reason"]
     assert [s["state"] for s in end["steps"]] == ["done", "failed", "todo", "todo"]
     assert end["summary"]["verdict"] == "fail" and "Measure on its own" in end["summary"]["next"]
+    hand = console.app.state.service.session.hand
+    assert not (Path(hand.hand_dir) / "joint_ranges.yaml").exists(), "a failed run's ranges are not the hand's"
+
+
+def test_a_night_that_says_done_but_exits_non_zero_fails_the_measurement(console):
+    _runs(console, exit_code=1)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"], end["reason"]) == ("failed", "measure", "the night exited with 1")
+    hand = console.app.state.service.session.hand
+    assert not (Path(hand.hand_dir) / "joint_ranges.yaml").exists()
+    r = console.post(f"{VC}/hand-run/start", json={"check": True})
+    assert r.status_code == 409 and "no successful measurement" in r.json()["detail"], "nothing to check"
 
 
 def test_estop_ends_the_chain_and_its_run(console):
