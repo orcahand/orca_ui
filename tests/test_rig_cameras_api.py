@@ -36,7 +36,9 @@ class FakeCameras:
     def lock_controls(self, write=True):
         return {c: {"set": {"gain": 0} if write else {}, "after": {"gain": 0}} for c in "ab"}
 
-    def preview(self, cam, max_side=1600):
+    names = ["a", "b", "c"]
+
+    def frame(self, cam):
         from visual_calibration.rig_cameras import UnknownCamera
         if cam == "c":
             raise KeyError("uvc")                                               # a camera block without uvc:
@@ -46,17 +48,17 @@ class FakeCameras:
 
     def stream(self, cam, busy=None, detect=None):
         from visual_calibration.preview import PreviewStream
-        self.preview(cam)                                                       # 404 / 409 as the preview
+        self.frame(cam)                                                         # 404 / 409 as it opens
         if cam not in self.streams:
             self.busy = busy
-            self.streams[cam] = PreviewStream(lambda since: None if since else (1, self.preview(cam)), busy=busy,
+            self.streams[cam] = PreviewStream(lambda since: ((since or 0) + 1, self.frame(cam)), busy=busy,
                                               detect=lambda img: {"detections": [{"tile": "tile_0_0"}]})
         return self.streams[cam]
 
     def still(self, cam, after=None):
         if not self.checked:
             raise self._error("the cameras are not checked: run the camera preflight")
-        return self.preview(cam)
+        return self.frame(cam)
 
     def stills(self, after=None):
         return {c: self.still(c, after) for c in "ab"}
@@ -75,26 +77,31 @@ def test_stills_only_after_the_camera_preflight(tmp_path, monkeypatch):
     r = c.post(f"{api}/preflight", json={"tiles": False})
     assert r.status_code == 409 and "darkened no stream" in r.text
     assert c.get(f"{api}/b/still").status_code == 409
-    p = c.get(f"{api}/b/preview.jpg")                                            # the operator aims by it
-    assert p.status_code == 200 and p.headers["content-type"] == "image/jpeg" and p.headers["cache-control"] == "no-store"
-    assert c.get(f"{api}/z/preview.jpg").status_code == 404
-    bad = c.get(f"{api}/c/preview.jpg")
-    assert bad.status_code == 409 and "config.yaml" in bad.text
     from visual_calibration import preview
     monkeypatch.setattr(preview, "jpeg", lambda img, quality: b"\xff\xd8" + bytes(img.shape[:2]))
-    m = c.get(f"{api}/b/stream.mjpg?frames=1")                                  # the page's live view: MJPEG
+    m = c.get(f"{api}/stream.mjpg?frames=2")                                    # the page's live view: MJPEG
     assert m.status_code == 200 and m.headers["content-type"] == "multipart/x-mixed-replace; boundary=frame"
-    head, body = m.content.split(b"\r\n\r\n", 1)
-    assert head.split(b"\r\n")[:3] == [b"--frame", b"Content-Type: image/jpeg", b"Content-Length: 4"]
-    assert body == b"\xff\xd8\x09\x10\r\n" and not cams.busy()                  # one 16 x 9 frame, nothing busy
-    assert c.get(f"{api}/z/stream.mjpg").status_code == 404 and c.get(f"{api}/c/stream.mjpg").status_code == 409
-    tiles = c.get(f"{api}/b/tiles").json()                                      # found on the backend, asked for
+    parts = {}
+    for part in m.content.split(b"--frame\r\n")[1:]:                            # every camera in one response
+        head, body = part.split(b"\r\n\r\n", 1)
+        h = dict(x.split(b": ", 1) for x in head.split(b"\r\n"))
+        assert int(h[b"Content-Length"]) == len(body) - 2
+        parts[h[b"X-Camera"].decode()] = (h[b"Content-Type"], body[:-2])
+    assert parts["a"] == parts["b"] == (b"image/jpeg", b"\xff\xd8\x09\x10") and not cams.busy()  # 16 x 9 frames
+    assert parts["c"][0] == b"application/json" and "config.yaml" in parts["c"][1].decode()          # why c has none
+    assert c.get(f"{api}/stream.mjpg?cameras=b,z").status_code == 404
+    from orca_ui.api import visual_calibration as vc
+    monkeypatch.setattr(vc, "STREAM_STALL_S", 0.3)
+    only_c = c.get(f"{api}/stream.mjpg?cameras=c")                              # said in the stream, not refused,
+    assert only_c.status_code == 200 and b"config.yaml" in only_c.content        # and ended once nothing comes
+    tiles = c.get(f"{api}/tiles?cameras=b,c").json()                            # found on the backend, asked for
     for _ in range(50):
-        if tiles["frame"] is not None:
+        if tiles["b"]["frame"] is not None:
             break
         time.sleep(0.05)
-        tiles = c.get(f"{api}/b/tiles").json()
-    assert tiles["size"] == [16, 9] and tiles["detections"] == [{"tile": "tile_0_0"}] and "orientation" in tiles
+        tiles = c.get(f"{api}/tiles?cameras=b,c").json()
+    assert tiles["b"]["size"] == [16, 9] and tiles["b"]["detections"] == [{"tile": "tile_0_0"}] and tiles["b"]["error"] is None
+    assert tiles["c"]["frame"] is None and "config.yaml" in tiles["c"]["error"]
     for st in cams.streams.values():
         st.close()
     assert c.get(f"{api}/stills").status_code == 409
@@ -117,7 +124,7 @@ def test_a_missing_rig_dependency_is_a_503_naming_it_and_the_fix(tmp_path, monke
     app = FastAPI()
     app.include_router(build_router(tmp_path, cameras=FakeCameras()))
     c = TestClient(app, raise_server_exceptions=False)
-    for r in (c.get("/api/visual-calibration/rig"), c.post("/api/visual-calibration/detect", content=b"\x89PNG")):
+    for r in (c.get("/api/visual-calibration/rig"), c.get("/api/visual-calibration/twin/tiles/tile_r0_s0.png")):
         assert r.status_code == 503 and r.headers["x-orca-missing"] == "cv2", r.text
         assert "OpenCV" in r.json()["detail"] and "rig extra" in r.json()["detail"]
 
@@ -191,6 +198,8 @@ from visual_calibration.preview import PreviewStream
 preview.jpeg = lambda img, quality: b"\\xff\\xd8" + bytes(8)
 
 class Cameras:                                   # one camera, a new frame every call
+    names = ["a"]
+
     def __init__(self):
         self.s, self.n = None, 0
     def stream(self, cam, busy=None, detect=None):
@@ -234,7 +243,7 @@ def test_one_ctrl_c_ends_the_live_streams_and_runs_the_teardown(tmp_path):
         for _ in range(100):
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                conn.request("GET", "/api/visual-calibration/cameras/a/stream.mjpg")
+                conn.request("GET", "/api/visual-calibration/cameras/stream.mjpg")
                 r = conn.getresponse()
                 break
             except OSError:
