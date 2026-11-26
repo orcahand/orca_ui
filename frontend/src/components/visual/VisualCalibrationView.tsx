@@ -8,8 +8,8 @@
 // stops, the rig's hand run, write to board, the camera check, and a pop-up with the results;
 // each of those also on its own; MeasureJointRanges.tsx). Each step
 // shows what to do as a line drawing of the
-// rig, the plate's stops from above, and the live camera with the tiles it
-// finds, where those matter. A step's state comes from its session where the
+// rig, the plate's stops from above, and both cameras live side by side (A and B, the
+// backend's MJPEG streams) with the tiles the backend finds, where those matter. A step's state comes from its session where the
 // session can tell (photos, solve), else from the operator having moved past it.
 // Without a motor, the plate can still be turned by hand to each stop. Over the
 // video, the model as the camera should see it (tiles on the rig steps, the
@@ -20,7 +20,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type RefObject,
 } from "react";
 import { SetupTabs } from "../setup/SetupTabs";
 import { api } from "../../api/rest";
@@ -38,7 +37,7 @@ import {
   type Turntable,
 } from "./api";
 import { usePageVisible } from "../common/usePageVisible";
-import { useBackendCamera } from "./backendCamera";
+import { useCameraFeeds, useLiveTiles, type CameraFeed } from "./backendCamera";
 import { useRigMissing } from "./missing";
 import { drawTiles } from "./drawTiles";
 import {
@@ -72,7 +71,10 @@ import { StopDial } from "./StopDial";
 import { ControlSandbox } from "./ControlSandbox";
 import { latest } from "../../state/streamStore";
 
-const CAMERA_KEY = "orca-ui.visual-calibration.camera";
+// The image's turn per camera ({a: 270, b: 90}; the single turn of before as the default) and
+// whether it was chosen (else read from the tiles).
+const ROTATIONS_KEY = "orca-ui.visual-calibration.rotations"; // also read by the dashboard (RigCamera.tsx)
+const ROTATIONS_MANUAL_KEY = "orca-ui.visual-calibration.rotations-manual";
 const ROTATION_KEY = "orca-ui.visual-calibration.rotation";
 const ROTATION_MANUAL_KEY = "orca-ui.visual-calibration.rotation-manual";
 const STEP_KEY = "orca-ui.visual-calibration.wizard-step";
@@ -87,7 +89,8 @@ const SOLVE_JOINTS_KEY = "orca-ui.visual-calibration.solve-joints";
 const SEARCH_EVERY = 5; // solves between the per-finger grid searches
 const ROTATIONS = [0, 90, 180, 270] as const;
 type Rotation = (typeof ROTATIONS)[number];
-const LIVE_MS = 700;
+const FIT_CAMERA = "a"; // the live hand fit's (backend LiveHandFit): its layers are drawn on it only
+const NO_LETTERS: Record<string, string> = {};
 const SWAPPED = /swapped/i; // the preflight found camera A where B should be, or the other way round
 const CONTROLS = /controls differ|uvcc|after the blink/; // a camera control would not hold: a camera app (Logi Tune)?
 const WEAK = 32;
@@ -354,20 +357,28 @@ function ViewPanel({
   );
 }
 
-function RotatedVideo({
-  video,
-  ready,
+// One camera's live view: its newest frame turned by `rotation`, the overlay on top and its letter
+// in the top-left corner. Drawn on each new frame and whenever what is drawn changes, never between.
+function CameraView({
+  feed,
+  label,
   rotation,
   overlay,
   layers,
   caption,
+  view,
+  setView,
+  segmentation,
 }: {
-  video: RefObject<HTMLVideoElement | null>;
-  ready: boolean;
+  feed: CameraFeed;
+  label: string; // "A", "B"
   rotation: Rotation;
   overlay: Detected | null;
   layers: Layers;
   caption?: string; // shown over the enlarged view (the plate angle)
+  view: ViewSettings;
+  setView: (v: ViewSettings) => void;
+  segmentation: boolean; // the fit's segmentation is of this camera's image (camera A)
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   // Click: near full screen, click again or Esc to close. The same canvas, only its box
@@ -379,14 +390,8 @@ function RotatedVideo({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [zoomed]);
-  const [view, setViewState] = useState(loadView);
-  const setView = (v: ViewSettings) => {
-    setViewState(v);
-    store(VIEW_KEY, v);
-  };
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const seg = view.mode === "seg" || view.mode === "seg-model";
+  const segAsked = view.mode === "seg" || view.mode === "seg-model";
+  const seg = segmentation && segAsked;
   const urdf: LayerKey[] = layers.estimate ? ["estimate", "zero"] : ["cad", "fit"];
   const keys: LayerKey[] =
     view.mode === "camera"
@@ -401,11 +406,24 @@ function RotatedVideo({
             ...(layers.hand ? (["hand"] as const) : []),
             ...(layers.fit ? (["cad", "fit"] as const) : []),
           ];
+
+  const raf = useRef(0);
+  const draw = useRef<() => void>(() => undefined);
+  const schedule = useCallback(() => {
+    if (raf.current) return;
+    raf.current = requestAnimationFrame(() => {
+      raf.current = 0;
+      draw.current();
+    });
+  }, []);
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  useEffect(() => feed.listen(schedule), [feed, schedule]);
+
   // The fit's segmentation (hand mask 1, edges 2) as an image in the layer colours.
   const segImage = useRef<{ img: HTMLCanvasElement; box: number[] } | null>(
     null,
   );
-  const segData = layers.fit?.segmentation;
+  const segData = seg ? layers.fit?.segmentation : undefined;
   const segColors = JSON.stringify([view.layers.seg, view.layers.edges]);
   useEffect(() => {
     if (!segData) {
@@ -444,6 +462,7 @@ function RotatedVideo({
       }
       x.putImageData(d, 0, 0);
       segImage.current = { img: c, box: segData.box };
+      schedule();
     };
     im.src = `data:image/png;base64,${segData.png}`;
     return () => {
@@ -451,183 +470,204 @@ function RotatedVideo({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [segData, segColors]);
-  const overlayRef = useRef(overlay);
-  overlayRef.current = overlay;
-  const layersRef = useRef(layers);
-  layersRef.current = layers;
-  useEffect(() => {
-    if (!ready) return;
-    let raf = 0;
-    const draw = () => {
-      const v = video.current;
-      const c = canvas.current;
-      const ctx = c?.getContext("2d");
-      if (v && c && ctx && v.videoWidth) {
-        const W = v.videoWidth;
-        const H = v.videoHeight;
-        const side = rotation === 90 || rotation === 270;
-        const w = side ? H : W;
-        const h = side ? W : H;
-        if (c.width !== w || c.height !== h) {
-          c.width = w;
-          c.height = h;
-        }
-        const a = (rotation * Math.PI) / 180;
-        ctx.setTransform(1, 0, 0, 1, w / 2, h / 2);
-        ctx.rotate(a);
-        const { fade, layers: style, mode } = viewRef.current;
-        const segMode = mode === "seg" || mode === "seg-model";
-        if (segMode) {
-          ctx.fillStyle = "#000";
-          ctx.fillRect(-W / 2, -H / 2, W, H);
-          const sg = segImage.current;
-          const f = layersRef.current.fit;
-          if (sg && f) {
-            const mx = W / f.size[0];
-            const my = H / f.size[1];
-            const [u, q, bw, bh] = sg.box;
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(sg.img, u * mx - W / 2, q * my - H / 2, bw * mx, bh * my);
-            ctx.imageSmoothingEnabled = true;
-          }
-        } else ctx.drawImage(v, -W / 2, -H / 2);
-        if (fade > 0 && !segMode) {
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.globalCompositeOperation = "saturation";
-          ctx.globalAlpha = Math.min(1, fade * 1.25);
-          ctx.fillStyle = "#808080";
-          ctx.fillRect(0, 0, w, h);
-          ctx.globalCompositeOperation = "source-over";
-          ctx.globalAlpha = fade * 0.75;
-          ctx.fillStyle = "#000";
-          ctx.fillRect(0, 0, w, h);
-          ctx.restore();
-        }
-        // Canvas pixels per screen pixel: lines and letters keep their on-screen size.
-        const px = c.width / Math.max(1, c.clientWidth);
-        const { model, tiles, hand, letters, estimate, zero, fit: est, target } =
-          layersRef.current;
-        const showOverlay = mode === "overlay";
-        const urdfShown = showOverlay || mode === "seg-model";
-        const k = Math.min(
-          1,
-          Math.max(0.1, (window.devicePixelRatio || 1) / px),
-        );
-        const drawHand = (
-          h: HandOverlay,
-          { color, opacity }: LayerStyle,
-          pose: Record<string, number> | null,
-          mount: number[][] | null,
-        ) => {
-          if (opacity <= 0) return;
-          h.setColor(color);
-          h.setPose(pose);
-          h.setMount(mount);
-          const img = h.render(Math.round(W * k), Math.round(H * k));
-          ctx.globalAlpha = opacity;
-          if (img) ctx.drawImage(img, -W / 2, -H / 2, W, H);
-          ctx.globalAlpha = 1;
-        };
-        if (model && urdfShown && estimate) {
-          const q = est?.joints_deg ?? null;
-          if (zero && q)
-            drawHand(
-              zero,
-              style.zero,
-              Object.fromEntries(Object.keys(q).map((j) => [j, 0])),
-              null,
-            );
-          drawHand(estimate, style.estimate, q, est?.plate_from_hand ?? null);
-        }
-        if (model && urdfShown && estimate && target)
-          drawHand(estimate, style.estimate, target.pose, target.mount);
-        if (model && showOverlay) {
-          if (hand && !target) drawHand(hand, style.hand, null, null);
-          if (tiles && style.tiles.opacity > 0)
-            drawTiles(ctx, model, W, H, a, w, h, px, style.tiles, letters);
-        }
-        const fit = layersRef.current.fit;
-        if (fit && !estimate && urdfShown) {
-          const mx = W / fit.size[0];
-          const my = H / fit.size[1];
-          const line = (
-            polys: [number, number][][],
-            { color, opacity }: LayerStyle,
-            dash: number[],
-          ) => {
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 2 * px;
-            ctx.setLineDash(dash.map((d) => d * px));
-            ctx.globalAlpha = opacity;
-            for (const poly of polys) {
-              ctx.beginPath();
-              poly.forEach(([u, v], i) =>
-                i
-                  ? ctx.lineTo(u * mx - W / 2, v * my - H / 2)
-                  : ctx.moveTo(u * mx - W / 2, v * my - H / 2),
-              );
-              ctx.closePath();
-              ctx.stroke();
-            }
-            ctx.setLineDash([]);
-            ctx.globalAlpha = 1;
-          };
-          line(fit.outlines.cad, style.cad, [6, 5]);
-          line(fit.outlines.fit, style.fit, []);
-        }
-        const o = overlayRef.current;
-        if (o && showOverlay && style.detected.opacity > 0) {
-          const sx = W / o.size[0];
-          const sy = H / o.size[1];
-          const r = Math.max(4, W / 400);
-          ctx.globalAlpha = style.detected.opacity;
-          ctx.fillStyle = style.detected.color;
-          for (const d of o.detections)
-            for (const [u, q] of d.uv) {
-              ctx.beginPath();
-              ctx.arc(u * sx - W / 2, q * sy - H / 2, r, 0, 2 * Math.PI);
-              ctx.fill();
-            }
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.font = `700 ${Math.round(W / 60)}px 'Space Mono', monospace`;
-          ctx.textAlign = "center";
-          for (const d of o.detections) {
-            const mu = d.uv.reduce((s, p) => s + p[0], 0) / d.uv.length;
-            const mv = d.uv.reduce((s, p) => s + p[1], 0) / d.uv.length;
-            const x = mu * sx - W / 2;
-            const y = mv * sy - H / 2;
-            const label = d.tile.replace("tile_", "").replace("_", " ");
-            const px = w / 2 + x * Math.cos(a) - y * Math.sin(a);
-            const py = h / 2 + x * Math.sin(a) + y * Math.cos(a);
-            ctx.lineWidth = 6;
-            ctx.strokeStyle = "rgba(0,0,0,0.7)";
-            ctx.strokeText(label, px, py);
-            ctx.fillText(label, px, py);
-          }
-          ctx.globalAlpha = 1;
-        }
+
+  draw.current = () => {
+    const v = feed.frame;
+    const c = canvas.current;
+    const ctx = c?.getContext("2d");
+    if (!v || !c || !ctx) return;
+    const W = v.width;
+    const H = v.height;
+    const side = rotation === 90 || rotation === 270;
+    const w = side ? H : W;
+    const h = side ? W : H;
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    const a = (rotation * Math.PI) / 180;
+    ctx.setTransform(1, 0, 0, 1, w / 2, h / 2);
+    ctx.rotate(a);
+    const { fade, layers: style, mode } = view;
+    if (seg) {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(-W / 2, -H / 2, W, H);
+      const sg = segImage.current;
+      const f = layers.fit;
+      if (sg && f) {
+        const mx = W / f.size[0];
+        const my = H / f.size[1];
+        const [u, q, bw, bh] = sg.box;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sg.img, u * mx - W / 2, q * my - H / 2, bw * mx, bh * my);
+        ctx.imageSmoothingEnabled = true;
       }
-      raf = requestAnimationFrame(draw);
+    } else ctx.drawImage(v, -W / 2, -H / 2);
+    if (fade > 0 && !seg) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = "saturation";
+      ctx.globalAlpha = Math.min(1, fade * 1.25);
+      ctx.fillStyle = "#808080";
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = fade * 0.75;
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+    // Canvas pixels per screen pixel: lines and letters keep their on-screen size.
+    const px = c.width / Math.max(1, c.clientWidth);
+    const { model, tiles, hand, letters, estimate, zero, fit: est, target } = layers;
+    const showOverlay = mode === "overlay";
+    const urdfShown = showOverlay || (seg && mode === "seg-model");
+    const k = Math.min(1, Math.max(0.1, (window.devicePixelRatio || 1) / px));
+    const drawHand = (
+      hd: HandOverlay,
+      m: ModelOverlay,
+      { color, opacity }: LayerStyle,
+      pose: Record<string, number> | null,
+      mount: number[][] | null,
+    ) => {
+      if (opacity <= 0) return;
+      hd.place(m); // one hand model for both views: placed for this camera before each render
+      hd.setColor(color);
+      hd.setPose(pose);
+      hd.setMount(mount);
+      const img = hd.render(Math.round(W * k), Math.round(H * k));
+      ctx.globalAlpha = opacity;
+      if (img) ctx.drawImage(img, -W / 2, -H / 2, W, H);
+      ctx.globalAlpha = 1;
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [ready, rotation, video]);
+    if (model && urdfShown && estimate) {
+      const q = est?.joints_deg ?? null;
+      if (zero && q)
+        drawHand(
+          zero,
+          model,
+          style.zero,
+          Object.fromEntries(Object.keys(q).map((j) => [j, 0])),
+          null,
+        );
+      drawHand(estimate, model, style.estimate, q, est?.plate_from_hand ?? null);
+    }
+    if (model && urdfShown && estimate && target)
+      drawHand(estimate, model, style.estimate, target.pose, target.mount);
+    if (model && showOverlay) {
+      if (hand && !target) drawHand(hand, model, style.hand, null, null);
+      if (tiles && style.tiles.opacity > 0)
+        drawTiles(ctx, model, W, H, a, w, h, px, style.tiles, letters);
+    }
+    const fit = layers.fit;
+    if (fit && !estimate && urdfShown) {
+      const mx = W / fit.size[0];
+      const my = H / fit.size[1];
+      const line = (
+        polys: [number, number][][],
+        { color, opacity }: LayerStyle,
+        dash: number[],
+      ) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2 * px;
+        ctx.setLineDash(dash.map((d) => d * px));
+        ctx.globalAlpha = opacity;
+        for (const poly of polys) {
+          ctx.beginPath();
+          poly.forEach(([u, v], i) =>
+            i
+              ? ctx.lineTo(u * mx - W / 2, v * my - H / 2)
+              : ctx.moveTo(u * mx - W / 2, v * my - H / 2),
+          );
+          ctx.closePath();
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      };
+      line(fit.outlines.cad, style.cad, [6, 5]);
+      line(fit.outlines.fit, style.fit, []);
+    }
+    const o = overlay;
+    if (o && showOverlay && style.detected.opacity > 0) {
+      const sx = W / o.size[0];
+      const sy = H / o.size[1];
+      const r = Math.max(4, W / 400);
+      ctx.globalAlpha = style.detected.opacity;
+      ctx.fillStyle = style.detected.color;
+      for (const d of o.detections)
+        for (const [u, q] of d.uv) {
+          ctx.beginPath();
+          ctx.arc(u * sx - W / 2, q * sy - H / 2, r, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.font = `700 ${Math.round(W / 60)}px 'Space Mono', monospace`;
+      ctx.textAlign = "center";
+      for (const d of o.detections) {
+        const mu = d.uv.reduce((s, p) => s + p[0], 0) / d.uv.length;
+        const mv = d.uv.reduce((s, p) => s + p[1], 0) / d.uv.length;
+        const x = mu * sx - W / 2;
+        const y = mv * sy - H / 2;
+        const label = d.tile.replace("tile_", "").replace("_", " ");
+        const px = w / 2 + x * Math.cos(a) - y * Math.sin(a);
+        const py = h / 2 + x * Math.sin(a) + y * Math.cos(a);
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = "rgba(0,0,0,0.7)";
+        ctx.strokeText(label, px, py);
+        ctx.fillText(label, px, py);
+      }
+      ctx.globalAlpha = 1;
+    }
+    // The camera's letter in the image's top-left corner, at the same size on screen.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    const size = Math.round(18 * px);
+    const pad = Math.round(6 * px);
+    ctx.font = `700 ${size}px 'Space Mono', monospace`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    ctx.fillRect(pad, pad, tw + 2 * pad, size + 2 * pad);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, 2 * pad, 2 * pad);
+    ctx.textBaseline = "alphabetic";
+  };
+  useEffect(schedule, [
+    schedule,
+    rotation,
+    overlay,
+    layers.model,
+    layers.tiles,
+    layers.hand,
+    layers.letters,
+    layers.fit,
+    layers.estimate,
+    layers.zero,
+    layers.target?.pose,
+    layers.target?.mount,
+    view,
+    seg,
+    zoomed,
+  ]);
   return (
     <div
       className={zoomed ? "visual-cal-zoom" : "visual-cal-frame"}
       onClick={() => setZoomed((z) => !z)}
-      title={zoomed ? "Click or Esc to close" : "Click to enlarge"}
+      title={zoomed ? "Click or Esc to close" : `Camera ${label}: click to enlarge`}
     >
       <canvas ref={canvas} className="visual-cal-video" />
       <ViewPanel view={view} setView={setView} keys={keys} />
       {zoomed && caption && (
-        <span className="visual-cal-zoom-caption">{caption}</span>
+        <span className="visual-cal-zoom-caption">{`camera ${label} · ${caption}`}</span>
       )}
       {seg && !segData && (
         <span className="visual-cal-seg-note">
           no segmentation yet: it comes with the pose estimate (Auto-solve)
         </span>
+      )}
+      {segAsked && !segmentation && (
+        <span className="visual-cal-seg-note">the segmentation is camera A’s</span>
       )}
     </div>
   );
@@ -731,18 +771,29 @@ function nearestStep(steps: StepDef[], id: StepId): number {
 }
 
 export function VisualCalibrationView() {
-  // The camera shown ("a", "b"); every photo is taken by all of them.
-  const [cameraId, setCameraId] = useState(() => stored<string>(CAMERA_KEY, "a"));
-  const [playing, setPlaying] = useState(false);
-  const [rotation, setRotation] = useState<Rotation>(() =>
-    stored<Rotation>(ROTATION_KEY, 270),
+  // Each camera's turn. Auto: the backend reads the tower's up from the tiles in its live frames;
+  // a click on a turn overrides it, for that camera.
+  const [rotations, setRotations] = useState<Record<string, Rotation>>(() =>
+    stored<Record<string, Rotation>>(ROTATIONS_KEY, {}),
   );
-  // Auto: the backend reads the tower's up from the tiles in each live frame; a click on a turn overrides it.
-  const [manualRotation, setManualRotation] = useState<boolean>(() =>
-    stored<boolean>(ROTATION_MANUAL_KEY, false),
+  const [legacy] = useState(() => ({
+    rotation: stored<Rotation>(ROTATION_KEY, 270),
+    manual: stored<boolean>(ROTATION_MANUAL_KEY, false),
+  }));
+  const [manualRotation, setManualRotation] = useState<Record<string, boolean>>(() =>
+    stored<Record<string, boolean>>(ROTATIONS_MANUAL_KEY, {}),
   );
-  const manualRef = useRef(manualRotation);
-  manualRef.current = manualRotation;
+  const rotationOf = (c: string): Rotation => rotations[c] ?? legacy.rotation;
+  const manualOf = (c: string): boolean => manualRotation[c] ?? legacy.manual;
+  const manualRef = useRef(manualOf);
+  manualRef.current = manualOf;
+  const setRotationOf = (c: string, r: Rotation) =>
+    setRotations((all) => {
+      if (all[c] === r) return all;
+      const next = { ...all, [c]: r };
+      store(ROTATIONS_KEY, next);
+      return next;
+    });
   // The live hand-pose estimate and the control sandbox are research extras (--research-ui).
   const shown = useResearchUi() ? STEPS : ASSEMBLER_STEPS;
   const [stepId, setStepId] = useState<StepId>(() => {
@@ -768,7 +819,7 @@ export function VisualCalibrationView() {
   });
   const [stopIdx, setStopIdx] = useState(0);
   const [picked, setPicked] = useState(false); // a stop chosen on the dial: Capture retakes it
-  const [overlay, setOverlay] = useState<Detected | null>(null);
+  const [shot, setShot] = useState<Record<string, Detected>>({}); // the tiles in each camera's last photo
   const [busy, setBusy] = useState<string | null>(null);
   const [sweep, setSweep] = useState<{ i: number; n: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -780,7 +831,7 @@ export function VisualCalibrationView() {
   const [mountHand, setMountHand] = useState(() =>
     stored<boolean>(MOUNT_HAND_KEY, false),
   );
-  const [model, setModel] = useState<ModelOverlay | null>(null);
+  const [models, setModels] = useState<Record<string, ModelOverlay>>({}); // per camera
   const [modelError, setModelError] = useState<string | null>(null);
   const [hand, setHand] = useState<HandOverlay | null>(null);
   const [handZero, setHandZero] = useState<HandOverlay | null>(null);
@@ -806,10 +857,15 @@ export function VisualCalibrationView() {
   const solvingRef = useRef(false);
   const handRef = useRef<HandOverlay | null>(null);
   const handZeroRef = useRef<HandOverlay | null>(null);
-  const video = useRef<HTMLVideoElement>(null);
   const abort = useRef(false);
   const busyRef = useRef(false);
-  busyRef.current = busy !== null || sweep !== null;
+  const working = busy !== null || sweep !== null;
+  busyRef.current = working;
+  const [view, setViewState] = useState(loadView); // the views' layers and colours, one for both
+  const setView = (v: ViewSettings) => {
+    setViewState(v);
+    store(VIEW_KEY, v);
+  };
 
   // A step that is not on offer (a research extra) shows the nearest one; nothing is saved until
   // the operator moves, so the stored step comes back once the extras are on.
@@ -838,25 +894,15 @@ export function VisualCalibrationView() {
     store(CHAIN_SEEN_KEY, chain?.started ?? null);
   };
 
-  // The live view is the backend's preview of the shown camera (it owns the cameras).
+  // The live views are the backend's streams of every camera (it owns them), side by side, while a
+  // step shows the cameras and the tab is visible; a photo is the backend's stills from all of them.
   const cameras = rig?.cameras ?? [];
-  const viewed = cameras.includes(cameraId) ? cameraId : (cameras[0] ?? null);
-  const backend = useBackendCamera(viewed, pageVisible);
-  const stream = backend.stream;
-  const error = backend.error;
-  const size = backend.size && `${backend.size[0]}×${backend.size[1]} preview`;
-
-  // One <video> for the whole page: every step captures from it.
-  useEffect(() => {
-    const v = video.current;
-    setPlaying(false);
-    if (!v || !stream) return;
-    v.srcObject = stream;
-    const on = () => setPlaying(true);
-    v.addEventListener("loadeddata", on);
-    void v.play().catch(() => undefined);
-    return () => v.removeEventListener("loadeddata", on);
-  }, [stream]);
+  const { feeds, sizes, errors } = useCameraFeeds(cameras, pageVisible && !!step.live);
+  const feedsRef = useRef(feeds);
+  feedsRef.current = feeds;
+  const playing = cameras.length > 0 && cameras.every((c) => !!sizes[c]);
+  const anyPlaying = cameras.some((c) => !!sizes[c]);
+  const camerasKey = cameras.join(",");
 
   const refreshSessions = useCallback(async () => {
     const all = await visualApi.sessions();
@@ -900,40 +946,21 @@ export function VisualCalibrationView() {
   }, [rig, session?.id, kind]);
 
   const showResults = !!session?.result && !sweep && !picked;
-  // Live tiles on a downscaled frame, only while the camera is on screen.
-  const live = !!step.live && playing && !showResults;
+  // The tiles the backend finds in each live view, only while the cameras are on screen; while a
+  // photo or a sweep runs they wait (each camera's photo shows its own tiles then).
+  const live = !!step.live && anyPlaying && !showResults;
+  const liveTiles = useLiveTiles(cameras, live, working);
   useEffect(() => {
-    if (!live) {
-      setOverlay(null);
-      return;
-    }
-    let alive = true;
-    let timer = 0;
-    const tick = async () => {
-      const v = video.current;
-      if (alive && v?.videoWidth && !busyRef.current) {
-        try {
-          const found = await visualApi.detect(
-            await grabFrame(v, "image/jpeg", 1600),
-          );
-          if (alive) setOverlay(found);
-          const o = found.orientation;
-          if (alive && o && o.agreement >= 0.9 && !manualRef.current) {
-            store(ROTATION_KEY, o.rotation);
-            setRotation(o.rotation);
-          }
-        } catch {
-          /* next tick */
-        }
-      }
-      if (alive) timer = window.setTimeout(tick, LIVE_MS);
-    };
-    timer = window.setTimeout(tick, LIVE_MS);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
+    if (!live) setShot({});
   }, [live]);
+  useEffect(() => {
+    for (const [c, t] of Object.entries(liveTiles)) {
+      const o = t?.orientation;
+      if (o && o.agreement >= 0.9 && !manualRef.current(c)) setRotationOf(c, o.rotation);
+    }
+  }, [liveTiles]);
+  const tilesOf = (c: string): Detected | null =>
+    (working ? shot[c] : null) ?? liveTiles[c] ?? shot[c] ?? null;
 
   // The plate's read-back angle, ~5 Hz (also with the torque off): the overlay follows the plate.
   // On the hand steps the turntable is connected read-only (torque off) so the angle is known.
@@ -1000,21 +1027,25 @@ export function VisualCalibrationView() {
   const plateAngleRef = useRef(plateAngle);
   plateAngleRef.current = plateAngle;
 
+  const rotationsKey = cameras.map(rotationOf).join(",");
   useEffect(() => {
-    if (!overlayShown || !playing) return;
+    if (!overlayShown || !anyPlaying || !camerasKey) return;
     let alive = true;
-    visualApi.overlay(plateAngle, rotation, viewed ?? "a").then(
-      (m) => {
-        if (!alive) return;
-        setModel(m);
-        setModelError(null);
-      },
-      (e: Error) => alive && setModelError(e.message),
+    const turns = rotationsKey.split(",");
+    camerasKey.split(",").forEach((c, i) =>
+      visualApi.overlay(plateAngle, Number(turns[i]), c).then(
+        (m) => {
+          if (!alive) return;
+          setModels((all) => ({ ...all, [c]: m }));
+          setModelError(null);
+        },
+        (e: Error) => alive && setModelError(`camera ${c.toUpperCase()}: ${e.message}`),
+      ),
     );
     return () => {
       alive = false;
     };
-  }, [overlayShown, playing, plateAngle, rotation, viewed]);
+  }, [overlayShown, anyPlaying, plateAngle, rotationsKey, camerasKey]);
 
   // The hand model loads once, the first time it is wanted, and stays for the page's life.
   const joints = handInfo?.joints;
@@ -1065,10 +1096,6 @@ export function VisualCalibrationView() {
     };
   }, [wantZero, joints]);
   useEffect(() => () => handZeroRef.current?.dispose(), []);
-  useEffect(() => {
-    if (hand && model) hand.place(model);
-    if (handZero && model) handZero.place(model);
-  }, [hand, handZero, model]);
 
   const toggleOverlay = (on: boolean) =>
     setOverlayOn((o) => {
@@ -1188,13 +1215,12 @@ export function VisualCalibrationView() {
     let n = 0;
     const t0 = performance.now();
     try {
-      if (viewed !== "a") throw new Error("the live fit uses camera A: show camera A");
       while (solvingRef.current) {
-        const v = video.current;
-        if (!v?.videoWidth) throw new Error("no camera image");
+        const frame = feedsRef.current[FIT_CAMERA]?.frame; // the live fit is camera A's
+        if (!frame) throw new Error(`no image from camera ${FIT_CAMERA.toUpperCase()}`);
         const { q, source } = jointPose();
         const r = await visualApi.liveFit(
-          await grabFrame(v, "image/jpeg", 960),
+          await grabFrame(frame, "image/jpeg", 960),
           plateAngleRef.current,
           q,
           source,
@@ -1265,13 +1291,14 @@ export function VisualCalibrationView() {
   ): Promise<Session> => {
     const target = s ?? (await visualApi.createSession(k, byHand));
     const r = await captureAll(target.id, stop);
-    const mine = (viewed && r.cameras[viewed]) || Object.values(r.cameras)[0];
-    if (mine)
-      setOverlay({
-        size: r.size,
-        detections: mine.detections,
-        orientation: mine.orientation,
-      });
+    setShot(
+      Object.fromEntries(
+        Object.entries(r.cameras).map(([c, x]) => [
+          c,
+          { size: r.size, detections: x.detections, orientation: x.orientation },
+        ]),
+      ),
+    );
     const photos = [
       ...target.photos.filter((p) => p.stop_deg !== stop),
       ...Object.values(r.cameras).map((c) => c.photo),
@@ -1425,18 +1452,14 @@ export function VisualCalibrationView() {
       if (kind) setSession(kind, id ? await visualApi.session(id) : null);
     });
 
-  const rotate = (r: Rotation | "auto") => {
+  const rotate = (c: string, r: Rotation | "auto") => {
     const manual = r !== "auto";
-    store(ROTATION_MANUAL_KEY, manual);
-    setManualRotation(manual);
-    if (manual) {
-      store(ROTATION_KEY, r);
-      setRotation(r);
-    }
-  };
-  const choose = (id: string) => {
-    store(CAMERA_KEY, id);
-    setCameraId(id);
+    setManualRotation((all) => {
+      const next = { ...all, [c]: manual };
+      store(ROTATIONS_MANUAL_KEY, next);
+      return next;
+    });
+    if (manual) setRotationOf(c, r);
   };
 
   // ---- step states, from the sessions where they can tell
@@ -1741,7 +1764,6 @@ export function VisualCalibrationView() {
   }, []);
 
   const kindSessions = sessions.filter((s) => s.step === kind);
-  const working = busy !== null || sweep !== null;
   const dial = rig && kind && (
     <StopDial
       stops={rig.stops}
@@ -1757,46 +1779,66 @@ export function VisualCalibrationView() {
       }
     />
   );
+  const caption = `plate ${plateAngle}°${motorAngle === null ? " (assumed)" : tt?.torque ? "" : " (read-back, torque off)"}${overlayShown ? "" : " · overlay off"}`;
+  const layersOf = (c: string): Layers => {
+    const fitHere = c === FIT_CAMERA;
+    return {
+      model: overlayShown ? (models[c] ?? null) : null,
+      tiles: tilesShown,
+      hand: handShown && step.id !== "hand-pose" ? hand : null,
+      letters: rig?.letters ?? NO_LETTERS,
+      fit: fitHere && step.id === "hand-pose" ? fit : null,
+      estimate:
+        fitHere && handShown && (step.id === "hand-pose" || step.id === "hand-control") ? hand : null,
+      target:
+        fitHere && step.id === "hand-control" && sandboxPose ? { pose: sandboxPose, mount: sandboxMount } : null,
+      zero: fitHere && handShown && step.id === "hand-pose" ? handZero : null,
+    };
+  };
   const camera =
     step.live &&
     !showResults &&
-    (error ? (
-      <p className="visual-cal-empty warn">{error}</p>
-    ) : !stream ? (
+    (!cameras.length ? (
       <p className="visual-cal-empty">
-        {missing
-          ? "No camera view: see the message on the left."
-          : cameras.length
-            ? "opening the camera…"
-            : "looking for cameras…"}
+        {missing ? "No camera view: see the message on the left." : "looking for cameras…"}
       </p>
     ) : (
-      <RotatedVideo
-        video={video}
-        ready={playing}
-        rotation={rotation}
-        overlay={overlay}
-        layers={{
-          model: overlayShown ? model : null,
-          tiles: tilesShown,
-          hand: handShown && step.id !== "hand-pose" ? hand : null,
-          letters: rig?.letters ?? {},
-          fit: step.id === "hand-pose" ? fit : null,
-          estimate: handShown && (step.id === "hand-pose" || step.id === "hand-control") ? hand : null,
-          target: step.id === "hand-control" && sandboxPose ? { pose: sandboxPose, mount: sandboxMount } : null,
-          zero: handShown && step.id === "hand-pose" ? handZero : null,
-        }}
-        caption={`plate ${plateAngle}°${motorAngle === null ? " (assumed)" : tt?.torque ? "" : " (read-back, torque off)"}${overlayShown ? "" : " · overlay off"}`}
-      />
+      <div className="visual-cal-pair">
+        {cameras.map((c) => (
+          <div key={c} className="visual-cal-pair-item">
+            {errors[c] ? (
+              <p className="visual-cal-empty warn">{errors[c]}</p>
+            ) : !feeds[c] || !sizes[c] ? (
+              <p className="visual-cal-empty">
+                {missing ? "No camera view: see the message on the left." : `opening camera ${c.toUpperCase()}…`}
+              </p>
+            ) : (
+              <CameraView
+                feed={feeds[c]}
+                label={c.toUpperCase()}
+                rotation={rotationOf(c)}
+                overlay={tilesOf(c)}
+                layers={layersOf(c)}
+                caption={caption}
+                view={view}
+                setView={setView}
+                segmentation={c === FIT_CAMERA}
+              />
+            )}
+          </div>
+        ))}
+      </div>
     ));
+  const shownModels = cameras.map((c) => models[c]).filter((m): m is ModelOverlay => !!m);
   const calibrated =
-    model?.source.lens === "calibrated" && model.source.camera === "calibrated";
+    shownModels.length > 0 &&
+    shownModels.every((m) => m.source.lens === "calibrated" && m.source.camera === "calibrated");
   const hint =
     (step.phase === "rig"
       ? "Lines sit on the tiles when the rig is right. A whole side off before calibrating: the object sits another way round (the calibration finds it). All off by the same amount: the camera mount setting."
       : "Tower and forearm sit on the hand when the rig is right; the fingers follow the joint angles. All off by the same amount: the camera mount setting.") +
-    (model && !calibrated ? " Before 1a and 1b, a few mm is normal." : "");
-  const overlayBar = step.live && !showResults && stream && (
+    (shownModels.length && !calibrated ? " Before 1a and 1b, a few mm is normal." : "");
+  const overlayBar = step.live && !showResults && anyPlaying && (
     <div className="visual-cal-overlay">
       <div className="toolbar">
         <label
@@ -1831,8 +1873,8 @@ export function VisualCalibrationView() {
         >
           {modelError
             ? `model: ${modelError}`
-            : model
-              ? `model: ${sourceText(model)} · plate ${plateAngle}°${motorAngle === null ? " (assumed: turntable not connected)" : tt?.torque ? " (motor)" : " (read-back, torque off)"}`
+            : shownModels.length
+              ? `model: ${cameras.filter((c) => models[c]).map((c) => `${c.toUpperCase()} ${sourceText(models[c])}`).join(", ")} · plate ${plateAngle}°${motorAngle === null ? " (assumed: turntable not connected)" : tt?.torque ? " (motor)" : " (read-back, torque off)"}`
               : "model: loading…"}
           {handShown && handNote ? ` · ${handNote}` : ""}
         </span>
@@ -1844,13 +1886,6 @@ export function VisualCalibrationView() {
     <>
       <SetupTabs />
       <section className="panel visual-cal">
-        <video
-          ref={video}
-          className="visual-cal-source"
-          autoPlay
-          playsInline
-          muted
-        />
         <nav className="gt-steps visual-cal-nav">
           {shown.map((s, i) => (
             <div key={s.id} className="visual-cal-nav-item">
@@ -2016,7 +2051,7 @@ export function VisualCalibrationView() {
                 {overlayBar}
               </div>
             )}
-            {overlayShown && stream && (
+            {overlayShown && anyPlaying && (
               <p className="visual-cal-hint">{hint}</p>
             )}
 
@@ -2068,39 +2103,39 @@ export function VisualCalibrationView() {
 
             {step.id === "camera" && (
               <div className="visual-cal-toolbar">
-                <select
-                  value={viewed ?? ""}
-                  onChange={(e) => choose(e.target.value)}
-                  disabled={!cameras.length}
-                  title="The camera shown; every photo is taken by all of them"
-                >
-                  {cameras.map((c) => (
-                    <option key={c} value={c}>
-                      camera {c.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-                <div
-                  className="view-tabs"
-                  title="Turn the image: auto reads the tower's up from the tiles; a turn overrides it"
-                >
-                  <button
-                    className={`view-tab ${manualRotation ? "" : "active"}`}
-                    onClick={() => rotate("auto")}
+                {cameras.map((c) => (
+                  <div
+                    key={c}
+                    className="view-tabs"
+                    title={`Turn camera ${c.toUpperCase()}'s image: auto reads the tower's up from the tiles; a turn overrides it`}
                   >
-                    auto
-                  </button>
-                  {ROTATIONS.map((r) => (
+                    <span className="view-tab visual-cal-cam-name">{c.toUpperCase()}</span>
                     <button
-                      key={r}
-                      className={`view-tab ${manualRotation && rotation === r ? "active" : ""}`}
-                      onClick={() => rotate(r)}
+                      className={`view-tab ${manualOf(c) ? "" : "active"}`}
+                      onClick={() => rotate(c, "auto")}
                     >
-                      {r}°
+                      auto
                     </button>
-                  ))}
-                </div>
-                {size && <span className="setup-card-hint">{size}</span>}
+                    {ROTATIONS.map((r) => (
+                      <button
+                        key={r}
+                        className={`view-tab ${manualOf(c) && rotationOf(c) === r ? "active" : ""}`}
+                        onClick={() => rotate(c, r)}
+                      >
+                        {r}°
+                      </button>
+                    ))}
+                  </div>
+                ))}
+                {anyPlaying && (
+                  <span className="setup-card-hint">
+                    {cameras
+                      .filter((c) => sizes[c])
+                      .map((c) => `${c.toUpperCase()} ${sizes[c][0]}×${sizes[c][1]}`)
+                      .join(" · ")}{" "}
+                    preview
+                  </span>
+                )}
               </div>
             )}
 

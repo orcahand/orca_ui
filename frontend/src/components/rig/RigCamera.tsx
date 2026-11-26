@@ -1,5 +1,5 @@
-// The rig camera on the dashboard (docs/rig-dashboard.md): the backend's preview (it owns the
-// cameras) turned like the visual-calibration page (270° by default, its camera choice), and on request the model
+// The rig camera on the dashboard (docs/rig-dashboard.md): the backend's live stream (it owns the
+// cameras) turned like the visual-calibration page turns that camera (270° by default), and on request the model
 // overlay: the hand at its live pose (study-corrected when the study map is on) and the
 // tower's tiles at the plate angle. Off by default; click to enlarge, Esc to close.
 
@@ -11,11 +11,12 @@ import { useRig } from '../../state/rigStore'
 import { visualApi, type ModelOverlay } from '../visual/api'
 import { drawTiles } from '../visual/drawTiles'
 import { usePageVisible } from '../common/usePageVisible'
-import { useBackendCamera } from '../visual/backendCamera'
+import { useCameraFeeds } from '../visual/backendCamera'
 import type { HandOverlay } from '../visual/handOverlay'
 
 const CAMERA_KEY = 'orca-ui.visual-calibration.camera'
-const ROTATION_KEY = 'orca-ui.visual-calibration.rotation'
+const ROTATIONS_KEY = 'orca-ui.visual-calibration.rotations' // per camera (VisualCalibrationView.tsx)
+const ROTATION_KEY = 'orca-ui.visual-calibration.rotation' // the single turn of before
 const ACCENT = '#22d3ee'
 const NO_LETTERS: Record<string, string> = {}
 
@@ -35,12 +36,10 @@ export function RigCamera() {
   const letters = info?.letters ?? NO_LETTERS
   const angle = useRig((s) => s.twinState?.angle ?? null)
   const joints = useAppStore((s) => s.handInfo?.joints)
-  const video = useRef<HTMLVideoElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [zoomed, setZoomed] = useState(false)
   const [model, setModel] = useState<ModelOverlay | null>(null)
   const hand = useRef<HandOverlay | null>(null)
-  const rotation = stored<number>(ROTATION_KEY, 270)
 
   useEffect(() => {
     if (!zoomed) return
@@ -52,13 +51,10 @@ export function RigCamera() {
   const pageVisible = usePageVisible()
   const saved = stored<string>(CAMERA_KEY, 'a')
   const shown = (info?.cameras ?? ['a']).includes(saved) ? saved : 'a'
-  const { stream, error } = useBackendCamera(camera ? shown : null, pageVisible)
-  useEffect(() => {
-    const v = video.current
-    if (!v) return
-    v.srcObject = stream
-    if (stream) void v.play().catch(() => undefined)
-  }, [stream])
+  const rotation = stored<Record<string, number>>(ROTATIONS_KEY, {})[shown] ?? stored<number>(ROTATION_KEY, 270)
+  const { feeds, errors } = useCameraFeeds(camera ? [shown] : [], pageVisible)
+  const feed = feeds[shown] ?? null
+  const error = errors[shown] ?? null
 
   // The overlay's model (lens, camera_from_plate, tiles) at the plate angle, refetched as it turns.
   const key = angle === null ? null : Math.round(angle * 2) / 2
@@ -92,16 +88,18 @@ export function RigCamera() {
   modelRef.current = model
   const lettersRef = useRef(letters)
   lettersRef.current = letters
+  // Drawn on each new frame (the hand follows its live pose at the stream's rate), never between.
   useEffect(() => {
-    if (!camera) return
+    if (!feed) return
     let raf = 0
     const draw = () => {
-      const v = video.current
+      raf = 0
+      const v = feed.frame
       const c = canvas.current
       const ctx = c?.getContext('2d')
-      if (v && c && ctx && v.videoWidth) {
-        const W = v.videoWidth
-        const H = v.videoHeight
+      if (v && c && ctx) {
+        const W = v.width
+        const H = v.height
         const side = rotation === 90 || rotation === 270
         const w = side ? H : W
         const h = side ? W : H
@@ -129,11 +127,17 @@ export function RigCamera() {
           drawTiles(ctx, m, W, H, a, w, h, px, { color: ACCENT, opacity: 0.9 }, lettersRef.current)
         }
       }
-      raf = requestAnimationFrame(draw)
     }
-    raf = requestAnimationFrame(draw)
-    return () => cancelAnimationFrame(raf)
-  }, [camera, overlay, rotation])
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(draw)
+    }
+    schedule()
+    const off = feed.listen(schedule)
+    return () => {
+      off()
+      cancelAnimationFrame(raf)
+    }
+  }, [feed, overlay, rotation, model, zoomed])
 
   if (!camera) return null
   const frame = (
@@ -149,9 +153,6 @@ export function RigCamera() {
   )
   // Enlarged, it portals to <body>: the dashboard's sticky column would trap its z-index.
   return (
-    <>
-      <video ref={video} muted playsInline style={{ display: 'none' }} />
-      {zoomed ? createPortal(frame, document.body) : frame}
-    </>
+    <>{zoomed ? createPortal(frame, document.body) : frame}</>
   )
 }

@@ -22,6 +22,9 @@ export interface Detected {
   orientation: Orientation | null;
 }
 
+/** The tiles the backend found in a camera's newest preview frame (frame: its number; null before the first). */
+export type LiveTiles = Detected & { frame: number | null; error?: string | null };
+
 export type Severity = "info" | "warning" | "error";
 
 /** One finding of a solve or of the rig state (visual_calibration/checks.py). */
@@ -589,8 +592,8 @@ export const visualApi = {
     call<Captured>(`/sessions/${id}/capture?stop=${stop}`, { method: "POST" }),
   cameraPreflight: (tiles: boolean) =>
     call<CameraPreflight>("/cameras/preflight", json({ tiles })),
-  detect: (image: Blob) =>
-    call<Detected>("/detect", { method: "POST", body: image }),
+  tiles: (camera: string) =>
+    call<LiveTiles>(`/cameras/${encodeURIComponent(camera)}/tiles`),
   solve: (id: string) =>
     call<Session>(`/sessions/${id}/solve`, { method: "POST" }),
   apply: (id: string) =>
@@ -659,9 +662,9 @@ export const visualApi = {
     ),
 };
 
-/** A camera's live view from the backend, a JPEG scaled to maxSide (the page never opens a camera). */
-export const cameraPreviewUrl = (camera: string, maxSide: number) =>
-  `${BASE}/cameras/${encodeURIComponent(camera)}/preview.jpg?max_side=${maxSide}`;
+/** A camera's live view from the backend, MJPEG (the page never opens a camera). */
+export const cameraStreamUrl = (camera: string) =>
+  `${BASE}/cameras/${encodeURIComponent(camera)}/stream.mjpg`;
 
 /** The hand run's newest photo from `camera`; `key` changes with the photo. */
 export const handRunPhotoUrl = (camera: string, key: string) =>
@@ -673,20 +676,17 @@ export const twinTileUrl = (name: string) =>
 export const twinFileUrl = (name: string) =>
   `${BASE}/twin/files/${encodeURIComponent(name)}`;
 
-/** The video's current frame (unrotated, as the camera sends it), scaled so its long side is at most maxSide. */
+/** A live frame (unrotated, as the camera sends it), scaled so its long side is at most maxSide. */
 export function grabFrame(
-  video: HTMLVideoElement,
+  frame: ImageBitmap,
   type: "image/png" | "image/jpeg",
   maxSide = Infinity,
 ): Promise<Blob> {
-  const scale = Math.min(
-    1,
-    maxSide / Math.max(video.videoWidth, video.videoHeight),
-  );
+  const scale = Math.min(1, maxSide / Math.max(frame.width, frame.height));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(video.videoWidth * scale);
-  canvas.height = Math.round(video.videoHeight * scale);
-  canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+  canvas.width = Math.round(frame.width * scale);
+  canvas.height = Math.round(frame.height * scale);
+  canvas.getContext("2d")!.drawImage(frame, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve, reject) =>
     canvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error("could not grab a frame"))),
