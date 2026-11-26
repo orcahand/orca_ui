@@ -69,7 +69,9 @@ class Connect(BaseModel):
 
 class Move(BaseModel):
     angle: float
-    hold: bool = False                             # a sweep's stop: the torque stays on (for HOLD_LEASE_S)
+    # True: the torque stays on at the angle, for HOLD_LEASE_S (a sweep's stop, a hand run's photo);
+    # False: off when it stops; None (not sent): turntable.yaml's motor.hold_after_move decides.
+    hold: bool | None = None
 
 
 class Home(BaseModel):
@@ -885,8 +887,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
+        """`hold` not sent: the turntable's own default (motor.hold_after_move). A held plate is
+        leased like a sweep's: the watchdog drops the torque once the moves stop coming."""
         settle = rig_config().stops.settle_s
-        lease(body.hold)
+        held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
+        lease(held)
         return motor(lambda t: t.move(body.angle, settle, hold=body.hold))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)

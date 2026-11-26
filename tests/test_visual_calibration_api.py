@@ -197,6 +197,44 @@ def test_the_turntable_torque_is_off_whenever_it_stops(tmp_path, monkeypatch):
     assert router.release_turntable() and not c.get(api).json()["torque"]                   # E-STOP
 
 
+def test_a_move_without_hold_leaves_it_to_turntable_yaml(tmp_path, monkeypatch):
+    """`hold` not sent: motor.hold_after_move decides (the request's default False used to win, so
+    the yaml never applied); sent, true or false wins either way. A hold the yaml asked for is leased
+    like a sweep's: the watchdog still drops it once the moves stop."""
+    import time
+
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration.rig_config import RigConfig
+    monkeypatch.setattr(vc, "HOLD_LEASE_S", 0.5)
+    api = "/api/visual-calibration/turntable"
+    load = RigConfig.load
+
+    def console(hold_after_move):
+        def holding(*a, **k):
+            r = load(*a, **k)
+            r.raw["turntable"]["motor"]["hold_after_move"] = hold_after_move
+            return r
+        monkeypatch.setattr(RigConfig, "load", holding)
+        c = client_for(tmp_path, mock=True)
+        c.post(f"{api}/connect", json={})
+        c.post(f"{api}/home", json={})
+        return c
+
+    c = console(False)                                                  # the rig's turntable.yaml
+    assert not c.post(f"{api}/move", json={"angle": 30}).json()["torque"]
+    assert c.post(f"{api}/move", json={"angle": 45, "hold": True}).json()["torque"]
+    assert not c.post(f"{api}/move", json={"angle": 50, "hold": False}).json()["torque"]
+    c = console(True)
+    assert c.post(f"{api}/move", json={"angle": 30}).json()["torque"]           # the yaml holds it
+    assert not c.post(f"{api}/move", json={"angle": 40, "hold": False}).json()["torque"]
+    assert c.post(f"{api}/move", json={"angle": 45}).json()["torque"]
+    time.sleep(2.5)                                                     # no next move: the lease ran out
+    assert not c.get(api).json()["torque"]
+    assert c.post(f"{api}/move", json={"angle": 60}).json()["torque"]
+    assert not c.post(f"{api}/torque-off").json()["torque"]
+
+
 def test_lookup_table_command(tmp_path, monkeypatch):
     import json
     import sys
