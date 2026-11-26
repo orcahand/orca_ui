@@ -417,7 +417,8 @@ export function RigScreen({
           : warned
             ? `${last!.warnings.join("; ")}. Check again with the tower on the plate, or calibrate the rig.`
             : `Calibrated ${when(status.calibrated_at)}. The next full calibration is due ${whenDay(status.due_at)}.`;
-  const calibrate = chainAvailable ? (
+  // Until /rig-chain has answered the one button is assumed (start() checks again).
+  const calibrate = chainAvailable !== false ? (
     <>
       Calibrate the rig <small>tower on the plate</small>
     </>
