@@ -786,10 +786,12 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/turntable/torque-off")
     def turntable_torque_off() -> dict:
-        """Torque off, still connected: the plate turns by hand and its angle is still read."""
+        """Torque off, still connected: the plate turns by hand and its angle is still read. While
+        the rig's one button runs, this stops it (its next move would turn the torque on again)."""
         def off(t):
             t.release()
             return t.state()
+        rig_run["chain"].stop("stopped (torque off)")
         table["hold_until"] = 0.0
         if "t" in table and table["t"].lock.locked():
             return table["t"].state().as_dict()        # a move is running: it ends with the torque off
@@ -1254,9 +1256,28 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         if g is not None and s.result() is not None and g["verdict"] == "block":
             raise HTTPException(409, "not saved: " + "; ".join(g["blocks"]))
         try:
-            return {"path": s.apply(), "gate": g}
+            return {**save_session(s), "gate": g}
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+    def save_session(s) -> dict:
+        """The session into the rig's calibration and, for one the rig's one button took (its photos
+        at tuned focus and exposure), those controls into the rig's rig.yaml first: the lens and the
+        focus go into force together. {path, camera_settings}."""
+        from visual_calibration.rig_config import save_rig_local_uvc
+        if s.result() is None:
+            raise ValueError("solve first")
+        controls, rig = s.meta.get("camera_controls"), s.rig
+        rig.own_file("calibration.yaml")           # both files' folder known before either is written
+        with lock:
+            settings = save_rig_local_uvc(rig, controls) if controls else None
+            try:
+                path = s.apply()
+            except Exception as e:
+                raise ValueError(f"the calibration was not saved ({type(e).__name__}: {e})"
+                                 + (f"; the session's camera controls were already written to {settings}"
+                                    if settings else "")) from e
+        return {"path": path, "camera_settings": settings}
 
     STUDY_URL = os.environ.get("ORCA_STUDY_URL", "http://127.0.0.1:5010")
 
@@ -1825,22 +1846,23 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise HTTPException(409, "this console has no hand to measure")
         stops = chain.stops()                      # a Stop or E-STOP from here on cancels this start
         hand_id = hand_to_measure()
-        if measure["run"].alive():
-            raise HTTPException(409, "a hand run is already running: stop it first")
-        rig_chain_idle()
-        manager = hand["service"].operation_manager
-        if manager is not None and manager.active():
-            raise HTTPException(409, "an operation is running: wait for it or stop it")
-        require_run_dependencies()                 # said now, not after the calibration
-        if "t" not in table:
-            turntable_connect(Connect(torque=False))
-        try:
-            return _plain(chain.start(hand_id, stops=stops))
-        except StartStopped as e:
-            run_safe_off()
-            raise HTTPException(409, f"{e}; hand and plate torque off") from e
-        except RuntimeError as e:
-            raise HTTPException(409, str(e)) from e
+        with rig_starting:                         # against the rig's one button starting meanwhile
+            if measure["run"].alive():
+                raise HTTPException(409, "a hand run is already running: stop it first")
+            rig_chain_idle()
+            manager = hand["service"].operation_manager
+            if manager is not None and manager.active():
+                raise HTTPException(409, "an operation is running: wait for it or stop it")
+            require_run_dependencies()             # said now, not after the calibration
+            if "t" not in table:
+                turntable_connect(Connect(torque=False))
+            try:
+                return _plain(chain.start(hand_id, stops=stops))
+            except StartStopped as e:
+                run_safe_off()
+                raise HTTPException(409, f"{e}; hand and plate torque off") from e
+            except RuntimeError as e:
+                raise HTTPException(409, str(e)) from e
 
     @router.post("/hand-chain/stop")
     def hand_chain_stop() -> dict:
@@ -1978,6 +2000,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             s = session.Session.create(sessions_dir(), kind)
         except HTTPException as e:
             raise StepFailed(str(e.detail)) from e
+        if table.get("staged_uvc"):                # its photos are taken at these: they go into force with it
+            s.meta["camera_controls"] = table["staged_uvc"]
+            s._save()
         chain.set_progress(phase="homing", stop=0, of=len(stops), angle=None, session=s.id)
         try:
             chain_motor(chain, lambda t: t.home(hold=True, abort=chain.stopped), "homing")
@@ -2014,25 +2039,21 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                                     for w in res.get("warnings") or [] if isinstance(w, dict)]})
 
     def rig_save_step(chain) -> dict:
-        """Save to rig through the gate: the rotation session applied (camera, axis, stops, lens and
-        tile poses), then the tuned focus and exposure into the rig's rig.yaml; blocked: nothing saved."""
+        """Save to rig through the gate: the tuned focus and exposure the sweeps were taken at into the
+        rig's rig.yaml, then the rotation session applied (camera, axis, stops, lens and tile poses);
+        blocked: nothing saved."""
         from orca_ui.hand.hand_chain import StepFailed
-        from visual_calibration.rig_config import RigConfigError, save_rig_local_uvc
         sid = (chain.result("rotation_sweep") or {}).get("session")
         s = open_session(sid)
         g = session_gate(s)
         if g["verdict"] == "block":
             raise StepFailed("not saved: " + "; ".join(g["blocks"]), {"gate": g, "session": sid})
         chain.check_stop()
-        staged = table.get("staged_uvc")
-        with lock:
-            try:
-                path = s.apply()
-                settings = save_rig_local_uvc(rig_config(), staged) if staged else None
-            except (ValueError, RigConfigError) as e:
-                raise StepFailed(f"not saved: {e}", {"gate": g, "session": sid}) from e
-        return _plain({"path": path, "gate": g, "session": sid, "camera_settings": settings,
-                       "camera_controls": staged})
+        try:
+            saved = save_session(s)
+        except (ValueError, OSError) as e:          # RigConfigError is a ValueError
+            raise StepFailed(f"not saved: {e}", {"gate": g, "session": sid}) from e
+        return _plain({**saved, "gate": g, "session": sid, "camera_controls": s.meta.get("camera_controls")})
 
     def rig_chain_stop(why: str, release: bool) -> None:
         """Stop / E-STOP: the plate's torque off now; the running step ends at its next move or photo."""
@@ -2055,7 +2076,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                         "Calibrate the rig again.",
         "rotation_sweep": "Check the tower sits fully down on the connector and nothing blocks the plate; then "
                           "Calibrate the rig again.",
-        "save": "Nothing was saved: the rig keeps its last calibration. Calibrate the rig again.",
+        "save": "The rig keeps its last calibration. Calibrate the rig again.",
     }
 
     def rig_folder_id() -> str | None:
@@ -2076,11 +2097,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 g = gate(open_session(sid).result(), "rotation")
             except HTTPException:
                 g = None
-        if status["state"] == "stopped":
+        if status["state"] == "stopped" and steps["save"]["state"] != "done":
             verdict = "stopped"
             nxt = (f"Stopped ({status.get('stopped')}) during {steps[failed]['label'] if failed else 'the steps'}: "
                    "plate torque off, nothing saved. Calibrate the rig again.")
-        elif status["state"] == "done":
+        elif status["state"] in ("done", "stopped"):         # stopped once saved: it is saved
             verdict = "saved_with_warning" if (g or {}).get("verdict") == "warn" else "saved"
             nxt = (f"Saved, with a warning: {'; '.join(g['warnings'])}. The rig is calibrated: mount the hand."
                    if verdict == "saved_with_warning" else "Saved: the rig is calibrated. Mount the hand.")

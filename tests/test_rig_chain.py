@@ -190,6 +190,20 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
     assert c.get(f"{VC}/sessions/{sid}").json()["gate"]["verdict"] == "ok", "the manual Save to rig sees the gate"
 
 
+def test_a_chain_session_saved_by_hand_brings_the_controls_its_photos_were_taken_at(rig):
+    """The lens and the focus it was solved at go into force together, also through Save to rig."""
+    c = rig.client
+    c.post(f"{RC}/start")
+    end = _end(c)
+    sid = end["steps"][3]["result"]["session"]
+    assert end["summary"]["verdict"] == "saved"
+    from visual_calibration.rig_config import RigConfig, save_rig_local_uvc
+    save_rig_local_uvc(RigConfig.load(), {"a": {"absolute_focus": 70}, "b": {"absolute_focus": 60}})   # since changed
+    r = c.post(f"{VC}/sessions/{sid}/apply").json()
+    assert r["gate"]["verdict"] == "ok" and r["camera_settings"].endswith("rig.yaml")
+    assert RigConfig.load().cameras["a"]["uvc"]["absolute_focus"] == 21, "the session's own, back with its lens"
+
+
 def test_a_fit_over_1_6_px_is_not_saved_and_the_tuned_controls_are_dropped(rig):
     rig.scene.noise = 1.6
     c = rig.client
@@ -253,6 +267,12 @@ def test_stop_ends_it_mid_sweep_torque_off_and_the_manual_rig_steps_wait_meanwhi
     assert end["state"] == "stopped" and end["stopped"] == "stopped" and end["failed_step"] == "light"
     assert end["summary"]["verdict"] == "stopped" and "torque off" in end["summary"]["next"]
     assert not rig.opened[-1].torque and _rig_files() == (None, None)
+    rig.cams.gate, rig.cams.in_stills = threading.Event(), threading.Event()
+    c.post(f"{RC}/start")
+    assert rig.cams.in_stills.wait(30)
+    c.post(f"{VC}/turntable/torque-off")                  # the operator letting the plate go: a stop
+    rig.cams.gate.set()
+    assert _end(c)["stopped"] == "stopped (torque off)"
 
 
 def test_a_sweep_holding_the_plate_refuses_it(rig):
