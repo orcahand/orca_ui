@@ -1,5 +1,5 @@
-// The rig camera on the dashboard (docs/rig-dashboard.md): the backend's live stream (it owns the
-// cameras) turned like the visual-calibration page turns that camera (270° by default), and on request the model
+// The rig camera on the dashboard (docs/rig-dashboard.md): camera A's live stream from the backend
+// (it owns the cameras) turned like the visual-calibration page turns it (270° by default), and on request the model
 // overlay: the hand at its live pose (study-corrected when the study map is on) and the
 // tower's tiles at the plate angle. Off by default; click to enlarge, Esc to close.
 
@@ -14,7 +14,6 @@ import { usePageVisible } from '../common/usePageVisible'
 import { useCameraFeeds } from '../visual/backendCamera'
 import type { HandOverlay } from '../visual/handOverlay'
 
-const CAMERA_KEY = 'orca-ui.visual-calibration.camera'
 const ROTATIONS_KEY = 'orca-ui.visual-calibration.rotations' // per camera (VisualCalibrationView.tsx)
 const ROTATION_KEY = 'orca-ui.visual-calibration.rotation' // the single turn of before
 const ACCENT = '#22d3ee'
@@ -49,8 +48,7 @@ export function RigCamera() {
   }, [zoomed])
 
   const pageVisible = usePageVisible()
-  const saved = stored<string>(CAMERA_KEY, 'a')
-  const shown = (info?.cameras ?? ['a']).includes(saved) ? saved : 'a'
+  const shown = 'a' // the back camera; both are on the visual-calibration page
   const rotation = stored<Record<string, number>>(ROTATIONS_KEY, {})[shown] ?? stored<number>(ROTATION_KEY, 270)
   const { feeds, errors } = useCameraFeeds(camera ? [shown] : [], pageVisible)
   const feed = feeds[shown] ?? null

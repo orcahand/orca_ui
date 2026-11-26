@@ -592,8 +592,8 @@ export const visualApi = {
     call<Captured>(`/sessions/${id}/capture?stop=${stop}`, { method: "POST" }),
   cameraPreflight: (tiles: boolean) =>
     call<CameraPreflight>("/cameras/preflight", json({ tiles })),
-  tiles: (camera: string) =>
-    call<LiveTiles>(`/cameras/${encodeURIComponent(camera)}/tiles`),
+  tiles: (cameras: string[]) =>
+    call<Record<string, LiveTiles>>(`/cameras/tiles?cameras=${encodeURIComponent(cameras.join(","))}`),
   solve: (id: string) =>
     call<Session>(`/sessions/${id}/solve`, { method: "POST" }),
   apply: (id: string) =>
@@ -662,9 +662,9 @@ export const visualApi = {
     ),
 };
 
-/** A camera's live view from the backend, MJPEG (the page never opens a camera). */
-export const cameraStreamUrl = (camera: string) =>
-  `${BASE}/cameras/${encodeURIComponent(camera)}/stream.mjpg`;
+/** The cameras' live views from the backend, MJPEG, every camera in one response (the page never opens a camera). */
+export const cameraStreamUrl = (cameras: string[]) =>
+  `${BASE}/cameras/stream.mjpg?cameras=${encodeURIComponent(cameras.join(","))}`;
 
 /** The hand run's newest photo from `camera`; `key` changes with the photo. */
 export const handRunPhotoUrl = (camera: string, key: string) =>

@@ -55,10 +55,10 @@ while the plate turns.
 
 ## 3. Camera on the dashboard
 
-Tick "camera": the backend's live stream of camera A, or of the camera last chosen on
-the visual-calibration page before it showed both (`/cameras/{cam}/stream.mjpg`, MJPEG;
-the backend owns both cameras, the page opens none), turned as that page turns it
-(270 by default), drawn on each new frame. Tick "overlay": the hand (live pose, study-corrected when the
+Tick "camera": the backend's live stream of camera A (`/cameras/stream.mjpg?cameras=a`,
+MJPEG, one connection; the backend owns both cameras, the page opens none; both are on
+the visual-calibration page), turned as that page turns it (270 by default), drawn on
+each new frame. Tick "overlay": the hand (live pose, study-corrected when the
 study map is on) and the tower tiles from `/overlay` for that camera, using
 `HandOverlay` and the tile drawing of the visual-calibration page. Both off by
 default. Placed under the 3D view, click to enlarge, Esc to close. A runner takes its

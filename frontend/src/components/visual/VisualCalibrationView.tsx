@@ -72,11 +72,10 @@ import { ControlSandbox } from "./ControlSandbox";
 import { latest } from "../../state/streamStore";
 
 // The image's turn per camera ({a: 270, b: 90}; the single turn of before as the default) and
-// whether it was chosen (else read from the tiles).
+// whether it was chosen (else read from the tiles; a camera starts on auto).
 const ROTATIONS_KEY = "orca-ui.visual-calibration.rotations"; // also read by the dashboard (RigCamera.tsx)
 const ROTATIONS_MANUAL_KEY = "orca-ui.visual-calibration.rotations-manual";
 const ROTATION_KEY = "orca-ui.visual-calibration.rotation";
-const ROTATION_MANUAL_KEY = "orca-ui.visual-calibration.rotation-manual";
 const STEP_KEY = "orca-ui.visual-calibration.wizard-step";
 const CONFIRMED_KEY = "orca-ui.visual-calibration.confirmed";
 const SAVED_KEY = "orca-ui.visual-calibration.saved-sessions";
@@ -776,15 +775,12 @@ export function VisualCalibrationView() {
   const [rotations, setRotations] = useState<Record<string, Rotation>>(() =>
     stored<Record<string, Rotation>>(ROTATIONS_KEY, {}),
   );
-  const [legacy] = useState(() => ({
-    rotation: stored<Rotation>(ROTATION_KEY, 270),
-    manual: stored<boolean>(ROTATION_MANUAL_KEY, false),
-  }));
+  const [legacyRotation] = useState(() => stored<Rotation>(ROTATION_KEY, 270));
   const [manualRotation, setManualRotation] = useState<Record<string, boolean>>(() =>
     stored<Record<string, boolean>>(ROTATIONS_MANUAL_KEY, {}),
   );
-  const rotationOf = (c: string): Rotation => rotations[c] ?? legacy.rotation;
-  const manualOf = (c: string): boolean => manualRotation[c] ?? legacy.manual;
+  const rotationOf = (c: string): Rotation => rotations[c] ?? legacyRotation;
+  const manualOf = (c: string): boolean => manualRotation[c] ?? false;
   const manualRef = useRef(manualOf);
   manualRef.current = manualOf;
   const setRotationOf = (c: string, r: Rotation) =>
@@ -894,15 +890,9 @@ export function VisualCalibrationView() {
     store(CHAIN_SEEN_KEY, chain?.started ?? null);
   };
 
-  // The live views are the backend's streams of every camera (it owns them), side by side, while a
+  // The live views are the backend's stream of every camera (it owns them), side by side, while a
   // step shows the cameras and the tab is visible; a photo is the backend's stills from all of them.
   const cameras = rig?.cameras ?? [];
-  const { feeds, sizes, errors } = useCameraFeeds(cameras, pageVisible && !!step.live);
-  const feedsRef = useRef(feeds);
-  feedsRef.current = feeds;
-  const playing = cameras.length > 0 && cameras.every((c) => !!sizes[c]);
-  const anyPlaying = cameras.some((c) => !!sizes[c]);
-  const camerasKey = cameras.join(",");
 
   const refreshSessions = useCallback(async () => {
     const all = await visualApi.sessions();
@@ -946,6 +936,13 @@ export function VisualCalibrationView() {
   }, [rig, session?.id, kind]);
 
   const showResults = !!session?.result && !sweep && !picked;
+  // One stream for both cameras, while they are on screen (a solve's results hide them).
+  const { feeds, sizes, errors } = useCameraFeeds(cameras, pageVisible && !!step.live && !showResults);
+  const feedsRef = useRef(feeds);
+  feedsRef.current = feeds;
+  const playing = cameras.length > 0 && cameras.every((c) => !!sizes[c]);
+  const anyPlaying = cameras.some((c) => !!sizes[c]);
+  const camerasKey = cameras.join(",");
   // The tiles the backend finds in each live view, only while the cameras are on screen; while a
   // photo or a sweep runs they wait (each camera's photo shows its own tiles then).
   const live = !!step.live && anyPlaying && !showResults;
@@ -1686,7 +1683,7 @@ export function VisualCalibrationView() {
         title: "Turn the plate to this stop by hand, then save a photo (Space)",
         onClick: capture,
         primary: !complete,
-        disabled: !playing,
+        disabled: !playing && !showResults, // the results hide the cameras: their stream is off
         key: "␣",
       });
     else {
@@ -1696,7 +1693,7 @@ export function VisualCalibrationView() {
           "Home the motor into the hard stop, then a photo at every stop (a new session)",
         onClick: () => void runSweep(),
         primary: !complete,
-        disabled: !playing || !rig,
+        disabled: (!playing && !showResults) || !rig,
       });
       if (picked && session)
         actions.push({
