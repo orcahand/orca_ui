@@ -3,9 +3,8 @@
 // --research-ui, and the boards on USB with their ports. Open shows the step's own page.
 
 import { useEffect, useRef, useState } from "react";
-import { api } from "../../api/rest";
-import type { BoardsInfo } from "../../api/types";
 import { useAppStore, useResearchUi } from "../../state/appStore";
+import { loadBoards, useBoards } from "../../state/boardsStore";
 import type { HandRun, RigInfo, RigStatus } from "./api";
 import { ASSEMBLER_STEPS, STEPS, type StepDef, type StepId } from "./instructions";
 import { calibratedToday, runNote, runOfKind } from "./MeasureJointRanges";
@@ -71,13 +70,13 @@ export function DebugDrawer({
   const research = useResearchUi();
   const hand = useAppStore((s) => s.handInfo?.hand ?? null);
   const handState = useAppStore((s) => s.status?.state ?? null);
-  const [boards, setBoards] = useState<BoardsInfo | null>(null);
+  const [boards] = useBoards();
   const [top, setTop] = useState(0); // under the header: its E-STOP stays in reach
   // Once per opening: the boards are a probe of the serial ports.
   useEffect(() => {
     if (!open) return;
     setTop(Math.max(0, document.querySelector("header")?.getBoundingClientRect().bottom ?? 0));
-    api.boards().then(setBoards, () => setBoards(null));
+    loadBoards().catch(() => undefined);
   }, [open]);
   const close = useRef(onClose);
   close.current = onClose;

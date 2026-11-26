@@ -1,10 +1,56 @@
-// The Rig & hands page's reads of the backend, each polled only while the page wants it.
+// The Rig & hands page's reads of the backend, each polled only while the page wants it, one
+// request at a time (poll.ts), with how many in a row went unanswered.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { visualApi, type RigChain, type RigStatus, type Turntable } from "./api";
+import { oneAtATime } from "./poll";
 
 const STATUS_MS = 60_000; // the due date passes while the page is open
 const CHAIN_MS = 2000;
+
+/** A poll's health: the requests in a row that failed, and when the last one answered (ms). */
+export interface PollHealth {
+  misses: number;
+  lastOk: number | null;
+}
+
+/** `fetch` every `ms` while `on`, never two at once; `onValue` gets each answer while `on`. */
+export function usePoll<T>(
+  fetch: () => Promise<T>,
+  { onValue, onError, ms, on }: { onValue: (v: T) => void; onError?: (e: Error) => void; ms: number; on: boolean },
+): { refresh: () => void; health: PollHealth } {
+  const fetchRef = useRef(fetch);
+  fetchRef.current = fetch;
+  const valueRef = useRef(onValue);
+  valueRef.current = onValue;
+  const errorRef = useRef(onError);
+  errorRef.current = onError;
+  const onRef = useRef(on);
+  onRef.current = on;
+  const [health, setHealth] = useState<PollHealth>({ misses: 0, lastOk: null });
+  const poller = useMemo(
+    () =>
+      oneAtATime(
+        () => fetchRef.current(),
+        (v: T) => {
+          setHealth({ misses: 0, lastOk: Date.now() });
+          if (onRef.current) valueRef.current(v); // an answer from after the page stopped wanting it is dropped
+        },
+        (e) => {
+          setHealth((h) => ({ ...h, misses: h.misses + 1 }));
+          errorRef.current?.(e as Error);
+        },
+      ),
+    [],
+  );
+  useEffect(() => {
+    if (!on) return;
+    poller.refresh();
+    const id = window.setInterval(poller.tick, ms);
+    return () => window.clearInterval(id);
+  }, [on, ms, poller]);
+  return { refresh: poller.refresh, health };
+}
 
 /** The rig's status (GET /rig-check) and its quick check (POST /rig-check). */
 export function useRigStatus() {
@@ -12,20 +58,15 @@ export function useRigStatus() {
   const [unread, setUnread] = useState<string | null>(null); // the status could not be read
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
-  const refresh = useCallback(() => {
-    visualApi.rigStatus().then(
-      (s) => {
-        setStatus(s);
-        setUnread(null);
-      },
-      (e: Error) => setUnread(e.message),
-    );
-  }, []);
-  useEffect(() => {
-    refresh();
-    const id = window.setInterval(refresh, STATUS_MS);
-    return () => window.clearInterval(id);
-  }, [refresh]);
+  const { refresh } = usePoll(visualApi.rigStatus, {
+    onValue: (s) => {
+      setStatus(s);
+      setUnread(null);
+    },
+    onError: (e) => setUnread(e.message),
+    ms: STATUS_MS,
+    on: true,
+  });
   const check = useCallback(() => {
     setChecking(true);
     setCheckError(null);
@@ -41,44 +82,35 @@ export function useRigStatus() {
   return { status, unread, refresh, check, checking, checkError };
 }
 
-/** The rig's one button. `available`: false while this console has none, null until known. */
-export function useRigChain(on: boolean): { chain: RigChain | null; available: boolean | null; refresh: () => void } {
+export interface RigChainRead {
+  chain: RigChain | null;
+  available: boolean | null; // false while this console has none, null until known
+  refresh: () => void;
+  health: PollHealth;
+}
+
+/** The rig's one button. */
+export function useRigChain(on: boolean): RigChainRead {
   const [chain, setChain] = useState<RigChain | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
-  const refresh = useCallback(() => {
-    visualApi.rigChain().then(
-      (c) => {
-        setChain(c);
-        setAvailable(c !== null);
-      },
-      () => undefined,
-    );
-  }, []);
   const running = !!chain && chain.state !== "idle" && !chain.ended;
-  useEffect(() => {
-    if (!on || available === false) return;
-    refresh();
-    const id = window.setInterval(refresh, running ? CHAIN_MS : 5 * CHAIN_MS);
-    return () => window.clearInterval(id);
-  }, [on, running, available, refresh]);
-  return { chain, available, refresh };
+  const { refresh, health } = usePoll(visualApi.rigChain, {
+    onValue: (c) => {
+      setChain(c);
+      setAvailable(c !== null);
+    },
+    ms: running ? CHAIN_MS : 5 * CHAIN_MS,
+    on: on && available !== false,
+  });
+  return { chain, available, refresh, health };
 }
 
 /** The plate's state every `ms` while `on` (its angle is read back with the torque off too). */
 export function useTurntable(on: boolean, ms = 1000): [Turntable | null, (t: Turntable) => void] {
   const [tt, setTt] = useState<Turntable | null>(null);
-  useEffect(() => {
-    if (!on) return;
-    let alive = true;
-    const read = () => visualApi.turntable().then((t) => alive && setTt(t), () => undefined);
-    read();
-    const id = window.setInterval(read, ms);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-      setTt(null); // a reading from before is no reading: the plate may have moved meanwhile
-    };
-  }, [on, ms]);
+  usePoll(visualApi.turntable, { onValue: setTt, ms, on });
+  // A reading from before is no reading: the plate may have moved meanwhile.
+  useEffect(() => () => setTt(null), [on, ms]);
   return [tt, setTt];
 }
 

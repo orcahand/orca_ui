@@ -21,6 +21,7 @@ import {
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
 import { savable, saveBlocks } from '../src/components/visual/solve.ts'
+import { oneAtATime } from '../src/components/visual/poll.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -173,4 +174,27 @@ test('the rig plate\'s dial: where the plate is, the stops done only during the 
   assert.deepEqual(rigDial(chain('light', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 0 })
   assert.deepEqual(rigDial(chain('camera_sweep', { stop: 3, of: 4, angle: 30 }), stops), { current: 2, done: 2 })
   assert.deepEqual(rigDial(chain('rotation_sweep', { stop: 2, of: 4, angle: null }), stops), { current: 1, done: 1 })
+})
+
+test('a poll never stacks: a tick is skipped while one is pending, an asked-for refresh runs after it', async () => {
+  const calls = []
+  const got = []
+  const fetch = () => new Promise((resolve, reject) => calls.push({ resolve, reject }))
+  const p = oneAtATime(fetch, (v) => got.push(v), (e) => got.push(`error ${e}`))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  p.tick()
+  p.tick()
+  p.tick()
+  assert.equal(calls.length, 1) // a slow backend: one request, not three
+  p.refresh() // asked for while one is pending: once that one ends
+  assert.equal(calls.length, 1)
+  calls[0].resolve('old')
+  await settle()
+  assert.equal(calls.length, 2)
+  calls[1].reject('down')
+  await settle()
+  assert.deepEqual(got, ['old', 'error down'])
+  assert.equal(p.pending(), false)
+  p.tick()
+  assert.equal(calls.length, 3)
 })

@@ -5,8 +5,9 @@
 
 import { useEffect, useState } from "react";
 import { api } from "../../api/rest";
-import type { BoardEntry, BoardsInfo, OperationSnapshot } from "../../api/types";
+import type { BoardEntry, OperationSnapshot } from "../../api/types";
 import { useAppStore } from "../../state/appStore";
+import { loadBoards, useBoards } from "../../state/boardsStore";
 import { isOperationActive } from "../../state/operationStore";
 import { visualApi, type ChainSummary, type ErrorStats, type HandChain, type HandRun, type RigInfo, type Turntable } from "./api";
 import type { StepId } from "./instructions";
@@ -117,7 +118,7 @@ export function HandPrepare({
   const handSide = useAppStore((s) => s.handInfo?.side ?? null);
   const missing = useRigMissing((s) => s.missing);
   const [ticks, setTicks] = useState<Partial<Record<PrepId, boolean>>>(() => stored(PREP_KEY, {}));
-  const [boards, setBoards] = useState<BoardsInfo | null>(null);
+  const [boards, setBoards] = useBoards();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +140,7 @@ export function HandPrepare({
   // The boards are probed when the hand settles (connected or gone), not on every step between.
   const settled = status?.state === "connected" || status?.state === "disconnected" ? status.state : null;
   useEffect(() => {
-    if (settled) api.boards().then(setBoards, () => setBoards(null));
+    if (settled) loadBoards().catch(() => undefined);
   }, [settled]);
   const candidates = boards?.available ? handBoards(boards.boards, rig?.rig_board.devices ?? []) : [];
   const pinned = status?.board_pinned ?? boards?.selected ?? null;
