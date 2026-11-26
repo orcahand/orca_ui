@@ -370,6 +370,41 @@ export interface HandRunStep {
   taken?: number;
 }
 
+/** How a hand run's fit residual moves while it runs (hand_study.run_hand.drift; warn only). */
+export interface RunDrift {
+  poses: number; // solved poses so far (suspect ones left out)
+  window: number; // poses in the baseline and in the rolling median
+  baseline_px: number | null; // median of the run's first `window` good poses
+  current_px: number | null; // median of its last `window`
+  ratio: number | null;
+  warning: string | null; // null while the thresholds are off (rig_check.THRESHOLDS_ON)
+}
+
+/** One quick rig check (visual_calibration.rig_check): the tower in one still per camera. */
+export interface RigCheck {
+  at: string;
+  target: string; // "tower"
+  calibrated_at?: string | null; // the calibration it was compared with
+  pair?: [string, string];
+  rotation_deg: number; // B-in-A rotation vs the calibration's
+  translation_mm: number; // B-in-A position vs the calibration's
+  reprojection_px: Record<string, number>; // per camera: its tiles from the other camera's tower pose
+  cameras?: Record<string, { corners: number; pnp_px: number; tiles?: string[] }>;
+  thresholds: "on" | "off";
+  warnings: string[];
+}
+
+/** The status line above the page (rig_check.status_line). */
+export interface RigStatus {
+  calibrated_at: string | null;
+  recalibrate_every_days: number;
+  due_at: string | null;
+  due: boolean; // past due_at, or never calibrated
+  last_check: RigCheck | null;
+  thresholds_on: boolean;
+  check?: RigCheck; // POST: the check just taken
+}
+
 /** The rig's hand run, as the console's child process and from its run folder. */
 export interface HandRun {
   // ended: it stopped without the night finishing (a dry run only lists its steps)
@@ -398,6 +433,7 @@ export interface HandRun {
     cut_short: string | null; // the step the night's deadline came before
     recorded: boolean; // this run's fit recorded the ranges
     check?: boolean; // the run is a camera check
+    drift?: RunDrift | null; // null before a pose is solved
   } | null;
 }
 
@@ -449,6 +485,7 @@ export interface HandRunResults {
     after: Record<string, ErrorStats | null>;
   } | null;
   outcome?: RunOutcome;
+  drift?: RunDrift | null;
 }
 
 /** The camera check after a measurement (run_hand.check_results): accuracy with the ranges in force. */
@@ -656,6 +693,8 @@ export const visualApi = {
     call<{ hand: string; latest: string | null; results: HandRunResults | null }>("/hand-run/results"),
   boardWriter: () => call<BoardWriter>("/board-write"),
   doctor: () => call<Doctor>("/doctor"),
+  rigStatus: () => call<RigStatus>("/rig-check"),
+  rigCheck: () => call<RigStatus>("/rig-check", { method: "POST" }),
   twinState: (angle?: number) =>
     call<TwinState>(
       `/twin/state${angle === undefined ? "" : `?angle=${angle}`}`,

@@ -64,6 +64,7 @@ import {
 } from "./MeasureJointRanges";
 import { Results } from "./Results";
 import { RigDoctor } from "./RigDoctor";
+import { RigStatusLine } from "./RigStatusLine";
 import { fitOf, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
@@ -1886,6 +1887,7 @@ export function VisualCalibrationView() {
     <>
       <SetupTabs />
       <section className="panel visual-cal">
+        <RigStatusLine run={handRun} />
         <nav className="gt-steps visual-cal-nav">
           {shown.map((s, i) => (
             <div key={s.id} className="visual-cal-nav-item">

@@ -24,6 +24,7 @@ import {
   type HandRun,
   type HandRunResults,
 } from "./api";
+import { driftText } from "./RigStatusLine";
 
 const POLL_MS = 2000;
 const SWAPPED = /swapped/i; // the camera check found camera A where B should be, or the other way round
@@ -228,6 +229,15 @@ export function MeasureRun({
                     : `failed: ${run.reason ?? "see the log"}`}
             {kind === "measure" && partly(run) && " The ranges were fitted before that, but not made the hand’s."}
           </p>
+          {p?.drift && (
+            <p
+              className={`visual-cal-note${p.drift.warning ? " warn" : ""}`}
+              title="The median fit residual of the run's solved poses: a camera or the mount moving shows here (warn only)"
+            >
+              {driftText(p.drift)}
+              {p.drift.warning ? ` · ${p.drift.warning}` : ""}
+            </p>
+          )}
           {total > 0 && (
             <div className="setup-progress" title={`${taken} of ${total} poses`}>
               <div className="setup-progress-fill" style={{ width: `${(taken / total) * 100}%` }} />
@@ -409,6 +419,12 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
           ? `Accuracy on the check (${acc.n} of ${acc.n_all} poses solved well), RMS / max: ${err(acc.before.all)}° before → ${err(acc.after.all)}° after.`
           : "No accuracy yet: the check’s photos were not solved."}
       </p>
+      {res.drift && (
+        <p className={`visual-cal-note${res.drift.warning ? " warn" : ""}`}>
+          Over the run: {driftText(res.drift)}
+          {res.drift.warning ? ` · ${res.drift.warning}` : ""}.
+        </p>
+      )}
       {handInfo?.hand && <HandDetails hand={handInfo.hand} />}
     </div>
   );
