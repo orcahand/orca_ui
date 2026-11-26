@@ -1266,13 +1266,16 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def board_held(hand_obj) -> dict:
         """What the hand's board held when last read (at connect, or the last write), never asked
-        again: the connected hand holds its port. Beside this computer's joint_ranges.yaml."""
+        again: the connected hand holds its port. Beside this computer's joint_ranges.yaml. `source`:
+        where that comes from (orca_core's board_store_source: "connect", "written", "copy" of
+        `copy_from`, "unreadable" at connect); None when nothing is known."""
         from orca_core import board_push, hand_store
         known = bool(getattr(hand_obj, "board_store_known", False))
+        source = (getattr(hand_obj, "board_store_source", None) if known else None) or {}
         on_board = getattr(hand_obj, "board_joint_ranges", None) if known else None
         doc = (hand_store.read_joint_ranges(hand_obj.hand_dir, hand_obj.config.joint_ids)
                if getattr(hand_obj, "hand_dir", None) else {}) or {}
-        return {"known": known,
+        return {"known": known, "source": source.get("source"), "copy_from": source.get("copy_from"),
                 "ranges_measured_at": (on_board or {}).get("measured_at"),
                 "ranges": sorted((on_board or {}).get("joint_roms") or {}),
                 "file_measured_at": doc.get("measured_at"), "file_ranges": sorted(doc.get("joint_roms") or {}),

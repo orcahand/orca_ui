@@ -440,8 +440,9 @@ def test_the_write_step_says_what_the_board_held_when_last_read(client, monkeypa
     monkeypatch.setattr(kind, "board_hand_id", property(lambda self: "ser-0001"))
     monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
     monkeypatch.setattr(board_push, "board_contents", lambda *a: pytest.fail("the board was asked"))
-    held = {"known": False, "ranges": None}
+    held = {"known": False, "ranges": None, "source": None}
     monkeypatch.setattr(kind, "board_store_known", property(lambda self: held["known"]), raising=False)
+    monkeypatch.setattr(kind, "board_store_source", property(lambda self: held["source"]), raising=False)
     monkeypatch.setattr(kind, "board_joint_ranges", property(lambda self: held["ranges"]), raising=False)
     successful_run(hand, {"index_mcp": [-12.0, 95.5]})
     board = client.get(f"{VC}/board-write").json()["board"]
@@ -454,3 +455,14 @@ def test_the_write_step_says_what_the_board_held_when_last_read(client, monkeypa
     assert board["ranges"] == ["wrist"] and board["newer_than_file"] is False
     held["ranges"]["measured_at"] = "2099-01-01T00:00:00+00:00"
     assert client.get(f"{VC}/board-write").json()["board"]["newer_than_file"] is True
+    # Where that is known from, for the line under the button: read at connect, the copy last read, unreadable.
+    assert (board["source"], board["copy_from"]) == (None, None)
+    for source in ({"source": "connect", "copy_from": None}, {"source": "written", "copy_from": None},
+                   {"source": "copy", "copy_from": "2026-11-20T09:30:00+01:00"},
+                   {"source": "unreadable", "copy_from": "2026-11-20T09:30:00+01:00"},
+                   {"source": "unreadable", "copy_from": None}):
+        held["source"] = source
+        board = client.get(f"{VC}/board-write").json()["board"]
+        assert (board["source"], board["copy_from"]) == (source["source"], source["copy_from"])
+    held["known"] = False
+    assert client.get(f"{VC}/board-write").json()["board"]["source"] is None
