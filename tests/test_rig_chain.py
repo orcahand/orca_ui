@@ -18,6 +18,7 @@ if not (EXPERIMENT / "visual_calibration" / "camera_tune.py").is_file():
     pytest.skip(f"no rig calibration with camera tuning at {EXPERIMENT}", allow_module_level=True)
 
 from tests.test_hand_run import SLEEPER, VC, _console, _wait_for  # noqa: E402
+from tests.conftest import TEST_RIG_BOARD  # noqa: E402
 from tests.test_visual_calibration_api import client_for  # noqa: E402
 
 RC = f"{VC}/rig-chain"
@@ -194,10 +195,12 @@ def _end(c, timeout=120.0) -> dict:
 
 
 def _rig_files():
+    """The rig's calibration.yaml and rig.yaml (None: not there, or only the tests' board pin)."""
     from visual_calibration.rig_config import RigConfig
     home = RigConfig.load().home
     read = lambda n: yaml.safe_load(open(f"{home}/{n}").read()) if __import__("os").path.exists(f"{home}/{n}") else None
-    return read("calibration.yaml"), read("rig.yaml")
+    local = read("rig.yaml")
+    return read("calibration.yaml"), None if local == {"turntable": {"board": {"usb_serial": TEST_RIG_BOARD}}} else local
 
 
 def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(rig):
@@ -317,8 +320,12 @@ def test_a_save_goes_into_the_connected_rig_s_folder_when_this_computer_has_seve
     """Two rig folders here: the connected rig (found by its board's USB serial) is the one the
     start checked, and the one the save writes, not the one the session's name would pick."""
     import types
-    from visual_calibration import rig_home, turntable
+    from visual_calibration import rig_config, rig_home, turntable
     root = rig_home.rigs_root()
+    read_tracked = rig_config._read_tracked                # a checkout that pins a board: the rig before the
+                                                           # connect (several rigs here, the tracked file pins none)
+    monkeypatch.setattr(rig_config, "_read_tracked", lambda path: {**(raw := read_tracked(path)), "turntable": {
+        **raw["turntable"], "board": {**raw["turntable"]["board"], "usb_serial": "PINNEDBOARD0001"}}})
     for rid, serial in (("rig-1", "SER1"), ("rig-2", "SER2")):
         (root / rid).mkdir(parents=True)
         (root / rid / "rig.yaml").write_text(f"id: {rid}\nusb_serial: {serial}\n")

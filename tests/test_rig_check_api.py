@@ -135,10 +135,11 @@ def test_no_plate_move_or_hand_run_while_the_check_takes_its_photos(console):
 
 def test_no_photos_when_the_check_could_not_be_kept(console, monkeypatch):
     c, cams, seen = console
+    from visual_calibration import rig_home
     from visual_calibration.rig_config import RigConfig, RigConfigError
 
     def no_id(self, name):
-        raise RigConfigError("the rig has no id: pin its board's usb_serial in turntable.yaml, or connect the rig")
+        raise RigConfigError(rig_home.no_id_message())
     monkeypatch.setattr(RigConfig, "own_file", no_id)
     r = c.post(API)
     assert r.status_code == 409 and "no id" in r.json()["detail"] and cams.calls == []
