@@ -238,15 +238,54 @@ _rig_yaml_cache: dict = {}
 
 
 def rig_yaml() -> list[dict]:
-    """The rig's turntable.yaml section and its motor calibration (cached 30 s): the rig board's pins."""
+    """The rig boards' pins (cached 30 s), each a section with `board.usb_serial` as
+    rig_detect.rig_serials reads them: the rig's turntable.yaml section, its motor calibration, and
+    the board each rig folder's rig.yaml records (rig_home.board_serials: a rig-ID board's own, there
+    before its first motor calibration). When the rig config does not load, its last pins stay, so a
+    known rig board is never taken for a hand because of it."""
     now = time.monotonic()
     if now - _rig_yaml_cache.get("t", -1e9) > 30.0:
         _experiment_on_path()
         from orca_core.utils.utils import read_yaml
         from visual_calibration.rig_config import RigConfig
-        r = RigConfig.load()
-        _rig_yaml_cache.update(t=now, v=[r.raw["turntable"], read_yaml(r.turntable_calibration_path) or {}])
+        try:
+            r = RigConfig.load()
+            pinned = [r.raw["turntable"], read_yaml(r.turntable_calibration_path) or {}]
+        except ImportError:                                            # no rig code: boards._rig_yaml's []
+            raise
+        except Exception as e:
+            pinned = _rig_yaml_cache.get("pinned", [])
+            if _rig_yaml_cache.get("error") != str(e):
+                logger.warning("the rig config does not load (%s): the rig boards' last known pins stay", e)
+            _rig_yaml_cache["error"] = str(e)
+        else:
+            _rig_yaml_cache["error"] = None
+        folders = [{"board": {"usb_serial": s}} for s in sorted(_rig_folder_serials())]
+        _rig_yaml_cache.update(t=now, pinned=pinned, v=[*pinned, *folders])
     return _rig_yaml_cache["v"]
+
+
+def _rig_folder_serials() -> set[str]:
+    """Every rig board's USB serial the rig folders' rig.yaml files record (one that does not read is
+    left out here; rig_home says why when the rig is looked up by it)."""
+    from orca_core.utils.utils import read_yaml
+    from visual_calibration import rig_home
+    out: set[str] = set()
+    if not hasattr(rig_home, "board_serials"):                       # an experiment before rig IDs
+        return out
+    for path in sorted(rig_home.rigs_root().glob(f"*/{rig_home.RIG_FILE}")):
+        try:
+            doc = read_yaml(path) or {}
+        except Exception:
+            continue
+        if isinstance(doc, dict):
+            out |= rig_home.board_serials(doc)
+    return out
+
+
+def forget_rig_pins() -> None:
+    """Read the rig boards' pins again on the next rig_yaml() (a rig folder just recorded its board)."""
+    _rig_yaml_cache["t"] = -1e9
 
 
 def _plain(x):
@@ -643,6 +682,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         conflict = getattr(rig_home, "RigConflictError", ())     # () catches nothing: an older experiment
         try:
             table["rig_id"] = rig_home.remember(usb_serial, identity) if usb_serial else None
+            forget_rig_pins()                      # remember may have recorded the board in its rig.yaml
         except rig_home.RigIdError:
             table["rig_id"] = None
         except conflict as e:
