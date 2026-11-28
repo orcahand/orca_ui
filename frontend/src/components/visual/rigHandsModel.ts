@@ -308,11 +308,22 @@ export function handStation({
 export type PrepId = "parked" | "tower" | "mount" | "cables" | "connected";
 export const PREP: PrepId[] = ["parked", "tower", "mount", "cables", "connected"];
 export const MANUAL: PrepId[] = ["tower", "mount", "cables"];
+/** Each step's name on the list, short. */
+export const PREP_NAME: Record<PrepId, string> = {
+  parked: "Park the plate",
+  tower: "The tower is off",
+  mount: "Mount the hand",
+  cables: "Leave slack in the cables",
+  connected: "Connect the hand",
+};
 
-/** The assembler's ticks on the hand's list, and when the first of them was made (ms). */
+/** The assembler's ticks on the hand's list, and when the first of them was made (ms). `held`:
+ * Park was reopened by hand, so the console does not tick it again until it has seen the plate
+ * away from the swap angle (or Park is pressed). */
 export interface Prep {
   since: number | null;
   ticks: Partial<Record<PrepId, boolean>>;
+  held?: boolean;
 }
 
 export const NO_PREP: Prep = { since: null, ticks: {} };
@@ -321,13 +332,69 @@ export const NO_PREP: Prep = { since: null, ticks: {} };
 export function prepOf(saved: unknown): Prep {
   const p = saved as Partial<Prep> | null;
   return p && typeof p === "object" && typeof p.since === "number" && p.ticks && typeof p.ticks === "object"
-    ? { since: p.since, ticks: p.ticks }
+    ? { since: p.since, ticks: p.ticks, ...(p.held === true ? { held: true } : {}) }
     : NO_PREP;
 }
 
-/** The list with one more tick (the first one dates it). */
+/** The list with one more tick (the first one dates it). Ticking Park ends a hold on it. */
 export function prepTick(p: Prep, id: PrepId, on: boolean, now = Date.now()): Prep {
-  return { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
+  const next: Prep = { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
+  if (p.held && !(id === "parked" && on)) next.held = true;
+  return next;
+}
+
+/** What each tick rests on: redoing one reopens the ticks that rest on it. The hand goes on the
+ * parked plate with the tower off, and the cables are checked with the hand on. (The tower stays
+ * off when the plate moves, so redoing Park keeps it.) */
+export const PREP_AFTER: Record<PrepId, PrepId[]> = {
+  parked: ["mount", "cables"],
+  tower: ["mount", "cables"],
+  mount: ["cables"],
+  cables: [],
+  connected: [],
+};
+
+/** The ticks one redo takes back: the step and what rests on it. */
+export function redoes(id: PrepId): PrepId[] {
+  return [id, ...PREP_AFTER[id]];
+}
+
+/** The list with a done step reopened: it and every tick resting on it untick. A reopened Park
+ * is held, so the console's own Park rule doesn't tick it straight back while the plate still
+ * reads parked. The list keeps its date. */
+export function prepRedo(p: Prep, id: PrepId): Prep {
+  const ticks = { ...p.ticks };
+  for (const r of redoes(id)) delete ticks[r];
+  const next: Prep = { since: p.since, ticks };
+  if (id === "parked" || p.held) next.held = true;
+  return next;
+}
+
+/** The plate as Park's rule reads it: parked (at the swap angle, torque off), away (clearly off
+ * the swap angle: twice the tolerance, so the read-back's jitter at the edge never counts), or
+ * neither (not connected, no angle, torqued, or in between). */
+export type PlateAt = "parked" | "away" | "unknown";
+export function plateAt(
+  t: { connected?: boolean; torque?: boolean; angle?: number | null } | null | undefined,
+  swap: number,
+  tolerance = 2,
+): PlateAt {
+  if (!t?.connected || t.angle === null || t.angle === undefined) return "unknown";
+  if (!t.torque && parkedAt(t.angle, swap, tolerance)) return "parked";
+  return Math.abs(t.angle - swap) > 2 * tolerance ? "away" : "unknown";
+}
+
+/** Park's own rule: the plate read parked ticks it, unless the assembler reopened it and the
+ * plate has not been seen away since. The tick never drops by itself (the plate turns while the
+ * hand goes on and while the cables are checked): Redo takes it back. Returns `p` itself when
+ * nothing changes. */
+export function prepAuto(p: Prep, plate: PlateAt, now = Date.now()): Prep {
+  if (p.held && plate === "away") {
+    const next: Prep = { since: p.since, ticks: p.ticks };
+    return next;
+  }
+  if (!p.held && plate === "parked" && !p.ticks.parked) return prepTick(p, "parked", true, now);
+  return p;
 }
 
 /** The last time the tower went on the plate, as far as the backend says (ms): the rig
@@ -352,10 +419,41 @@ export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
   return PREP.filter((p) => !done[p]);
 }
 
-/** The boards that may be the hand: identified hand boards, never the turntable's. */
-export function handBoards(boards: BoardEntry[], rigDevices: string[]): BoardEntry[] {
+/** The boards that may be the hand, one per board: never the turntable's, and a board's two CDC
+ * ports one candidate. /api/boards can list one board twice: the port this console's session
+ * holds (rebuilt from the session) and the board's other CDC (probed, free). They are grouped by
+ * the board's MCU id, else by its hand serial; a port with neither stands alone. The candidate's
+ * `device` is the port to pin: the pinned one if it is in the group, else the one the session
+ * holds (its motor port), else a free one; /board/select widens from any port to its mate. */
+export function handBoards(boards: BoardEntry[], rigDevices: string[], pinned: string | null = null): BoardEntry[] {
   const rig = new Set(rigDevices);
-  return boards.filter((b) => b.kind === "oh_board" && !rig.has(b.device) && !b.ports.some((p) => rig.has(p)));
+  const hands = boards.filter(
+    (b) => b.kind === "oh_board" && b.role !== "rig" && !rig.has(b.device) && !b.ports.some((p) => rig.has(p)),
+  );
+  const groups = new Map<string, BoardEntry[]>();
+  for (const b of hands) {
+    const key = b.board_id ? `id:${b.board_id}` : b.serial ? `serial:${b.serial}` : `port:${b.device}`;
+    groups.set(key, [...(groups.get(key) ?? []), b]);
+  }
+  return [...groups.values()].map((g) => {
+    if (g.length === 1) return g[0];
+    const main =
+      g.find((b) => !!pinned && (b.device === pinned || b.ports.includes(pinned))) ??
+      g.find((b) => b.held_by_console) ??
+      g.find((b) => !b.busy) ??
+      g[0];
+    const held = g.some((b) => b.held_by_console);
+    return {
+      ...main,
+      side: main.side ?? g.find((b) => b.side)?.side ?? null,
+      hand_id: main.hand_id ?? g.find((b) => b.hand_id)?.hand_id ?? null,
+      serial: main.serial ?? g.find((b) => b.serial)?.serial ?? null,
+      model_name: main.model_name ?? g.find((b) => b.model_name)?.model_name ?? null,
+      ports: [...new Set(g.flatMap((b) => b.ports))].sort(),
+      held_by_console: held,
+      busy: !held && g.every((b) => b.busy),
+    };
+  });
 }
 
 /** Whether the plate is parked for the swap: its angle read back at the swap angle. */

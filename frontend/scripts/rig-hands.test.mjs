@@ -30,9 +30,13 @@ import {
   mmss,
   opensOn,
   parkedAt,
+  plateAt,
+  PREP_AFTER,
+  prepAuto,
   plateEstopNote,
   prepLeft,
   prepOf,
+  prepRedo,
   prepStale,
   prepTick,
   quarterTurn,
@@ -48,6 +52,7 @@ import {
 } from '../src/components/visual/rigHandsModel.ts'
 import { saveBlocks } from '../src/components/visual/solve.ts'
 import { oneAtATime, sharedRead } from '../src/components/visual/poll.ts'
+import { overlayHidden, overlayPose, overlayShownIn } from '../src/components/visual/overlayView.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -475,4 +480,121 @@ test('the live camera canvas is laid over its tile and letterboxed, so its pixel
   assert.match(view, /max-height:\s*\d+vh/)
   const tsx = readFileSync(new URL('../src/components/visual/LiveCameras.tsx', import.meta.url), 'utf8')
   assert.match(tsx, /aspectRatio: cameraTileAspect\(/)
+})
+
+test('a done step reopens: it and the ticks resting on it untick, the list keeps its date', () => {
+  const t0 = Date.parse('2026-11-28T10:00:00')
+  let p = prepTick(prepOf(null), 'parked', true, t0)
+  for (const id of ['tower', 'mount', 'cables']) p = prepTick(p, id, true, t0 + 1000)
+  // The plate moved before the hand went on: Park again, the tower stays off.
+  const r = prepRedo(p, 'parked')
+  assert.deepEqual(r.ticks, { tower: true })
+  assert.equal(r.since, t0)
+  assert.equal(r.held, true)
+  assert.deepEqual(prepRedo(p, 'tower').ticks, { parked: true })
+  assert.deepEqual(prepRedo(p, 'mount').ticks, { parked: true, tower: true })
+  assert.deepEqual(prepRedo(p, 'cables').ticks, { parked: true, tower: true, mount: true })
+  assert.equal(prepRedo(p, 'mount').held, undefined) // only Park is held
+  assert.deepEqual(prepLeft({ ...prepRedo(p, 'mount').ticks, connected: true }), ['mount', 'cables'])
+  // Every step a redo reaches comes later on the list.
+  for (const [id, after] of Object.entries(PREP_AFTER))
+    for (const a of after) assert.ok(['parked', 'tower', 'mount', 'cables', 'connected'].indexOf(a) > ['parked', 'tower', 'mount', 'cables', 'connected'].indexOf(id))
+  // The hold is kept by the browser, and an older list without it reads as not held.
+  assert.equal(prepOf(JSON.parse(JSON.stringify(r))).held, true)
+  assert.equal(prepOf({ since: t0, ticks: {} }).held, undefined)
+})
+
+test('a reopened Park stays open while the plate still reads parked, until it is seen away or Park is pressed', () => {
+  const t = (angle, torque = false, connected = true) => ({ connected, torque, angle })
+  assert.equal(plateAt(t(180.5), 180), 'parked')
+  assert.equal(plateAt(t(180.5, true), 180), 'unknown') // torqued: not let go
+  assert.equal(plateAt(t(177), 180), 'unknown') // between the tolerance and twice it: jitter, not away
+  assert.equal(plateAt(t(176), 180), 'unknown')
+  assert.equal(plateAt(t(175.9), 180), 'away')
+  assert.equal(plateAt(t(null), 180), 'unknown')
+  assert.equal(plateAt(t(180, false, false), 180), 'unknown')
+
+  const t0 = Date.parse('2026-11-28T10:00:00')
+  const fresh = prepOf(null)
+  const ticked = prepAuto(fresh, 'parked', t0)
+  assert.equal(ticked.ticks.parked, true) // the console ticks it
+  assert.equal(prepAuto(ticked, 'parked'), ticked) // nothing to do: the same list
+  // The tick never drops by itself: the plate turns while the hand goes on (176°) and for the cables.
+  assert.equal(prepAuto(ticked, 'away'), ticked)
+  // Reopened at the park: the rule doesn't tick it straight back.
+  const reopened = prepRedo(ticked, 'parked')
+  assert.equal(prepAuto(reopened, 'parked'), reopened)
+  assert.equal(prepAuto(reopened, 'unknown'), reopened)
+  // Seen away, then back: ticked again.
+  const away = prepAuto(reopened, 'away')
+  assert.equal(away.held, undefined)
+  assert.equal(away.ticks.parked, undefined)
+  assert.equal(prepAuto(away, 'parked').ticks.parked, true)
+  // Or Park pressed (or It is parked): ticked, the hold ends.
+  const pressed = prepTick(reopened, 'parked', true)
+  assert.equal(pressed.ticks.parked, true)
+  assert.equal(pressed.held, undefined)
+  // Another tick while held keeps the hold.
+  assert.equal(prepTick(reopened, 'tower', true).held, true)
+})
+
+test('one board is one candidate: its two CDC ports, the held one pinned', () => {
+  const b = (device, over = {}) => ({ device, ports: [device], kind: 'oh_board', side: 'right', hand_id: 'ser-6653', serial: 'ser-6653', board_id: '4CF3086AAA2B2B62', model_name: 'orcahand-right', busy: false, held_by_console: false, ...over })
+  const rig = ['/dev/cu.usbmodem1101', '/dev/cu.usbmodem1103']
+  // As /api/boards listed it on 28 Nov: the rig's two ports, the session's port, the board's other CDC.
+  const live = [
+    b('/dev/cu.usbmodem1101', { hand_id: null, serial: null, board_id: null, side: null, busy: true, role: 'rig' }),
+    b('/dev/cu.usbmodem1103', { hand_id: 'rig-2', serial: 'rig-2', board_id: '2F3893D7AA2D2D00', role: 'rig' }),
+    b('/dev/cu.usbmodem3101', { held_by_console: true }),
+    b('/dev/cu.usbmodem3103', { role: 'hand' }),
+  ]
+  const one = handBoards(live, rig)
+  assert.equal(one.length, 1)
+  assert.equal(one[0].device, '/dev/cu.usbmodem3101') // the port the session holds
+  assert.deepEqual(one[0].ports, ['/dev/cu.usbmodem3101', '/dev/cu.usbmodem3103'])
+  assert.equal(one[0].held_by_console, true)
+  assert.equal(one[0].busy, false)
+  // Not held: the pinned port, else a free one.
+  const free = [b('/dev/cu.usbmodem3101', { busy: true }), b('/dev/cu.usbmodem3103')]
+  assert.equal(handBoards(free, [])[0].device, '/dev/cu.usbmodem3103')
+  assert.equal(handBoards(free, [], '/dev/cu.usbmodem3101')[0].device, '/dev/cu.usbmodem3101')
+  // A rig board is never offered, even off the rig's own device list.
+  assert.deepEqual(handBoards(live, []).map((x) => x.device), ['/dev/cu.usbmodem3101'])
+
+  // Two boards are two candidates, even with one hand serial (two MCU ids).
+  const two = handBoards([b('/dev/cu.usbmodem3101'), b('/dev/cu.usbmodem5101', { board_id: 'AAAA', serial: 'ser-7000', hand_id: 'ser-7000' }), b('/dev/cu.usbmodem5103', { board_id: 'BBBB' })], [])
+  assert.deepEqual(two.map((x) => x.device), ['/dev/cu.usbmodem3101', '/dev/cu.usbmodem5101', '/dev/cu.usbmodem5103'])
+
+  // No MCU id: grouped by the hand serial; an unprovisioned port with neither stands alone.
+  const noId = handBoards([
+    b('/dev/cu.usbmodem3101', { board_id: null, held_by_console: true }),
+    b('/dev/cu.usbmodem3103', { board_id: null }),
+    b('/dev/cu.usbmodem7101', { board_id: null, serial: null, hand_id: null }),
+    b('/dev/cu.usbmodem7103', { board_id: null, serial: null, hand_id: null }),
+  ], [])
+  assert.deepEqual(noId.map((x) => [x.device, x.ports.length]), [['/dev/cu.usbmodem3101', 2], ['/dev/cu.usbmodem7101', 1], ['/dev/cu.usbmodem7103', 1]])
+})
+
+test('the overlay switched on says what hides it, and switching it on shows it', () => {
+  const view = (mode, hand = 1, tiles = 1) => ({ mode, fade: 0, layers: { hand: { color: '#fff', opacity: hand }, tiles: { color: '#fff', opacity: tiles } } })
+  assert.equal(overlayHidden(view('overlay'), 'hand'), null)
+  assert.match(overlayHidden(view('camera'), 'hand'), /camera/)
+  assert.match(overlayHidden(view('seg'), 'hand'), /segmentation/)
+  assert.equal(overlayHidden(view('seg-model'), 'hand', true), null) // the pose step's own segmentation
+  assert.match(overlayHidden(view('overlay', 0), 'hand'), /hand layer/)
+  assert.equal(overlayHidden(view('overlay', 0), 'tiles'), null)
+  const shown = overlayShownIn(view('camera', 0), 'hand')
+  assert.equal(shown.mode, 'overlay')
+  assert.equal(shown.layers.hand.opacity, 1)
+  assert.equal(shown.fade, 0)
+  assert.equal(overlayHidden(shown, 'hand'), null)
+  assert.equal(overlayShownIn(view('camera', 0.4), 'hand').layers.hand.opacity, 0.4) // a chosen fade stays
+})
+
+test('a hand without a motor calibration is drawn open; a calibrated one follows its joints', () => {
+  const joints = [{ id: 'wrist' }, { id: 'index_mcp' }]
+  assert.deepEqual(overlayPose(false, joints), { wrist: 0, index_mcp: 0 })
+  assert.equal(overlayPose(true, joints), null)
+  assert.equal(overlayPose(null, joints), null) // no motor session: nothing to say, the stream
+  assert.equal(overlayPose(false, undefined), null)
 })

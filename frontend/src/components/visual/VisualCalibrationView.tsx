@@ -18,6 +18,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -70,6 +71,7 @@ import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
 import { StopDial } from "./StopDial";
 import { chainBusy, plateEstopNote } from "./rigHandsModel";
+import { overlayHidden, overlayPose, overlayShownIn } from "./overlayView";
 import { ControlSandbox } from "./ControlSandbox";
 import { latest } from "../../state/streamStore";
 
@@ -137,6 +139,7 @@ type Layers = {
   model: ModelOverlay | null;
   tiles: boolean;
   hand: HandOverlay | null;
+  handPose?: Record<string, number> | null; // the joints the hand is drawn at; null: its live stream
   letters: Record<string, string>;
   fit?: LiveFit | null; // the camera-only pose estimate
   estimate?: HandOverlay | null; // the URDF at the estimate (pose + mount)
@@ -553,7 +556,7 @@ function CameraView({
     if (model && urdfShown && estimate && target)
       drawHand(estimate, model, style.estimate, target.pose, target.mount);
     if (model && showOverlay) {
-      if (hand && !target) drawHand(hand, model, style.hand, null, null);
+      if (hand && !target) drawHand(hand, model, style.hand, layers.handPose ?? null, null);
       if (tiles && style.tiles.opacity > 0)
         drawTiles(ctx, model, W, H, a, w, h, px, style.tiles, letters);
     }
@@ -639,6 +642,7 @@ function CameraView({
     layers.model,
     layers.tiles,
     layers.hand,
+    layers.handPose,
     layers.letters,
     layers.fit,
     layers.estimate,
@@ -1063,6 +1067,9 @@ export function VisualCalibrationView({
 
   // The hand model loads once, the first time it is wanted, and stays for the page's life.
   const joints = handInfo?.joints;
+  // A hand with no motor calibration yet (a fresh one, on Mount the hand) is drawn open.
+  const motorsCalibrated = handInfo?.calibration?.motors;
+  const handPose = useMemo(() => overlayPose(motorsCalibrated, joints), [motorsCalibrated, joints]);
   const wantHand = handShown && !hand;
   useEffect(() => {
     if (!wantHand) return;
@@ -1772,6 +1779,7 @@ export function VisualCalibrationView({
       model: overlayShown ? (models[c] ?? null) : null,
       tiles: tilesShown,
       hand: handShown && step.id !== "hand-pose" ? hand : null,
+      handPose: handShown ? handPose : null,
       letters: rig?.letters ?? NO_LETTERS,
       fit: fitHere && step.id === "hand-pose" ? fit : null,
       estimate:
@@ -1824,7 +1832,10 @@ export function VisualCalibrationView({
       ? "Lines sit on the tiles when the rig is right. A whole side off before calibrating: the object sits another way round (the calibration finds it). All off by the same amount: the camera mount setting."
       : "Tower and forearm sit on the hand when the rig is right; the fingers follow the joint angles. All off by the same amount: the camera mount setting.") +
     (shownModels.length && !calibrated ? " Before 1a and 1b, a few mm is normal." : "");
-  const overlayBar = step.live && !showResults && anyPlaying && (
+  // What the overlay draws here, and whether the camera views' own View panel hides it.
+  const overlayLayer = step.phase === "rig" && !(step.id === "mount" && mountHand) ? "tiles" : "hand";
+  const hiddenBy = overlayShown ? overlayHidden(view, overlayLayer, step.id === "hand-pose") : null;
+  const overlayBar = step.live && !showResults && (
     <div className="visual-cal-overlay">
       <div className="toolbar">
         <label
@@ -1834,7 +1845,11 @@ export function VisualCalibrationView({
           <input
             type="checkbox"
             checked={overlayOn[step.id] ?? !!step.overlay}
-            onChange={(e) => toggleOverlay(e.target.checked)}
+            onChange={(e) => {
+              toggleOverlay(e.target.checked);
+              // Switched on, it shows: a View set to the camera only goes back to camera + overlay.
+              if (e.target.checked && overlayHidden(view, overlayLayer, step.id === "hand-pose")) setView(overlayShownIn(view, overlayLayer));
+            }}
           />
           overlay
         </label>
@@ -1853,7 +1868,20 @@ export function VisualCalibrationView({
           </label>
         )}
       </div>
-      {overlayShown && (
+      {!anyPlaying && (
+        <span className="visual-cal-overlay-source">
+          {cameras.length ? "waiting for the cameras’ image: the overlay is drawn on it" : "no camera: nothing to draw on"}
+        </span>
+      )}
+      {anyPlaying && hiddenBy && (
+        <span className="visual-cal-overlay-source warn">
+          Overlay on, but hidden: {hiddenBy}.{" "}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setView(overlayShownIn(view, overlayLayer))}>
+            Show it
+          </button>
+        </span>
+      )}
+      {overlayShown && anyPlaying && (
         <span
           className={`visual-cal-overlay-source${modelError ? " warn" : ""}`}
         >
@@ -1863,6 +1891,9 @@ export function VisualCalibrationView({
               ? `model: ${cameras.filter((c) => models[c]).map((c) => `${c.toUpperCase()} ${sourceText(models[c])}`).join(", ")} · plate ${plateAngle}°${motorAngle === null ? " (assumed: turntable not connected)" : tt?.torque ? " (motor)" : " (read-back, torque off)"}`
               : "model: loading…"}
           {handShown && handNote ? ` · ${handNote}` : ""}
+          {handShown && hand && handPose
+            ? " · no motor calibration yet: the hand is drawn open (at zero), its fingers don’t follow"
+            : ""}
         </span>
       )}
     </div>
