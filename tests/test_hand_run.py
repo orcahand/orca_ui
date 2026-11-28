@@ -345,14 +345,19 @@ def test_a_hand_run_s_plate_moves_at_its_own_speed_and_wait(client, monkeypatch)
     from visual_calibration import turntable as tt
     seen, move = [], tt.Turntable.move
 
-    def spy(self, angle, settle_s=0.0, hold=None, abort=None, speed_deg_s=None):
+    ups = []
+
+    def spy(self, angle, settle_s=0.0, hold=None, abort=None, speed_deg_s=None, approach_up=True):
         seen.append((round(angle, 3), settle_s, speed_deg_s))
-        return move(self, angle, settle_s, hold=hold, abort=abort, speed_deg_s=speed_deg_s)
+        ups.append(approach_up)
+        return move(self, angle, settle_s, hold=hold, abort=abort, speed_deg_s=speed_deg_s, approach_up=approach_up)
     monkeypatch.setattr(tt.Turntable, "move", spy)
     run_plate = hw.Turntable(**hw.hand_run_plate({"plate_speed_deg_s": 30.0, "plate_settle_s": 0.0}))
     assert run_plate.move(30.0)["torque"]
     assert seen and all(s[1:] == (0.0, 30.0) for s in seen)
+    assert len(ups) > 1 and ups[-1] is True and not any(ups[:-1])      # only the last step ends turning up
     seen.clear()
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "approach_up": "no"}).status_code == 422
     assert client.post(f"{VC}/turntable/move", json={"angle": 10}).status_code == 200
     from visual_calibration.rig_config import RigConfig
     assert seen == [(10.0, RigConfig.load().stops.settle_s, None)]
