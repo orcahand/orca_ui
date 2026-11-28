@@ -11,6 +11,7 @@ import {
   CHAIN_TOTAL_MIN,
   CHECK_NOTE,
   cameraLine,
+  cameraTileAspect,
   chainBusy,
   checkJointText,
   checkLimitText,
@@ -34,6 +35,7 @@ import {
   prepOf,
   prepStale,
   prepTick,
+  quarterTurn,
   rememberChain,
   rigDial,
   rigStation,
@@ -41,6 +43,7 @@ import {
   rigVerdictOf,
   stopAt,
   trendLine,
+  turnedSize,
   verdictOf,
 } from '../src/components/visual/rigHandsModel.ts'
 import { saveBlocks } from '../src/components/visual/solve.ts'
@@ -438,4 +441,38 @@ test('a re-checked joint shows its latest look beside its first, and its limit h
   assert.equal(checkJointText(undefined, { rms: 1.5, max: 3.0 }), '1.5 / 3.0°')
   assert.equal(checkLimitText(first), '3.00° (1.20° + 1.80°)')
   assert.equal(checkLimitText({ n: 3, rms: null, reference: null, margin: 1.8, state: 'not measured' }), '–')
+})
+
+test('a live camera tile takes the turned frame’s shape, so the whole frame shows', () => {
+  assert.deepEqual(turnedSize([1280, 720], 270), [720, 1280])
+  assert.deepEqual(turnedSize([1280, 720], 90), [720, 1280])
+  assert.deepEqual(turnedSize([1280, 720], 180), [1280, 720])
+  assert.deepEqual(turnedSize([1280, 720], -90), [720, 1280])
+  assert.equal(quarterTurn('nonsense'), 270)
+  assert.equal(quarterTurn(null), 270)
+  assert.equal(quarterTurn('90'), 90)
+  assert.equal(quarterTurn(0), 0)
+  assert.equal(quarterTurn(450), 90)
+  assert.equal(cameraTileAspect([1280, 720], 270), 720 / 1280)
+  assert.equal(cameraTileAspect([1280, 720], 0), 1280 / 720)
+  assert.equal(cameraTileAspect([640, 480], 90), 480 / 640)
+  assert.equal(cameraTileAspect(undefined, 270), 720 / 1280) // before the first frame: the stream's 1280×720
+  assert.equal(cameraTileAspect([0, 0], 0), 1280 / 720)
+})
+
+test('the live camera canvas is laid over its tile and letterboxed, so its pixels never size (and crop) the tile', () => {
+  const css = readFileSync(new URL('../src/components/visual/rigHands.css', import.meta.url), 'utf8')
+  const rule = (sel) => {
+    const m = css.match(new RegExp(`(^|\\n)${sel.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))
+    assert.ok(m, `${sel} rule`)
+    return m[2]
+  }
+  const canvas = rule('.rh-cam-canvas')
+  for (const d of [/position:\s*absolute/, /inset:\s*0/, /width:\s*100%/, /height:\s*100%/, /object-fit:\s*contain/])
+    assert.match(canvas, d)
+  const view = rule('.rh-cam-view')
+  assert.match(view, /position:\s*relative/)
+  assert.match(view, /max-height:\s*\d+vh/)
+  const tsx = readFileSync(new URL('../src/components/visual/LiveCameras.tsx', import.meta.url), 'utf8')
+  assert.match(tsx, /aspectRatio: cameraTileAspect\(/)
 })

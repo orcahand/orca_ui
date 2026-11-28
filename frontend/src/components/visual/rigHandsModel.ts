@@ -640,3 +640,25 @@ export function cycleFocus<T>(cycle: T[], at: T | null, back: boolean): T | null
   if (i < 0) return back ? cycle[cycle.length - 1] : cycle[0];
   return cycle[(i + (back ? cycle.length - 1 : 1)) % cycle.length];
 }
+
+/** A stored camera turn as one of 0, 90, 180 or 270 degrees; anything unreadable is the default 270. */
+export function quarterTurn(turn: unknown): number {
+  const t = typeof turn === "number" ? turn : typeof turn === "string" && turn.trim() ? Number(turn) : NaN;
+  if (!Number.isFinite(t)) return 270;
+  return (((Math.round(t / 90) * 90) % 360) + 360) % 360;
+}
+
+/** A frame's width and height once turned: a quarter turn either way swaps them. */
+export function turnedSize([width, height]: [number, number], turn: number): [number, number] {
+  const side = quarterTurn(turn) % 180 === 90;
+  return side ? [height, width] : [width, height];
+}
+
+/** A live camera tile's shape (width / height): the turned frame's own, so the whole frame fills it
+ * and nothing is cut. Before the first frame it takes the stream's 1280×720; the tile's height cap
+ * (rigHands.css) can only letterbox it, never crop it. */
+export function cameraTileAspect(size: [number, number] | null | undefined, turn: number): number {
+  const ok = size && size[0] > 0 && size[1] > 0;
+  const [w, h] = turnedSize(ok ? size : [1280, 720], turn);
+  return w / h;
+}

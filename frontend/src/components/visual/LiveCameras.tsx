@@ -1,13 +1,15 @@
 // Both rig cameras side by side, live from the backend's one stream (backendCamera.ts), each turned
 // as the step pages last turned it (the same stored turn), with its letter, a live mark and an
 // optional line over the bottom of the image. No overlay: the debug steps draw the model.
+// Each tile shows the camera's whole frame: the tile takes the turned frame's shape (capped in
+// height by rigHands.css) and the canvas is laid over it and letterboxed, never cropped.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePageVisible } from "../common/usePageVisible";
 import { visualApi, type CamerasState } from "./api";
 import { useCameraFeeds, type CameraFeed } from "./backendCamera";
 import { usePoll } from "./rigHandsData";
-import { cameraLine } from "./rigHandsModel";
+import { cameraLine, cameraTileAspect, quarterTurn, turnedSize } from "./rigHandsModel";
 
 const CAMERAS_MS = 5000;
 
@@ -22,16 +24,15 @@ export const CAMERA_PLACE: Record<string, string> = {
 function turnOf(camera: string): number {
   try {
     const all = JSON.parse(localStorage.getItem(ROTATIONS_KEY) ?? "{}") as Record<string, number>;
-    return all[camera] ?? Number(JSON.parse(localStorage.getItem(ROTATION_KEY) ?? "270"));
+    return quarterTurn(all[camera] ?? JSON.parse(localStorage.getItem(ROTATION_KEY) ?? "270"));
   } catch {
     return 270;
   }
 }
 
-function Frame({ feed }: { feed: CameraFeed }) {
+function Frame({ feed, turn }: { feed: CameraFeed; turn: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const turn = turnOf(feed.camera);
     let raf = 0;
     const draw = () => {
       raf = 0;
@@ -39,9 +40,7 @@ function Frame({ feed }: { feed: CameraFeed }) {
       const c = canvas.current;
       const ctx = c?.getContext("2d");
       if (!v || !c || !ctx) return;
-      const side = turn === 90 || turn === 270;
-      const w = side ? v.height : v.width;
-      const h = side ? v.width : v.height;
+      const [w, h] = turnedSize([v.width, v.height], turn);
       if (c.width !== w || c.height !== h) {
         c.width = w;
         c.height = h;
@@ -58,7 +57,7 @@ function Frame({ feed }: { feed: CameraFeed }) {
       off();
       cancelAnimationFrame(raf);
     };
-  }, [feed]);
+  }, [feed, turn]);
   return <canvas ref={canvas} className="rh-cam-canvas" />;
 }
 
@@ -84,10 +83,11 @@ export function LiveCameras({
       {cameras.map((c) => {
         const live = !!feeds[c] && !!sizes[c] && !errors[c];
         const line = cameraLine(held?.cameras.find((x) => x.name === c));
+        const turn = turnOf(c);
         return (
           <figure key={c} className="rh-cam">
-            <div className="rh-cam-view">
-              {live ? <Frame feed={feeds[c]} /> : <span className="rh-cam-letter">{c.toUpperCase()}</span>}
+            <div className="rh-cam-view" style={{ aspectRatio: cameraTileAspect(sizes[c], turn) }}>
+              {live ? <Frame feed={feeds[c]} turn={turn} /> : <span className="rh-cam-letter">{c.toUpperCase()}</span>}
               <span className="rh-cam-badge">{c.toUpperCase()}</span>
               {live && <span className="rh-cam-live">live</span>}
               {!live && (
