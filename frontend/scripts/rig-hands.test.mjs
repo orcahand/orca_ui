@@ -6,8 +6,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import {
+  acceptRule,
+  CHAIN_MINUTES,
+  CHAIN_TOTAL_MIN,
+  CHECK_NOTE,
   cameraLine,
   chainBusy,
+  checkJointText,
+  checkLimitText,
+  heldOutLine,
   chainProgress,
   consoleAnswering,
   cycleFocus,
@@ -145,6 +152,9 @@ test('the five verdicts, and the rig calibration\'s', () => {
   const s = (verdict, missing = []) => ({ verdict, missing })
   assert.equal(verdictOf(s('pass')).word, 'PASSED')
   assert.equal(verdictOf(s('pass', ['ring_abd'])).word, 'SET ASIDE')
+  const warned = { ...s('pass'), results: { accuracy: { verdict: 'warn', why: 'held-out RMS 3.20° is above 3° (accepted)' } } }
+  assert.deepEqual(verdictOf(warned), { word: 'PASSED WITH A WARNING', tone: 'warn', mark: '!' })
+  assert.equal(verdictOf({ ...warned, missing: ['ring_abd'] }).word, 'SET ASIDE')
   assert.equal(verdictOf(s('not_written')).word, 'BOARD NOT WRITTEN')
   assert.equal(verdictOf(s('fail')).word, 'FAILED')
   assert.equal(verdictOf(s('stopped')).word, 'STOPPED')
@@ -398,4 +408,34 @@ test('after E-STOP the plate says so, and only the operator\'s own clicks clear 
   assert.equal((view.match(/estopCount=\{tt\?\.estop_count\}/g) || []).length, 2)
   assert.match(read('visual/RigHandsView.tsx'), /estopCount=\{tt\?\.estop_count\}/)
   assert.doesNotMatch(read('visual/RigHandsView.tsx'), /visualApi\.connect\([^)]*estop_count/)   // an effect's connect
+})
+
+test('the one button takes 48 min, from one table, and the check is 12 poses in 8 of them', () => {
+  assert.equal(CHAIN_TOTAL_MIN, 48)
+  assert.deepEqual(CHAIN_MINUTES, { calibrate: 4, measure: 35, write: 1, check: 8 })
+  assert.equal(CHECK_NOTE, '12 poses · about 8 min')
+})
+
+test('the held-out line never says undefined, with no pose scored too', () => {
+  const none = { poses: 0, values: 0, rms: null, median: null, max: null, range95: null, joints: {} }
+  const line = heldOutLine({ n: 0, n_all: 0, planned: 26, before: {}, after: {}, report: { board: none, fit: none, chosen: none },
+    verdict: 'fail', why: 'only 0 of the 26 held-out poses were scored (needs 20): the accuracy cannot be told' })
+  assert.ok(!line.includes('undefined') && !line.includes('NaN'), line)
+  assert.match(line, /^Held-out accuracy \(0 of 26 poses, 0 values\): RMS – with the board’s ranges → – .*median –, worst –\. Not accepted: only 0/)
+  const rep = { poses: 24, values: 400, rms: 1.4, median: 0.9, max: 4.0, range95: [1.2, 1.6], joints: {} }
+  const ok = heldOutLine({ n: 24, n_all: 25, planned: 26, before: {}, after: {}, report: { board: { ...rep, rms: 4.0 }, fit: rep, chosen: rep },
+    verdict: 'ok', joint_warn: { ring_pip: { rms: 9.5, level: 9.22 } } })
+  assert.match(ok, /24 of 26 poses, 400 values\): RMS 4\.00° .* → 1\.40° .*95 % range 1\.20°–1\.60°\), median 0\.90°, worst 4\.00°/)
+  assert.match(ok, /Above their own warn level: ring_pip 9\.50° \(over 9\.22°\)/)
+  assert.match(acceptRule(null), /fewer than 20 .* above 3\.5°, and warns above 3°/)
+})
+
+test('a re-checked joint shows its latest look beside its first, and its limit how it is made', () => {
+  const first = { n: 12, rms: 3.6, reference: 1.2, margin: 1.8, limit: 3.0, state: 'fail' }
+  assert.equal(checkJointText({ ...first, rms: 3.4, first }), '3.40° ✕ (first 3.60°, re-checked)')
+  assert.equal(checkJointText({ ...first, rms: 2.1, state: 'pass', first }), '2.10° (first 3.60°, re-checked)')
+  assert.equal(checkJointText({ n: 4, rms: 1.0, reference: 1.2, margin: 1.8, state: 'not measured' }), '1.00° (not measured)')
+  assert.equal(checkJointText(undefined, { rms: 1.5, max: 3.0 }), '1.5 / 3.0°')
+  assert.equal(checkLimitText(first), '3.00° (1.20° + 1.80°)')
+  assert.equal(checkLimitText({ n: 3, rms: null, reference: null, margin: 1.8, state: 'not measured' }), '–')
 })

@@ -9,8 +9,11 @@ import type {
   ChainStep,
   CamerasState,
   ChainSummary,
+  CheckJoint,
+  ErrorStats,
   HandChain,
   HandRun,
+  HeldOutAccuracy,
   RigChain,
   RigChainSummary,
   RigCheck,
@@ -83,7 +86,9 @@ export function rigVerdictName(chain: Pick<RigChain, "state" | "summary">): RigC
 
 /** The connected hand's one button summary as one of the five verdicts. */
 export function verdictOf(s: ChainSummary): { word: string; tone: Tone; mark: string } {
-  if (s.verdict === "pass") return s.missing.length ? { word: "SET ASIDE", tone: "warn", mark: "!" } : { word: "PASSED", tone: "ok", mark: "✓" };
+  if (s.verdict === "pass" && s.missing.length) return { word: "SET ASIDE", tone: "warn", mark: "!" };
+  if (s.verdict === "pass" && s.results?.accuracy?.verdict === "warn") return { word: "PASSED WITH A WARNING", tone: "warn", mark: "!" };
+  if (s.verdict === "pass") return { word: "PASSED", tone: "ok", mark: "✓" };
   if (s.verdict === "not_written") return { word: "BOARD NOT WRITTEN", tone: "err", mark: "✕" };
   if (s.verdict === "stopped") return { word: "STOPPED", tone: "idle", mark: "■" };
   return { word: "FAILED", tone: "err", mark: "✕" };
@@ -370,6 +375,52 @@ export function plateEstopNote(t: { estopped?: boolean } | null | undefined): st
  * held-out poses with the baseline and the fit ~35 min; the check's 12 poses ~8 min. */
 export const CHAIN_MINUTES: Record<string, number> = { calibrate: 4, measure: 35, write: 1, check: 8 };
 export const CHAIN_TOTAL_MIN = Object.values(CHAIN_MINUTES).reduce((a, b) => a + b, 0);
+export const CHECK_POSES = 12; // hand_study.night_check.CHECK_POSES
+/** The check step's line before it ran: its poses and minutes. */
+export const CHECK_NOTE = `${CHECK_POSES} poses · about ${CHAIN_MINUTES.check} min`;
+/** The held-out accept rule when a run's accuracy does not say it (hand_study.scoring). */
+export const HELD_OUT_RULES = { min_poses: 20, warn_rms: 3.0, fail_rms: 3.5 };
+
+const deg = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x.toFixed(2)}°`);
+const rmsMax = (e: ErrorStats | null | undefined) => (e ? `${e.rms.toFixed(1)} / ${e.max.toFixed(1)}°` : "–");
+
+/** The held-out accuracy in one line: n poses and values, board's -> written RMS, the 95 % range,
+ * median and worst, the joints that kept the board's range, those above their own warn level, and
+ * the verdict. Never "undefined": a missing number is "–". */
+export function heldOutLine(acc: HeldOutAccuracy): string {
+  const r = acc.report;
+  const kept = Object.keys(acc.kept ?? {});
+  const c = r?.chosen;
+  const head = c
+    ? `Held-out accuracy (${c.poses ?? 0} of ${acc.planned ?? acc.n_all ?? "–"} poses, ${c.values ?? 0} values): RMS ${deg(r?.board?.rms)} with the board’s ranges → ${deg(c.rms)} with the ones written (95 % range ${deg(c.range95?.[0])}–${deg(c.range95?.[1])}), median ${deg(c.median)}, worst ${deg(c.max)}.`
+    : `Accuracy on the held-out poses (${acc.n ?? 0} of ${acc.n_all ?? 0} solved well), RMS / max: ${rmsMax(acc.before?.all)} before → ${rmsMax(acc.after?.all)} after.`;
+  const keep = kept.length ? ` The board’s range kept for ${kept.join(", ")} (the fit was clearly worse).` : "";
+  const warned = Object.entries(acc.joint_warn ?? {});
+  const joints = warned.length
+    ? ` Above their own warn level: ${warned.map(([j, w]) => `${j} ${deg(w.rms)} (over ${deg(w.level)})`).join(", ")}.`
+    : "";
+  const verdict = acc.verdict === "fail" ? ` Not accepted: ${acc.why}.` : acc.verdict === "warn" ? ` Accepted with a warning: ${acc.why}.` : "";
+  return head + keep + joints + verdict;
+}
+
+/** The accept rule of a measurement, said: from its accuracy's rules, else the defaults. */
+export function acceptRule(acc: HeldOutAccuracy | null | undefined): string {
+  const r = { ...HELD_OUT_RULES, ...(acc?.rules ?? {}) };
+  return `A run is accepted on its held-out poses: it fails with fewer than ${r.min_poses} of them scored or a held-out RMS above ${r.fail_rms}°, and warns above ${r.warn_rms}°.`;
+}
+
+/** One joint of a check: its RMS (the latest look's), its state, the first look's RMS when it was
+ * checked again, e.g. "3.40° ✕ (first 3.60°, re-checked)". */
+export function checkJointText(d: CheckJoint | undefined, fallback: ErrorStats | null | undefined = null): string {
+  if (!d) return rmsMax(fallback);
+  const mark = d.state === "fail" ? " ✕" : d.state === "not measured" ? " (not measured)" : d.state === "no reference" ? " (no reference)" : "";
+  return `${deg(d.rms)}${mark}${d.first ? ` (first ${deg(d.first.rms)}, re-checked)` : ""}`;
+}
+
+/** A check joint's limit, with how it is made: "3.00° (1.20° + 1.80°)". */
+export function checkLimitText(d: CheckJoint | undefined): string {
+  return d?.limit !== undefined ? `${deg(d.limit)}${d.reference !== null ? ` (${deg(d.reference)} + ${deg(d.margin)})` : ""}` : "–";
+}
 
 export interface Segment {
   name: string;

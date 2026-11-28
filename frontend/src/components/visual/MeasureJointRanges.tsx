@@ -1,7 +1,7 @@
 // The assemblers' hand steps after the rig is calibrated (orca_core hand_study.run_hand), each on
 // its own (the one button that chains them, the backend's /hand-chain, is the Rig & hands page's,
 // HandScreen.tsx): calibrate the motor stops (Setup's own Calibrate step), measure the
-// joint ranges on the rig (a run of about an hour that the console's backend owns), the results
+// joint ranges on the rig (a run of about 35 min, rigHandsModel's CHAIN_MINUTES, that the console's backend owns), the results
 // per joint with the hand's accuracy before and after, writing them to the hand's board, and the
 // short camera check with the ranges written.
 
@@ -22,10 +22,9 @@ import {
   type HandChain,
   type HandRun,
   type HandRunResults,
-  type HeldOutAccuracy,
 } from "./api";
 import { usePoll, type PollHealth } from "./rigHandsData";
-import { chainBusy, driftText } from "./rigHandsModel";
+import { acceptRule, chainBusy, checkJointText, checkLimitText, driftText, heldOutLine } from "./rigHandsModel";
 
 const POLL_MS = 2000;
 const SWAPPED = /swapped/i; // the camera check found camera A where B should be, or the other way round
@@ -288,20 +287,6 @@ const retakes = (check: Partial<CheckResults>) => {
   return again.length ? ` (taken again: ${again.map(([p, n]) => `${p} ${n}×`).join(", ")})` : "";
 };
 
-/** The held-out accuracy in one line: board's -> written RMS, n poses and values, median, the 95 %
- * range, the joints that kept the board's range and the verdict. */
-export function heldOutLine(acc: HeldOutAccuracy): string {
-  const r = acc.report;
-  const f = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x.toFixed(2)}°`);
-  const kept = Object.keys(acc.kept ?? {});
-  const head = r
-    ? `Held-out accuracy (${r.chosen.poses} of ${acc.planned ?? acc.n_all} poses, ${r.chosen.values} values): RMS ${f(r.board.rms)} with the board’s ranges → ${f(r.chosen.rms)} with the ones written (95 % range ${f(r.chosen.range95?.[0])}–${f(r.chosen.range95?.[1])}), median ${f(r.chosen.median)}, worst ${f(r.chosen.max)}.`
-    : `Accuracy on the held-out poses (${acc.n} of ${acc.n_all} solved well), RMS / max: ${err(acc.before.all)}° before → ${err(acc.after.all)}° after.`;
-  const keep = kept.length ? ` The board’s range kept for ${kept.join(", ")} (the fit was clearly worse).` : "";
-  const verdict = acc.verdict === "fail" ? ` Not accepted: ${acc.why}.` : acc.verdict === "warn" ? ` Accepted with a warning: ${acc.why}.` : "";
-  return head + keep + verdict;
-}
-
 /** A run that failed or was stopped after its fit had recorded the ranges (the accuracy check left). */
 const partly = (run: HandRun | null) =>
   !!run && ["failed", "stopped"].includes(run.state) && !!run.progress?.recorded;
@@ -387,11 +372,9 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
             : ""}
         </p>
       )}
-      {/* TODO(quality gate): which joints get a measured range is not decided; for now every joint
-          the fit's coverage check passes (the motor covered min_span of its range). */}
       <p className="visual-cal-hint">
         Measured: the motor covered at least {Math.round((res.min_span ?? 0) * 100)}% of the joint’s range in the
-        short block (the fit’s coverage check), and its fit is a range. No quality gate yet.
+        short block (the fit’s coverage check), and its fit is a range. {acceptRule(acc)}
       </p>
       <table className="visual-cal-joints">
         <thead>
@@ -642,7 +625,8 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
       {!!check.recheck?.joints.length && (
         <p className="visual-cal-hint">
           Checked again on new photos: {check.recheck.joints.join(", ")}
-          {check.recheck.passed.length ? ` (within their limit the second time: ${check.recheck.passed.join(", ")})` : ""}.
+          {check.recheck.passed.length ? ` (within their limit the second time: ${check.recheck.passed.join(", ")})` : ""}
+          {check.recheck.not_measured?.length ? ` (not measured the second time: ${check.recheck.not_measured.join(", ")})` : ""}.
         </p>
       )}
       {!!check.differs?.length && (
@@ -655,9 +639,9 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
           <thead>
             <tr>
               <th>joint</th>
-              <th title="RMS / max error on the check's poses, with the ranges in force (deg)">check (°)</th>
+              <th title="RMS on the check's poses with the ranges in force (the latest look's, with the first look's when it was checked again; deg)">check</th>
               <th title="RMS / max error on the measurement's 26 held-out poses, with the ranges written (deg)">measurement’s held-out (°)</th>
-              <th title="the measurement's held-out RMS plus the joint's margin (deg)">limit (°)</th>
+              <th title="the measurement's own RMS on the same poses (paired) plus the joint's margin (deg)">limit (same poses + margin)</th>
             </tr>
           </thead>
           <tbody>
@@ -665,11 +649,10 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
               <tr key={j}>
                 <td>{j}</td>
                 <td className={per[j]?.state === "fail" ? "warn" : undefined} title={per[j]?.why}>
-                  {err(acc[j])}
-                  {per[j]?.state === "fail" ? " ✕" : per[j]?.state === "not measured" ? " (not measured)" : ""}
+                  {checkJointText(per[j], acc[j])}
                 </td>
                 <td>{err(own[j])}</td>
-                <td>{per[j]?.limit !== undefined ? per[j]!.limit!.toFixed(2) : "–"}</td>
+                <td>{checkLimitText(per[j])}</td>
               </tr>
             ))}
           </tbody>
