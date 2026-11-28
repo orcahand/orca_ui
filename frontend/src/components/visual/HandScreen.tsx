@@ -307,7 +307,7 @@ export function HandPrepare({
             {done.parked ? (
               <>
                 Parked at <span className="rh-num">{swap}°</span>: the two rods face you, and the plate turns freely by hand.
-                {!done.mount && plateOff !== null && Math.abs(plateOff - swap) > 2 && (
+                {!done.mount && plateOff !== null && plate === "away" && (
                   <Note tone="warn">
                     The plate reads <span className="rh-num">{plateOff.toFixed(0)}°</span>. If it turned before the hand
                     went on, Redo and park it again.
