@@ -496,9 +496,14 @@ def resolve_motor_port(config, presence) -> str | None:
     from orca_core.maintenance.motor_chain import resolve_port
 
     port = getattr(config, "port", None)
-    return resolve_port(
+    found = resolve_port(
         None if port == "auto" else port, getattr(config, "motor_type", None)
     )
+    from orca_ui.hand.boards import is_rig_board
+    if found and is_rig_board(found):
+        logger.warning("motor port %s is the calibration rig's board: not driving it", found)
+        return None
+    return found
 
 
 def detect_motor_type(port: str, progress_callback=None, chain_config: dict | None = None) -> str | None:
