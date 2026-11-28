@@ -1,9 +1,11 @@
 """The rig's hand run as a child process of the console.
 
 ``python -m hand_study.run_hand --hand-id <id>`` (orca_core's visual calibration experiment) measures
-the hand on the camera rig: about an hour of poses, each photographed by both cameras at every plate
-stop, then the joint ranges fit and the accuracy check. With ``--check <run>`` it is the ~5 min
-camera check of that measurement instead (a few poses, the ranges in force). It drives the hand and the plate through this
+the hand on the camera rig with the short protocol (its default; ``--protocol full`` only from the
+command line): ~35 min of poses (58 training, 26 held-out), each photographed by both cameras at every
+plate stop, then the joint ranges fit and the held-out accuracy that accepts the run. With ``--check
+<run>`` it is the ~8 min camera check of that measurement instead (12 held-out poses, per joint, the
+ranges in force). It drives the hand and the plate through this
 console's own REST API, so the console only starts it, follows its files and kills it. Its process
 group (the runner, the plan builder, the solve workers) dies together: on Stop, on E-STOP and when
 the console shuts down. Hand and plate torque goes off whenever a run ends. A console that died

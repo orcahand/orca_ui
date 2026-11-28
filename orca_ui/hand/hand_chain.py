@@ -1,8 +1,8 @@
 """The assemblers' one button for a hand on the rig: its steps in order, each the console's own.
 
 calibrate (orca_core's normal motor calibration, the hand on the plate) -> measure (the rig's hand
-run, ~65 min) -> write (the board_write operation; skipped, with why, without a firmware checkout)
--> check (the ~5 min camera check with the ranges just written). Every step stays runnable on its
+run, the short protocol, ~35 min) -> write (the board_write operation; skipped, with why, without a
+firmware checkout) -> check (the ~8 min camera check with the ranges just written). Every step stays runnable on its
 own; this only chains them. A step that fails or is stopped ends the chain there, saying which and
 why; Stop and E-STOP end the step that is running (its process group, its operation) and the chain,
 and one that comes while the chain is being started refuses the start. Every step works on the hand

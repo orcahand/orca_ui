@@ -138,16 +138,22 @@ def test_a_wait_that_never_ends_fails_its_step():
 # ---- through the console (mock hand, mock rig): the run is a stand-in writing a run's files
 
 def _fake_run(hand_id: str, folder: str, check_of: str | None, ok: bool = True, sleep_s: float = 0.0,
-              missing: bool = True, exit_code: int | None = None, differs: tuple = ()) -> list[str]:
+              missing: bool = True, exit_code: int | None = None, differs: tuple = (), check_ok: bool | None = None,
+              warn: bool = False) -> list[str]:
     """A command standing in for run_hand: a measurement (or the check of `check_of`) of `hand_id` (its
     files in `folder`) on the rig, written as run_hand would (its ranges staged, then run_hand.finish:
-    made the hand's only when it succeeded), `ok` or failed; it announces its folder."""
+    made the hand's only when it succeeded), `ok` or failed; it announces its folder. The measurement's
+    held-out report says ok, or warn (`warn`). A check that is not `ok` solved too few poses; one with
+    `check_ok` False solved them all, with index_mcp over its limit twice."""
+    joint_fail = bool(check_of) and check_ok is False
+    if check_of and check_ok is not None:
+        ok = check_ok
     script = f"""
 import json, sys, time
 from pathlib import Path
 from orca_core import hand_store
 from hand_study import paths, run_hand
-hand, of, ok, missing, differs = {hand_id!r}, {check_of!r}, {ok!r}, {missing!r}, {list(differs)!r}
+hand, of, ok, missing, differs, warn, joint_fail = {hand_id!r}, {check_of!r}, {ok!r}, {missing!r}, {list(differs)!r}, {warn!r}, {joint_fail!r}
 exit_code = {exit_code!r} if {exit_code!r} is not None else (0 if ok else 1)
 run = paths.new_run(run_hand.the_rig(), hand, protocol=run_hand.CHECK if of else run_hand.MEASURE, tag="t",
                     **({{"check_of": of}} if of else {{}}))
@@ -162,9 +168,15 @@ state = {{"state": "done", "done": {{}}}} if ok else {{"state": "aborted", "erro
 (run / "proposed").mkdir()
 if of:
     after = json.loads((Path(of) / "proposed" / "accuracy.json").read_text())["after"]
-    (run / "proposed" / "check.json").write_text(json.dumps({{"n": 6 if ok else 5, "n_all": 6, "poses": 6, "min_solved": 6,
-        "ok": ok, "unsolved": [] if ok else ["v-random-2"], "attempts": {{"v-random-2": 1 if ok else 3}},
+    joint = ({{"n": 6, "n_check": 6, "rms": 1.5, "reference": 1.2, "margin": 1.8, "limit": 3.0, "state": "pass"}} if not joint_fail else
+             {{"n": 6, "n_check": 6, "rms": 3.4, "reference": 1.2, "margin": 1.8, "limit": 3.0, "state": "fail",
+              "first": {{"n": 6, "rms": 3.6, "reference": 1.2, "margin": 1.8, "limit": 3.0, "state": "fail"}}}})
+    few = not ok and not joint_fail
+    (run / "proposed" / "check.json").write_text(json.dumps({{"run": "c" + run.name, "n": 5 if few else 6, "n_all": 6, "poses": 6,
+        "min_solved": 6, "ok": ok, "unsolved": ["v-random-2"] if few else [], "attempts": {{"v-random-2": 3 if few else 1}},
         "accuracy": {{"index_mcp": {{"rms": 1.5, "max": 3.0}}, "all": {{"rms": 1.5, "max": 3.0}}}},
+        "joints": {{"index_mcp": joint}}, "failed": ["index_mcp"] if joint_fail else [], "not_measured": [],
+        "recheck": None if not joint_fail else {{"joints": ["index_mcp"], "passed": [], "not_measured": [], "n": 6, "poses": 6}},
         "measured_after": after, "differs": differs, "of": of}}))
 else:
     roms = {{"index_mcp": [-12.0, 95.5]}}
@@ -177,8 +189,12 @@ else:
     (run / "proposed" / "hardstops.json").write_text(json.dumps({{"n": 70, "min_span": 0.4, "stops": stops,
         "joint_ranges": {{"path": str(Path({folder!r}) / "joint_ranges.yaml"), "staged": str(staged),
                          "recorded": ["index_mcp"], "rejected": {{}}, "gone": []}}}}))
-    (run / "proposed" / "accuracy.json").write_text(json.dumps({{"n": 20, "n_all": 25,
-        "before": {{"all": {{"rms": 4.0, "max": 9.0}}}}, "after": {{"index_mcp": {{"rms": 1.2, "max": 2.5}}, "all": {{"rms": 1.4, "max": 4.0}}}}}}))
+    rep = lambda rms: {{"poses": 24, "values": 400, "rms": rms, "median": 0.9, "max": 4.0, "range95": [rms - 0.2, rms + 0.2], "joints": {{}}}}
+    (run / "proposed" / "accuracy.json").write_text(json.dumps({{"n": 20, "n_all": 25, "planned": 26,
+        "before": {{"all": {{"rms": 4.0, "max": 9.0}}}}, "after": {{"index_mcp": {{"rms": 1.2, "max": 2.5}}, "all": {{"rms": 1.4, "max": 4.0}}}},
+        "report": {{"board": rep(4.0), "fit": rep(3.2 if warn else 1.4), "chosen": rep(3.2 if warn else 1.4)}}, "kept": {{}},
+        "joint_warn": {{}}, "verdict": "warn" if warn else "ok",
+        "why": "held-out RMS 3.20° is above 3° (accepted)" if warn else None}}))
 hand_store.hand_dir = lambda hand_id: Path({folder!r})     # the mock hand's folder, where orca-ui reads it
 run_hand.finish(run, exit_code)
 sys.exit(exit_code)
@@ -308,6 +324,47 @@ def test_a_failed_measurement_ends_the_chain_and_writes_nothing(console):
     assert end["summary"]["verdict"] == "fail" and "Measure on its own" in end["summary"]["next"]
     hand = console.app.state.service.session.hand
     assert not (Path(hand.hand_dir) / "joint_ranges.yaml").exists(), "a failed run's ranges are not the hand's"
+    s, step = end["summary"], end["steps"][1]["result"]
+    assert (s["recorded"], s["missing"]) == (["index_mcp"], ["wrist"]), "what it staged, for the summary"
+    assert step["successful"] is False and "a solve worker died" in step["why"] and step["run"] == s["results"]["run"]
+    assert s["results"]["outcome"]["successful"] is False, "staged, not written: the page says so"
+
+
+def test_a_failed_check_s_numbers_reach_the_summary_under_the_check_s_own_folder(console):
+    """The check's per joint numbers and its re-check, with `run` its folder (not check.json's calibration)."""
+    asked = _runs(console, check_ok=False)
+    console.post(f"{VC}/hand-chain/start")
+    end = _chain_end(console)
+    assert (end["state"], end["failed_step"]) == ("failed", "check") and len(asked) == 2
+    c = end["summary"]["check"]
+    assert c["state"] == "failed" and c["failed"] == ["index_mcp"] and c["recheck"]["joints"] == ["index_mcp"]
+    assert c["joints"]["index_mcp"]["rms"] == 3.4 and c["joints"]["index_mcp"]["first"]["rms"] == 3.6
+    assert Path(c["run"]).is_dir() and c["run"] == c["check"] and c["calibration"] == "c" + Path(c["run"]).name
+    assert end["steps"][1]["result"]["run"] == c["of"], "the measurement's folder kept in its own step"
+
+
+def test_a_warned_measurement_says_so_in_place_of_results_look_fine(console, monkeypatch, tmp_path):
+    _runs(console, warn=True)                                  # no firmware: the board is not written
+    console.post(f"{VC}/hand-chain/start")
+    s = _chain_end(console)["summary"]
+    assert s["verdict"] == "not_written" and s["results"]["accuracy"]["verdict"] == "warn"
+    assert s["next"].endswith(" The measurement was accepted with a warning: held-out RMS 3.20° is above 3° "
+                              "(accepted). Tell Diego before this hand ships.")
+    from orca_core import board_push
+    from orca_core.board_store import BoardIdentity
+    hand = console.app.state.service.session.hand
+    monkeypatch.setattr(type(hand), "board_hand_id", property(lambda self: "ser-0001"))
+    monkeypatch.setattr(board_push, "firmware_tool", lambda: tmp_path / "cal_store.py")
+    monkeypatch.setattr(board_push, "push_for_hand", lambda h, replace_newer=False, with_file_ranges=False:
+                        board_push.PushResult(True, sequence=4, size=300))
+    monkeypatch.setattr(board_push, "board_contents", lambda port: board_push.BoardContents(
+        BoardIdentity(side="right", serial="ser-0001"), 4,
+        board_push.hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)))
+    _runs(console, warn=True, missing=False)
+    console.post(f"{VC}/hand-chain/start")
+    s = _chain_end(console)["summary"]
+    assert s["verdict"] == "pass" and s["next"] == ("Accepted with a warning: held-out RMS 3.20° is above 3° (accepted). "
+                                                    "Tell Diego before this hand ships.")
 
 
 def test_a_night_that_says_done_but_exits_non_zero_fails_the_measurement(console):
@@ -605,4 +662,4 @@ def test_a_check_that_solved_too_few_poses_fails_the_chain_naming_them(console):
     console.post(f"{VC}/hand-chain/start")
     end = _chain_end(console)
     assert (end["state"], end["failed_step"]) == ("failed", "check")
-    assert end["reason"] == "the check solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2 (3 attempts)"
+    assert end["reason"] == "the check solved 5 of its 6 poses well (needs 6); not solved well: v-random-2 (3 attempts)"

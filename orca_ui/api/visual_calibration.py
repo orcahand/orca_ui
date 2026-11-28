@@ -51,7 +51,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, StrictInt
+from pydantic import BaseModel, Field, StrictInt
 
 from orca_ui import research
 
@@ -79,6 +79,11 @@ class Move(Operator):
     # True: the torque stays on at the angle, for HOLD_LEASE_S (a sweep's stop, a hand run's photo);
     # False: off when it stops; None (not sent): turntable.yaml's motor.hold_after_move decides.
     hold: bool | None = None
+    # A hand run's own plate speed and wait after the move (its config.yaml hand_study); None (not
+    # sent): turntable.yaml's motor.speed_deg_s and the rig sweep's stops.settle_s.
+    # Strict: a number only (true or "30" are refused, not read as 1 or 30).
+    speed_deg_s: float | None = Field(None, gt=0, le=45.0, strict=True)
+    settle_s: float | None = Field(None, ge=0, le=10.0, strict=True)
 
 
 class Home(Operator):
@@ -1006,13 +1011,17 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
-        """`hold` not sent: the turntable's own default (motor.hold_after_move). A held plate is
-        leased like a sweep's: the watchdog drops the torque once the moves stop coming. Refused while
-        E-STOP is latched (unless the operator asks), and an E-STOP during the move ends it in a tick."""
+        """`hold` not sent: the turntable's own default (motor.hold_after_move). `speed_deg_s`,
+        `settle_s` not sent: turntable.yaml's speed and the rig sweep's stops.settle_s (a hand run sends
+        its own). A held plate is leased like a sweep's: the watchdog drops the torque once the moves
+        stop coming. Refused while E-STOP is latched (unless the operator asks), and an E-STOP during the
+        move ends it in a tick."""
         plate_estop_guard(body.operator)
-        settle = rig_config().stops.settle_s
+        settle = rig_config().stops.settle_s if body.settle_s is None else body.settle_s
         held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
-        return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort), held))
+        speed = {"speed_deg_s": body.speed_deg_s} if body.speed_deg_s is not None else {}
+        return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort, **speed),
+                                      held))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)
     def turntable_calibrate(body: Operator | None = None) -> dict:
@@ -1734,7 +1743,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/hand-run/start")
     def hand_run_start(body: MeasureStart | None = None) -> dict:
-        """Measure the connected hand (~65 min), or with `check` run the ~5 min camera check of its
+        """Measure the connected hand (~35 min), or with `check` run the ~8 min camera check of its
         newest successful measurement. The run turns the plate and moves the hand, never both at once."""
         body = body or MeasureStart()
         seen = operator_seen(body.operator)        # the operator's start: clears the E-STOPs before it
@@ -1971,14 +1980,28 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             chain.stop(view.get("stopped") or "stopped")   # stopped from its own Stop: as the chain's
             raise ChainStopped(view.get("stopped") or "stopped")
         if view["state"] != "done":
-            raise StepFailed(view.get("reason") or f"the run {view['state']}")
+            ran = view.get("run") or status.get("run")
+            # what the run found, for the summary: a check's per-joint numbers, a measurement's ranges
+            # staged and whether they were made the hand's (its held-out accuracy is in its results)
+            raise StepFailed(view.get("reason") or f"the run {view['state']}", run_found(ran, check_of) if ran else None)
         hand_back(chain)
-        return {"run": view.get("run") or status.get("run")}
+        return run_found(view.get("run") or status.get("run"), check_of)
+
+    def run_found(ran: str, check_of: str | None) -> dict:
+        """A hand run's step result, explicit keys: `run` its folder; a measurement's `recorded` and
+        `missing` joints and whether it succeeded (`successful`, `why`: run_hand.outcome); a check's
+        numbers (run_hand.check_results) with `calibration` the calibration it scored under (check.json's
+        own "run"), never in place of the folder."""
+        rh = run_hand_module()
+        if check_of:
+            res = dict(rh.check_results(Path(ran)) or {})
+            return {**res, "calibration": res.pop("run", None), "run": ran}
+        o = rh.outcome(Path(ran))
+        return {"run": ran, "recorded": o["recorded"], "missing": o["missing"], "successful": o["successful"],
+                "why": o["why"]}
 
     def chain_measure(chain) -> dict:
-        out = chain_run(chain, None)
-        o = run_hand_module().outcome(Path(out["run"]))
-        return {**out, "recorded": o["recorded"], "missing": o["missing"]}
+        return chain_run(chain, None)
 
     def no_board_store(hand_obj) -> str | None:
         """Why the hand's board cannot keep a calibration (a plain adapter, a firmware without the
@@ -2017,8 +2040,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def chain_check(chain) -> dict:
         measured = chain.result("measure") or {}
-        out = chain_run(chain, measured.get("run"))
-        return {**out, **(run_hand_module().check_results(Path(out["run"])) or {})}
+        return chain_run(chain, measured.get("run"))
 
     CHAIN_STEPS = {"calibrate": chain_calibrate, "measure": chain_measure, "write": chain_write,
                    "check": chain_check}
@@ -2050,24 +2072,32 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         steps = {s["name"]: s for s in status["steps"]}
         measured = (steps["measure"].get("result") or {}).get("run")
         results = _plain(rh.results(Path(measured))) if measured else None
+        held_out = (results or {}).get("accuracy") or {}
         write, check = steps["write"], steps["check"]
         failed, reason = status.get("failed_step"), status.get("reason")
         verdict = {"done": "pass", "stopped": "stopped"}.get(status["state"], "fail")
         missing = (steps["measure"].get("result") or {}).get("missing") or []
         if verdict == "pass" and write["state"] == "skipped":
             verdict = "not_written"
+        warn_why = str(held_out.get("why") or "").rstrip(".") if held_out.get("verdict") == "warn" else None
+        warned = f"Accepted with a warning: {warn_why}. Tell Diego before this hand ships." if warn_why else None
         if verdict == "pass":
-            nxt = "Results look fine: unplug the hand and take the next one."
+            parts = []
             if missing:
                 # TODO(decision): no re-run of the missing joints yet: the hand is set aside.
-                nxt = (f"{len(missing)} joint{'s' if len(missing) > 1 else ''} not measured ({', '.join(missing)}; "
-                       "they keep the model's range here and on the board): set this hand aside and tell Diego.")
+                parts.append(f"{len(missing)} joint{'s' if len(missing) > 1 else ''} not measured ({', '.join(missing)}; "
+                             "they keep the model's range here and on the board): set this hand aside and tell Diego.")
+            if warned:
+                parts.append(warned)
+            nxt = " ".join(parts) or "Results look fine: unplug the hand and take the next one."
         elif verdict == "not_written":
             why = str(write.get("reason") or "").removeprefix("the board was not written: ")
             nxt = f"Measured, but the board was not written: {why}. {WRITE_FIX}"
             if missing:
                 nxt += (f" Also {len(missing)} joint{'s' if len(missing) > 1 else ''} not measured "
                         f"({', '.join(missing)}): set this hand aside and tell Diego.")
+            if warn_why:
+                nxt += f" The measurement was accepted with a warning: {warn_why}. Tell Diego before this hand ships."
         elif verdict == "stopped":
             nxt = (f"{stopped_as(status.get('stopped'))} during {steps[failed]['label'] if failed else 'the steps'}: "
                    "hand and plate torque off.")
@@ -2097,7 +2127,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/hand-chain/start")
     def hand_chain_start(body: Operator | None = None) -> dict:
-        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~75 min).
+        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~48 min:
+        4 + 35 + 1 + 8, the console's CHAIN_MINUTES in rigHandsModel.ts).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = measure.get("chain")

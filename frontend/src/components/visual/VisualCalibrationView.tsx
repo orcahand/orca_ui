@@ -1553,7 +1553,7 @@ export function VisualCalibrationView({
               : r?.state === "failed" || r?.state === "stopped"
                 ? "warn"
                 : "todo",
-          note: otherRun ? `rig busy: ${otherRun.hand}` : kind === "check" && !r ? "~5 min" : runNote(r),
+          note: otherRun ? `rig busy: ${otherRun.hand}` : kind === "check" && !r ? "~8 min" : runNote(r),
         };
       }
       case "hand-results":

@@ -9,7 +9,7 @@ import type { HandRun, RigInfo, RigStatus } from "./api";
 import { ASSEMBLER_STEPS, STEPS, type StepDef, type StepId } from "./instructions";
 import { calibratedToday, runNote, runOfKind } from "./MeasureJointRanges";
 import { RigDoctor } from "./RigDoctor";
-import { checkText, cycleFocus, when } from "./rigHandsModel";
+import { CHAIN_MINUTES, CHECK_NOTE, checkText, cycleFocus, when } from "./rigHandsModel";
 import { Note } from "./rigHandsUi";
 
 type Mark = "ok" | "warn" | "idle";
@@ -137,12 +137,12 @@ export function DebugDrawer({
     },
     "hand-calibrate": {
       mark: calibratedToday(hand?.calibration.calibrated_at) ? "ok" : "idle",
-      last: hand?.calibration.calibrated_at ? `calibrated ${when(hand.calibration.calibrated_at)}` : "about 4 min",
+      last: hand?.calibration.calibrated_at ? `calibrated ${when(hand.calibration.calibrated_at)}` : `about ${CHAIN_MINUTES.calibrate} min`,
     },
     "hand-measure": { mark: runMark(measure), last: runNote(measure) },
     "hand-results": { mark: "idle", last: "per joint, before and measured" },
     "hand-write": { mark: "idle", last: "calibration and ranges, then read back" },
-    "hand-verify": { mark: runMark(verify), last: verify ? runNote(verify) : "6 poses · about 5 min" },
+    "hand-verify": { mark: runMark(verify), last: verify ? runNote(verify) : CHECK_NOTE },
   };
   const rows = (steps: StepDef[]) =>
     steps.map((s) => (

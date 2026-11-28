@@ -152,7 +152,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Measure joint ranges',
     copy: () =>
-      'On its own: about 65 minutes. The hand takes 72 poses (the short block) and 25 more (the check), and at each pose the plate turns through its stops while both cameras photograph the hand. The hand and the plate never move together. Keep clear of the rig; E-STOP ends the run.',
+      'On its own: about 35 minutes (the short protocol). The hand takes 58 poses for the fit (each joint at its low end, two thirds and high end, and 6 random poses) and the 26 held-out poses that score it (the same in every run), and at each pose the plate turns through its 5 stops while both cameras photograph the hand. A bad photo is left out of its pose, not the pose. The hand and the plate never move together. Keep clear of the rig; E-STOP ends the run.',
     items: () => [
       'The hand on the rig, cables free for the plate’s full turn, the tower off.',
       'Measure: both cameras are checked first (focus, exposure, which is which); the run starts only if they pass.',
@@ -164,7 +164,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Results',
     copy: () =>
-      'Per joint the range in force before and the measured one, and the hand’s accuracy on the 25-pose check before and after. Once the run succeeded, the measured ranges are the hand’s joint_ranges.yaml on this computer and in force here; a run that did not succeed leaves the hand’s ranges as they were.',
+      'Per joint the range in force before and the one written, and the hand’s accuracy on the 26 held-out poses with the board’s ranges and with the ones written (RMS, with how many poses and a 95 % range). A joint whose fit is clearly worse than the board’s (in 95 % of resamples, by 0.2° or more) keeps the board’s range. The run is not accepted with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (a warning above 3.0°, and for a joint above its own level). Once the run succeeded, the ranges written are the hand’s joint_ranges.yaml on this computer and in force here; a run that did not succeed leaves the hand’s ranges as they were.',
   },
   {
     id: 'hand-write',
@@ -178,7 +178,7 @@ export const STEPS: StepDef[] = [
     phase: 'hand',
     title: 'Check with the cameras',
     copy: () =>
-      'On its own: about 5 minutes. The hand takes 6 poses of the measurement’s check with the ranges now in force (after Write to board, the board’s), and the cameras photograph each. The result is the accuracy, beside the measurement’s own. Every pose must be solved well: one that is not is taken again, up to twice; if it still is not, the check fails, naming it. It also fails when the ranges in force are not the measurement’s. There is no accuracy pass mark yet.',
+      'On its own: about 8 minutes. The hand takes 12 of the held-out poses with the ranges now in force (after Write to board, the board’s), and the cameras photograph each. Per joint, the RMS must be within the measurement’s own RMS on the same 12 poses plus a margin; a joint over it is checked once more on new photos and fails only twice. A joint the cameras could not measure is named, not failed. 10 of the 12 poses must be solved well (one that is not is taken again once). It also fails when the ranges in force are not the measurement’s.',
   },
   {
     id: 'hand-capture',

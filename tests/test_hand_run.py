@@ -337,6 +337,49 @@ def test_a_hand_run_holds_the_plate_until_its_lease_runs_out_or_it_ends(client, 
     assert "holding the plate" not in client.post(f"{VC}/rig-check").text      # the lease ended with it
 
 
+def test_a_hand_run_s_plate_moves_at_its_own_speed_and_wait(client, monkeypatch):
+    """A hand run sends its own plate speed and wait (config.yaml hand_study: 30°/s, no wait); a move
+    that sends none keeps turntable.yaml's speed and the rig sweep's stops.settle_s."""
+    plate, torque = _plate_through(client, monkeypatch)
+    from hand_study import hw
+    from visual_calibration import turntable as tt
+    seen, move = [], tt.Turntable.move
+
+    def spy(self, angle, settle_s=0.0, hold=None, abort=None, speed_deg_s=None):
+        seen.append((round(angle, 3), settle_s, speed_deg_s))
+        return move(self, angle, settle_s, hold=hold, abort=abort, speed_deg_s=speed_deg_s)
+    monkeypatch.setattr(tt.Turntable, "move", spy)
+    run_plate = hw.Turntable(**hw.hand_run_plate({"plate_speed_deg_s": 30.0, "plate_settle_s": 0.0}))
+    assert run_plate.move(30.0)["torque"]
+    assert seen and all(s[1:] == (0.0, 30.0) for s in seen)
+    seen.clear()
+    assert client.post(f"{VC}/turntable/move", json={"angle": 10}).status_code == 200
+    from visual_calibration.rig_config import RigConfig
+    assert seen == [(10.0, RigConfig.load().stops.settle_s, None)]
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "speed_deg_s": 90}).status_code == 422
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "speed_deg_s": True}).status_code == 422
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "settle_s": "1"}).status_code == 422
+    plate.off()
+    assert not torque()
+
+
+@pytest.mark.parametrize("body,ok", [
+    ({"speed_deg_s": 45}, True), ({"speed_deg_s": 45.0}, True), ({"speed_deg_s": 0.5}, True),
+    ({"speed_deg_s": 45.01}, False), ({"speed_deg_s": 0}, False), ({"speed_deg_s": -1}, False),
+    ({"speed_deg_s": True}, False), ({"speed_deg_s": "30"}, False),
+    ({"settle_s": 0}, True), ({"settle_s": 10}, True), ({"settle_s": 10.01}, False), ({"settle_s": -0.1}, False),
+    ({"settle_s": True}, False), ({"settle_s": "1"}, False)])
+def test_a_plate_move_s_speed_and_wait_are_numbers_within_their_limits(body, ok):
+    """At their edges (45°/s at most, a wait of 0-10 s), and strict: true or "30" are refused, not read as 1 or 30."""
+    from pydantic import ValidationError
+    from orca_ui.api.visual_calibration import Move
+    if ok:
+        Move(angle=10, **body)
+    else:
+        with pytest.raises(ValidationError):
+            Move(angle=10, **body)
+
+
 @pytest.mark.parametrize("how", ["stop", "e-stop"])
 def test_stop_and_estop_release_a_hand_run_s_held_plate(client, monkeypatch, how):
     from orca_ui.api import visual_calibration as vc
