@@ -1,9 +1,11 @@
-"""No orca_core source override may reach a commit.
+"""No machine-local orca_core source may reach a commit.
 
 A ``[tool.uv.sources]`` path entry is a fact about one machine: committed, it
 makes the project unresolvable everywhere else — ``uv lock`` fails outright on
 a clone with no sibling orca_core. ``./dev`` never writes one, but a hand-made
-entry is just as fatal.
+entry is just as fatal. A git source on the orca_core remote (a branch that
+assemblers clone, until its orca_core is on PyPI) resolves on any machine, so
+it is allowed; the lock then records orca_core from git.
 
 These tests read the *committed* files, not the working tree.
 """
@@ -35,7 +37,7 @@ def _committed(path: str) -> str:
 
 
 def _has_orca_core_source(pyproject: str) -> bool:
-    """True when pyproject.toml carries an orca_core source entry.
+    """True when pyproject.toml carries an orca_core source entry other than a git remote.
 
     TOML spells the same table several ways — a dotted header, a quoted key,
     an indented one — so parse it rather than matching one shape.
@@ -49,7 +51,15 @@ def _has_orca_core_source(pyproject: str) -> bool:
     except tomllib.TOMLDecodeError:
         return bool(SOURCE_TABLE.search(pyproject))
     sources = parsed.get("tool", {}).get("uv", {}).get("sources", {})
-    return any(key.replace("_", "-") == "orca-core" for key in sources)
+    return any(key.replace("_", "-") == "orca-core" and not _remote_git(entry)
+               for key, entry in sources.items())
+
+
+def _remote_git(entry) -> bool:
+    """A git source on a remote (not a file:// or path URL): resolvable on any machine."""
+    entries = entry if isinstance(entry, list) else [entry]
+    return all(isinstance(e, dict) and set(e) <= {"git", "branch", "tag", "rev", "subdirectory", "marker"}
+               and str(e.get("git", "")).startswith(("https://", "ssh://", "git@")) for e in entries)
 
 
 def _locked_orca_core_source(lock: str) -> str:
@@ -71,7 +81,10 @@ def test_committed_pyproject_has_no_orca_core_source():
 def test_committed_lock_resolves_orca_core_from_the_registry():
     source = _locked_orca_core_source(_committed("uv.lock"))
     assert source, "uv.lock in HEAD has no orca_core entry at all."
-    assert source == "registry", (
+    block = next(b for b in _committed("uv.lock").split("[[package]]")
+                 if re.search(r'^name = "orca[-_]core"$', b, re.MULTILINE))
+    remote = re.search(r'^source = \{ git = "(https://|ssh://|git@)', block, re.MULTILINE)
+    assert source == "registry" or (source == "git" and remote), (
         f"uv.lock in HEAD resolves orca_core from {source}, not the "
         f"registry.\n{FIX}")
 

@@ -47,6 +47,11 @@ assets = [
     "fast-simplification>=0.1.9",
 ]
 
+[tool.uv.sources]
+# Until the rig flow is on PyPI, orca_core comes from its git branch (assemblers clone this branch
+# and run `uv run --extra rig orca-ui`). The branch can change; drop this to go back to PyPI.
+orca-core = { git = "https://github.com/orcahand/orca_core.git", branch = "wip/release-packaging" }
+
 [build-system]
 requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"

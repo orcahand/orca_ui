@@ -138,8 +138,13 @@ which ships in orca_core's wheel. It needs the `rig` extra (torch and the hand s
 packages, about 1 GB) on Python 3.11+, tested on 3.12 (this repo's `.python-version`):
 
 ```bash
-uv run --extra rig orca-ui              # in a clone; or: uv pip install 'orca-ui[rig]'
+git clone -b wip/release-packaging git@github.com:orcahand/orca_ui.git && cd orca_ui
+uv run --extra rig orca-ui
 ```
+
+On this branch orca_core comes from its git branch, not PyPI (`[tool.uv.sources]` in
+pyproject.toml; uv.lock pins its commit, `uv lock --upgrade-package orca-core` takes the branch's
+newest). The first run needs network: GitHub for orca_core, PyPI for the rest.
 
 No environment variables are needed: the rig code, its config and the hand model come with
 orca_core. Outside Python, on macOS: Node.js for the camera controls (`brew install node`; npx
