@@ -1305,7 +1305,7 @@ wheels = [
 [[package]]
 name = "orca-core"
 version = "0.14.0"
-source = { git = "https://github.com/orcahand/orca_core.git?branch=wip%2Frelease-packaging#50b75de00feff7ab2e925832e800de9528e3e3df" }
+source = { git = "https://github.com/orcahand/orca_core.git?branch=wip%2Fassembler-rig#b46a521a7fc80ae3d61747a5af2c73d8b7b0d4cb" }
 dependencies = [
     { name = "dynamixel-sdk" },
     { name = "fastapi" },
@@ -1370,8 +1370,8 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.12,<2" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "opencv-contrib-python-headless", specifier = ">=4.10,<6" },
-    { name = "orca-core", git = "https://github.com/orcahand/orca_core.git?branch=wip%2Frelease-packaging" },
-    { name = "orca-core", extras = ["rig"], marker = "extra == 'rig'", git = "https://github.com/orcahand/orca_core.git?branch=wip%2Frelease-packaging" },
+    { name = "orca-core", git = "https://github.com/orcahand/orca_core.git?branch=wip%2Fassembler-rig" },
+    { name = "orca-core", extras = ["rig"], marker = "extra == 'rig'", git = "https://github.com/orcahand/orca_core.git?branch=wip%2Fassembler-rig" },
     { name = "pyserial", specifier = ">=3.5,<4.0.0" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "uvicorn", specifier = ">=0.30" },

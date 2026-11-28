@@ -138,7 +138,7 @@ which ships in orca_core's wheel. It needs the `rig` extra (torch and the hand s
 packages, about 1 GB) on Python 3.11+, tested on 3.12 (this repo's `.python-version`):
 
 ```bash
-git clone -b wip/release-packaging git@github.com:orcahand/orca_ui.git && cd orca_ui
+git clone -b wip/assembler-rig git@github.com:orcahand/orca_ui.git && cd orca_ui
 uv run --extra rig orca-ui
 ```
 
