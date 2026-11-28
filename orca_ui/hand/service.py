@@ -621,7 +621,7 @@ class HandService:
 
     def select_board(self, device: str | None) -> dict:
         """Pin the console to one board by device path, or (``None``) back
-        to first-to-answer. Reconnects when the pin actually changes."""
+        to auto (the one hand board). Reconnects when the pin actually changes."""
         if device:
             from orca_ui.hand.boards import is_rig_board
             reason = is_rig_board(device)

@@ -74,9 +74,9 @@ class StatusSnapshot:
     # True while a human has asked for the hardware back: the auto-connect
     # ladder is suspended and DISCONNECTED is a resting state, not a search.
     released: bool = False
-    # Device path of the board this console is pinned to; None = first board
-    # to answer. Rides along for the same reason model_pinned does: the
-    # picker shows which policy is in force.
+    # Device path of the board this console is pinned to; None = auto, the one
+    # hand board on the machine (several: the console asks). Rides along for
+    # the same reason model_pinned does: the picker shows which policy is in force.
     board_pinned: str | None = None
     # Device classes the config declares that this session did not get, and
     # whether the supervisor is still probing for them. It stops after a few
