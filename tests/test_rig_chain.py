@@ -106,7 +106,8 @@ class Cameras:
         self.tunes += 1
         check and check()
         return {c: {"tuned": True, "absolute_focus": 21 + i, "absolute_exposure_time": 300,
-                    "focus": {"ok": True, "why": None}, "exposure": {"ok": True, "why": None},
+                    "focus": {"ok": True, "why": None},
+                    "exposure": {"fixed": True, "ok": True, "why": None, "value": 300},     # never tuned
                     **self.tune_extra.get(c, {})}
                 for i, c in enumerate(self.names)}
 
@@ -227,8 +228,8 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
     assert rig.cams.preflights[:2] == [True, True], "identity with the tower's tiles, before and after tuning"
     calibration, local = _rig_files()
     assert calibration["rotation_session"] == end["steps"][3]["result"]["session"]
-    assert local["cameras"] == {"a": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 300}},
-                                "b": {"uvc": {"absolute_focus": 22, "absolute_exposure_time": 300}}}
+    assert local["cameras"] == {"a": {"uvc": {"absolute_focus": 21}}, "b": {"uvc": {"absolute_focus": 22}}}, \
+        "focus only: the exposure is config.yaml's"
     from visual_calibration.rig_config import RigConfig
     assert RigConfig.load().cameras["b"]["uvc"]["absolute_focus"] == 22, "every later preflight locks them"
     # The next preflight of the real camera service sets them: rig.yaml (the tuned values, here also
@@ -240,8 +241,8 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
     RigCameras(RigConfig.load, open_camera=usb.open, uvcc=usb.uvcc, devices=usb.devices, av_devices=usb.av).preflight()
     assert {s: (v["absolute_focus"], v["absolute_exposure_time"]) for s, v in usb.controls.items()} == \
         {"SA": (21, 300), "SB": (22, 300)}
-    assert (tracked["cameras"]["b"]["uvc"]["absolute_focus"], tracked["cameras"]["b"]["uvc"]["absolute_exposure_time"]) \
-        != (22, 300), "config.yaml says otherwise: rig.yaml wins"
+    assert tracked["cameras"]["b"]["uvc"]["absolute_focus"] != 22, "config.yaml says otherwise: rig.yaml's focus wins"
+    assert tracked["cameras"]["b"]["uvc"]["absolute_exposure_time"] == 300, "the exposure is config.yaml's"
     assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20},
                                            "min_views_per_camera": 2, "mask_only": "abort", "plate_speed_deg_s": 30.0,
                                            "plate_settle_s": 0.0, "hand_speed_deg_s": 45.0}, "the mask check's defaults"
@@ -250,16 +251,21 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
     assert c.get(f"{VC}/sessions/{sid}").json()["gate"]["verdict"] == "ok", "the manual Save to rig sees the gate"
 
 
-def test_the_cameras_step_warns_of_a_kept_focus_as_of_a_kept_exposure(rig):
+def test_the_cameras_step_warns_of_a_kept_focus_not_of_the_fixed_exposure(rig):
     """The tuner kept config.yaml's focus (the tuned one found fewer corners): its why is among the
-    step's warnings, as the exposure's is."""
+    step's warnings. The fixed exposure (ok, no why) is none; an older rig code's kept exposure still is."""
     rig.cams.tune_extra = {
-        "a": {"focus": {"ok": False, "why": "focus 30 found 40 tile corners, config.yaml's 21 48: kept 21"}},
+        "a": {"focus": {"ok": False, "why": "focus 30 found 40 tile corners, config.yaml's 21 48: kept 21"}}}
+    rig.client.post(f"{RC}/start")
+    end = _end(rig.client)
+    assert end["steps"][0]["result"]["warnings"] == [
+        "camera a: focus 30 found 40 tile corners, config.yaml's 21 48: kept 21"]
+    assert end["steps"][0]["result"]["tuned"]["b"]["exposure"] == {"fixed": True, "ok": True, "why": None, "value": 300}
+    rig.cams.tune_extra = {
         "b": {"exposure": {"ok": False, "why": "no exposure kept its corners from frame to frame: kept 300"}}}
     rig.client.post(f"{RC}/start")
     end = _end(rig.client)
     assert end["steps"][0]["result"]["warnings"] == [
-        "camera a: focus 30 found 40 tile corners, config.yaml's 21 48: kept 21",
         "camera b: no exposure kept its corners from frame to frame: kept 300"]
 
 

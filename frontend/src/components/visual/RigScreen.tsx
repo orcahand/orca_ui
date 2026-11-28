@@ -46,7 +46,8 @@ function stepResult(s: RigChainStep): string | null {
       .map(([c, t]) => `${c.toUpperCase()} ${exposureMs(t.absolute_exposure_time as number)}`);
     if (r.identified_by) parts.push(`A and B found by ${r.identified_by}`);
     if (focus.length) parts.push(`focus ${focus.join(", ")}`);
-    if (exposure.length) parts.push(`exposure ${exposure.join(", ")}`);
+    const fixed = tuned.some(([, t]) => obj(t.exposure).fixed);
+    if (exposure.length) parts.push(`exposure ${fixed ? "fixed at " : ""}${exposure.join(", ")}`);
   } else if (s.name === "light") {
     const cams = Object.entries(obj(r.cameras)).map(([c, v]) => {
       const x = obj(v);
@@ -67,14 +68,14 @@ function stepResult(s: RigChainStep): string | null {
 
 const PHASE: Record<string, string> = {
   identify: "Finding which camera is which.",
-  tune: "Tuning focus and exposure on the tower.",
+  tune: "Tuning focus on the tower (the exposure is fixed).",
   lock: "Locking the camera controls.",
   homing: "Homing the plate.",
   solve: "Solving.",
 };
 
 const STEP_HINT: Record<string, string> = {
-  cameras: "Which camera is which, then focus and exposure tuned on the tower.",
+  cameras: "Which camera is which, then focus tuned on the tower (the exposure is fixed).",
   light: "Every tile seen by both cameras, no glare.",
   camera_sweep: "The plate turns through every stop; one photo per camera at each.",
   rotation_sweep: "The same stops again, to find the turning axis.",
