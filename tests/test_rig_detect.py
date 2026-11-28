@@ -226,3 +226,69 @@ def test_a_rig_whose_folders_conflict_is_not_connected_and_says_why(tmp_path, mo
     res = TestClient(app).post("/api/visual-calibration/turntable/connect", json={})
     assert res.status_code == 409 and opened == closed, "a manual connect is refused too, its board let go"
     assert res.json()["detail"] == f"turntable: not connected: {why}" and opened == closed == [None]
+
+
+@pytest.fixture
+def rig_code(monkeypatch):
+    """The rig code on sys.path and rig_yaml's cache empty, as at a console's start."""
+    from orca_ui.api import visual_calibration as vc
+    if not (vc.EXPERIMENT / "visual_calibration").is_dir():
+        pytest.skip("no visual calibration experiment")
+    vc._experiment_on_path()
+    from visual_calibration import rig_home
+    if not hasattr(rig_home, "board_serials"):
+        pytest.skip("an experiment before rig IDs")
+    monkeypatch.setattr(vc, "_rig_yaml_cache", {})
+    return vc, rig_home
+
+
+def test_a_rig_id_board_is_a_rig_board_before_its_first_motor_calibration(rig_code, monkeypatch):
+    """Review 28 Nov: rig_home.remember records a rig-ID board's USB serial at the top of its rig.yaml
+    (`usb_serial`, which the rig config strips), not under turntable.board. The rig's board is still
+    known by it: never a hand's candidate, never a motor port."""
+    vc, rig_home = rig_code
+    new = "AAAA1111BBBB2222"
+    assert rig_home.remember(new, "rig-5") == "rig-5"
+    assert new in rig_serials(*vc.rig_yaml())
+    monkeypatch.setattr(boards, "_usb_serials", lambda: {"/dev/rig": new, "/dev/hand": "HANDSERIAL"})
+    assert boards.is_rig_board("/dev/rig") and boards.is_rig_board("/dev/hand") is None
+
+
+def test_the_rig_boards_last_pins_stay_when_the_rig_config_does_not_load(rig_code, monkeypatch, caplog):
+    """Review 28 Nov: a rig config that failed to load left only rig_detect's built-in serial (rig v1's),
+    so a pinned rig board could be taken for a hand. Its last pins stay, and every rig.yaml's board."""
+    import logging
+    from conftest import TEST_RIG_BOARD
+    vc, rig_home = rig_code
+    from visual_calibration import rig_config
+    assert TEST_RIG_BOARD in rig_serials(*vc.rig_yaml())          # the tests' rig.yaml pins it (turntable.board)
+
+    def broken(*a, **k):
+        raise rig_config.RigConfigError("rig.yaml: not a mapping")
+    monkeypatch.setattr(rig_config.RigConfig, "load", classmethod(broken))
+    rig_home.remember("CCCC3333DDDD4444", "rig-6")
+    vc.forget_rig_pins()
+    with caplog.at_level(logging.WARNING, logger="orca_ui.api.visual_calibration"):
+        known = rig_serials(*vc.rig_yaml())
+        vc.forget_rig_pins()
+        vc.rig_yaml()
+    assert {TEST_RIG_BOARD, "CCCC3333DDDD4444"} <= known
+    assert [r.getMessage() for r in caplog.records].count(
+        "the rig config does not load (rig.yaml: not a mapping): the rig boards' last known pins stay") == 1
+    monkeypatch.setattr(vc, "_rig_yaml_cache", {})                # no last pins: still every rig.yaml's board
+    assert {TEST_RIG_BOARD, "CCCC3333DDDD4444"} <= rig_serials(*vc.rig_yaml())
+
+
+@pytest.mark.no_rig
+def test_a_fresh_install_with_no_rig_folder_reads_its_pins_quietly(rig_code, monkeypatch, caplog):
+    """Re-review 28 Nov: with no rig folder the rig has no id, and an installed rig code (no checkout
+    file to fall back to) has no motor calibration path: rig_yaml reads none, and logs no failed load."""
+    import logging
+    vc, rig_home = rig_code
+    from visual_calibration import rig_config
+    if hasattr(rig_config, "in_checkout"):
+        monkeypatch.setattr(rig_config, "in_checkout", lambda: False)     # as installed
+    with caplog.at_level(logging.WARNING, logger="orca_ui.api.visual_calibration"):
+        pins = vc.rig_yaml()
+    assert not [r for r in caplog.records if "does not load" in r.getMessage()]
+    assert pins[1] == {} and "board" in pins[0]                           # turntable.yaml's section, no calibration
