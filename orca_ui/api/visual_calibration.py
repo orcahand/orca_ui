@@ -437,7 +437,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     hand = {"ports": lambda: set(), "blocker": lambda: None, "service": None}
     presence: dict = {"present": False, "connected": False, "port": None, "usb_serial": None, "reason": "",
                       "model": None, "identity_claim": None, "warnings": [], "autodetect": False,
-                      "lost": None, "found_again": None}       # lost: {port, at, why}; found_again: + where
+                      "lost": None, "found_again": None,       # lost: {port, at, why}; found_again: + where
+                      "conflict": None}                        # why the rig folders forbid connecting it (note_rig)
     probed: set = set()                            # (device, usb serial) whose identity was asked: once per plug-in
     connect_lock = threading.Lock()
 
@@ -496,8 +497,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         from visual_calibration.turntable import Turntable, TurntableError
         with connect_lock:
             if "t" not in table:
-                if found:
-                    note_rig(found.get("usb_serial"), found.get("identity_claim"))
+                if found and (why := note_rig(found.get("usb_serial"), found.get("identity_claim"))):
+                    presence.update(present=True, connected=False, port=None, reason="rig folders conflict",
+                                    usb_serial=found.get("usb_serial"), identity_claim=found.get("identity_claim"),
+                                    warnings=[f"not connected: {why}"])
+                    return
                 r = rig_config()
                 try:
                     table["t"] = Turntable.open(r.raw["turntable"], mock=mock, port=(found or {}).get("port"),
@@ -596,13 +600,25 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     router.start_rig_watcher = start_rig_watcher
     router.stop_rig_watcher = lambda: table.__setitem__("stop_watcher", True)
 
-    def note_rig(usb_serial: str | None, identity: str | None) -> None:
-        """The connected rig's id (visual_calibration.rig_home): its files are that rig's."""
+    def note_rig(usb_serial: str | None, identity: str | None) -> str | None:
+        """The connected rig's id (visual_calibration.rig_home): its files are that rig's. When the rig
+        folders contradict each other (rig_home.RigConflictError: a rig.yaml that does not parse, one
+        id for two folders, a rig ID another board has) the rig has no id, the conflict is logged once
+        and kept in the presence, and returned: the board is not taken for any rig."""
         from visual_calibration import rig_home
+        conflict = getattr(rig_home, "RigConflictError", ())     # () catches nothing: an older experiment
         try:
             table["rig_id"] = rig_home.remember(usb_serial, identity) if usb_serial else None
         except rig_home.RigIdError:
             table["rig_id"] = None
+        except conflict as e:
+            table["rig_id"] = None
+            if presence.get("conflict") != str(e):
+                logger.error("the rig board %s (ID %s) is not connected: RigConflictError: %s", usb_serial, identity, e)
+            presence["conflict"] = str(e)
+            return str(e)
+        presence["conflict"] = None
+        return None
 
     def rig_config():
         """The rig's config, its own files those of the rig connected (else of the board turntable.yaml pins)."""
@@ -957,7 +973,9 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                                         torque=body.torque, **turntable_files(r))
         except (TurntableError, OSError, RigConfigError) as e:
             raise HTTPException(409, f"turntable: {e}") from e
-        note_rig(getattr(table["t"].bus, "usb_serial", None), None)
+        if why := note_rig(getattr(table["t"].bus, "usb_serial", None), None):
+            table.pop("t").close()
+            raise HTTPException(409, f"turntable: not connected: {why}")
         watch()
         return plate_view(table["t"].state())
 
