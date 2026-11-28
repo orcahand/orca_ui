@@ -52,6 +52,7 @@ import {
 } from '../src/components/visual/rigHandsModel.ts'
 import { saveBlocks } from '../src/components/visual/solve.ts'
 import { oneAtATime, sharedRead } from '../src/components/visual/poll.ts'
+import { overlayHidden, overlayPose, overlayShownIn } from '../src/components/visual/overlayView.ts'
 
 const status = (over = {}) => ({
   calibrated_at: '2026-11-26T17:16:00',
@@ -572,4 +573,28 @@ test('one board is one candidate: its two CDC ports, the held one pinned', () =>
     b('/dev/cu.usbmodem7103', { board_id: null, serial: null, hand_id: null }),
   ], [])
   assert.deepEqual(noId.map((x) => [x.device, x.ports.length]), [['/dev/cu.usbmodem3101', 2], ['/dev/cu.usbmodem7101', 1], ['/dev/cu.usbmodem7103', 1]])
+})
+
+test('the overlay switched on says what hides it, and switching it on shows it', () => {
+  const view = (mode, hand = 1, tiles = 1) => ({ mode, fade: 0, layers: { hand: { color: '#fff', opacity: hand }, tiles: { color: '#fff', opacity: tiles } } })
+  assert.equal(overlayHidden(view('overlay'), 'hand'), null)
+  assert.match(overlayHidden(view('camera'), 'hand'), /camera/)
+  assert.match(overlayHidden(view('seg'), 'hand'), /segmentation/)
+  assert.equal(overlayHidden(view('seg-model'), 'hand', true), null) // the pose step's own segmentation
+  assert.match(overlayHidden(view('overlay', 0), 'hand'), /hand layer/)
+  assert.equal(overlayHidden(view('overlay', 0), 'tiles'), null)
+  const shown = overlayShownIn(view('camera', 0), 'hand')
+  assert.equal(shown.mode, 'overlay')
+  assert.equal(shown.layers.hand.opacity, 1)
+  assert.equal(shown.fade, 0)
+  assert.equal(overlayHidden(shown, 'hand'), null)
+  assert.equal(overlayShownIn(view('camera', 0.4), 'hand').layers.hand.opacity, 0.4) // a chosen fade stays
+})
+
+test('a hand without a motor calibration is drawn open; a calibrated one follows its joints', () => {
+  const joints = [{ id: 'wrist' }, { id: 'index_mcp' }]
+  assert.deepEqual(overlayPose(false, joints), { wrist: 0, index_mcp: 0 })
+  assert.equal(overlayPose(true, joints), null)
+  assert.equal(overlayPose(null, joints), null) // no motor session: nothing to say, the stream
+  assert.equal(overlayPose(false, undefined), null)
 })
