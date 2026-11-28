@@ -337,6 +337,30 @@ def test_a_hand_run_holds_the_plate_until_its_lease_runs_out_or_it_ends(client, 
     assert "holding the plate" not in client.post(f"{VC}/rig-check").text      # the lease ended with it
 
 
+def test_a_hand_run_s_plate_moves_at_its_own_speed_and_wait(client, monkeypatch):
+    """A hand run sends its own plate speed and wait (config.yaml hand_study: 30°/s, no wait); a move
+    that sends none keeps turntable.yaml's speed and the rig sweep's stops.settle_s."""
+    plate, torque = _plate_through(client, monkeypatch)
+    from hand_study import hw
+    from visual_calibration import turntable as tt
+    seen, move = [], tt.Turntable.move
+
+    def spy(self, angle, settle_s=0.0, hold=None, abort=None, speed_deg_s=None):
+        seen.append((round(angle, 3), settle_s, speed_deg_s))
+        return move(self, angle, settle_s, hold=hold, abort=abort, speed_deg_s=speed_deg_s)
+    monkeypatch.setattr(tt.Turntable, "move", spy)
+    run_plate = hw.Turntable(**hw.hand_run_plate({"plate_speed_deg_s": 30.0, "plate_settle_s": 0.0}))
+    assert run_plate.move(30.0)["torque"]
+    assert seen and all(s[1:] == (0.0, 30.0) for s in seen)
+    seen.clear()
+    assert client.post(f"{VC}/turntable/move", json={"angle": 10}).status_code == 200
+    from visual_calibration.rig_config import RigConfig
+    assert seen == [(10.0, RigConfig.load().stops.settle_s, None)]
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "speed_deg_s": 90}).status_code == 422
+    plate.off()
+    assert not torque()
+
+
 @pytest.mark.parametrize("how", ["stop", "e-stop"])
 def test_stop_and_estop_release_a_hand_run_s_held_plate(client, monkeypatch, how):
     from orca_ui.api import visual_calibration as vc

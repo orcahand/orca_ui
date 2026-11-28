@@ -51,7 +51,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, StrictInt
+from pydantic import BaseModel, Field, StrictInt
 
 from orca_ui import research
 
@@ -79,6 +79,10 @@ class Move(Operator):
     # True: the torque stays on at the angle, for HOLD_LEASE_S (a sweep's stop, a hand run's photo);
     # False: off when it stops; None (not sent): turntable.yaml's motor.hold_after_move decides.
     hold: bool | None = None
+    # A hand run's own plate speed and wait after the move (its config.yaml hand_study); None (not
+    # sent): turntable.yaml's motor.speed_deg_s and the rig sweep's stops.settle_s.
+    speed_deg_s: float | None = Field(None, gt=0, le=45.0)
+    settle_s: float | None = Field(None, ge=0, le=10.0)
 
 
 class Home(Operator):
@@ -1006,13 +1010,17 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/turntable/move", dependencies=RIG_CHAIN_IDLE)
     def turntable_move(body: Move) -> dict:
-        """`hold` not sent: the turntable's own default (motor.hold_after_move). A held plate is
-        leased like a sweep's: the watchdog drops the torque once the moves stop coming. Refused while
-        E-STOP is latched (unless the operator asks), and an E-STOP during the move ends it in a tick."""
+        """`hold` not sent: the turntable's own default (motor.hold_after_move). `speed_deg_s`,
+        `settle_s` not sent: turntable.yaml's speed and the rig sweep's stops.settle_s (a hand run sends
+        its own). A held plate is leased like a sweep's: the watchdog drops the torque once the moves
+        stop coming. Refused while E-STOP is latched (unless the operator asks), and an E-STOP during the
+        move ends it in a tick."""
         plate_estop_guard(body.operator)
-        settle = rig_config().stops.settle_s
+        settle = rig_config().stops.settle_s if body.settle_s is None else body.settle_s
         held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
-        return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort), held))
+        speed = {"speed_deg_s": body.speed_deg_s} if body.speed_deg_s is not None else {}
+        return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort, **speed),
+                                      held))
 
     @router.post("/turntable/calibrate", dependencies=IDLE_RIG)
     def turntable_calibrate(body: Operator | None = None) -> dict:

@@ -242,7 +242,9 @@ def test_the_one_button_calibrates_the_rig_and_saves_it_with_the_tuned_controls(
         {"SA": (21, 300), "SB": (22, 300)}
     assert (tracked["cameras"]["b"]["uvc"]["absolute_focus"], tracked["cameras"]["b"]["uvc"]["absolute_exposure_time"]) \
         != (22, 300), "config.yaml says otherwise: rig.yaml wins"
-    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}, "the mask check's defaults"
+    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20},
+                                           "min_views_per_camera": 2, "mask_only": "abort", "plate_speed_deg_s": 30.0,
+                                           "plate_settle_s": 0.0, "hand_speed_deg_s": 45.0}, "the mask check's defaults"
     assert not rig.opened[-1].torque, "torque off at the end"
     sid = end["steps"][3]["result"]["session"]
     assert c.get(f"{VC}/sessions/{sid}").json()["gate"]["verdict"] == "ok", "the manual Save to rig sees the gate"
