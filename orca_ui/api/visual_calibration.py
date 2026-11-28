@@ -53,7 +53,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from orca_ui import research
 
@@ -86,6 +86,9 @@ class Move(Operator):
     # Strict: a number only (true or "30" are refused, not read as 1 or 30).
     speed_deg_s: float | None = Field(None, gt=0, le=45.0, strict=True)
     settle_s: float | None = Field(None, ge=0, le=10.0, strict=True)
+    # False: this move may end turning down (a hand run's steps on the way to a stop); True (the
+    # default): it ends turning up, by way of a point below the target (Turntable._move: backlash).
+    approach_up: StrictBool = True
 
 
 class Home(Operator):
@@ -1109,6 +1112,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         settle = rig_config().stops.settle_s if body.settle_s is None else body.settle_s
         held = body.hold if body.hold is not None else bool(turntable().cfg["hold_after_move"])
         speed = {"speed_deg_s": body.speed_deg_s} if body.speed_deg_s is not None else {}
+        if not body.approach_up:
+            speed["approach_up"] = False
         return motor(lambda t: leased(lambda abort: t.move(body.angle, settle, hold=body.hold, abort=abort, **speed),
                                       held))
 
