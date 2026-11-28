@@ -15,7 +15,7 @@ import { STEPS, type StepId } from "./instructions";
 import { useHandChain, useHandRun } from "./MeasureJointRanges";
 import { useRigMissing } from "./missing";
 import { clearPrep, store, stored, useLostChain, useRigChain, useRigStatus, useTurntable } from "./rigHandsData";
-import { chainBusy, consoleAnswering, handStation, lastRigEvent, lostText, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
+import { chainBusy, consoleAnswering, handStation, lastHandEvent, lastRigEvent, lostText, opensOn, rigNeedsWork, rigStation, verdictUnseen, type Screen, type Station } from "./rigHandsModel";
 import { Note, Pill } from "./rigHandsUi";
 import { RigScreen } from "./RigScreen";
 import { VisualCalibrationView } from "./VisualCalibrationView";
@@ -123,17 +123,23 @@ export function RigHandsView() {
   const [prepEpoch, setPrepEpoch] = useState(0); // a new one starts the hand's list again
   const wasRigRunning = useRef(false);
   useEffect(() => {
-    if (wasRigRunning.current && !rigRunning) rigStatus.refresh(); // a calibration that ended: its dates
+    if (wasRigRunning.current && !rigRunning) {
+      rigStatus.refresh(); // a calibration that ended: its dates, and the seat it found
+      visualApi.rig().then(setRig, () => undefined);
+    }
     wasRigRunning.current = rigRunning;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rigRunning]);
   // Both screens: a start sends the plate's E-STOP count as rendered at the click.
   const [tt, setTt] = useTurntable(visible && !debugStep && !verdictShown, handRunning ? 1000 : 1500);
-  // On the hand screen the plate is connected read-only (torque off), so its angle is known.
+  // On the hand screen and the idle rig screen the plate is connected read-only (torque off), so its
+  // angle is known: Park ticks itself on both lists.
   const ttConnected = tt?.connected ?? null;
+  const readPlate =
+    (shown === "hand" && !handRunning) || (screen === "rig" && rigChain.available !== null && !rigRunning && !handRunning);
   useEffect(() => {
-    if (shown === "hand" && ttConnected === false && !handRunning) visualApi.connect(false).then(setTt, () => undefined);
-  }, [shown, ttConnected, handRunning, setTt]);
+    if (readPlate && ttConnected === false) visualApi.connect(false).then(setTt, () => undefined);
+  }, [readPlate, ttConnected, setTt]);
 
   const closeVerdict = () => {
     setChainSeen(chain?.started ?? null);
@@ -306,6 +312,9 @@ export function RigHandsView() {
             onMeasure={() => setScreen("hand")}
             onDebug={() => setDrawer(true)}
             estopCount={tt?.estop_count}
+            tt={tt}
+            setTt={setTt}
+            handEvent={lastHandEvent(chain, run)}
           />
         ) : handRunning && chain ? (
           <HandRunning

@@ -69,6 +69,7 @@ import { usePoll, useRigChain } from "./rigHandsData";
 import { fitOf, saveBlocks, solvedWell } from "./solve";
 import type { HandOverlay } from "./handOverlay";
 import { StepArt } from "./StepArt";
+import { HandFigure, TowerFigure } from "./MountFigures";
 import { StopDial } from "./StopDial";
 import { chainBusy, plateEstopNote } from "./rigHandsModel";
 import { overlayHidden, overlayPose, overlayShownIn } from "./overlayView";
@@ -1497,7 +1498,7 @@ export function VisualCalibrationView({
       case "mount":
         return {
           state: seen || begun ? "done" : "todo",
-          note: `side 0 at ${rig?.side0_stop ?? 180}°`,
+          note: `side 0 → camera A at ${rig?.swap_angle ?? 180}°`,
         };
       case "camera":
         return {
@@ -2110,8 +2111,13 @@ export function VisualCalibrationView({
               </div>
             )}
 
-            {(step.art || dial) && (
+            {(step.art || step.figure || dial) && (
               <div className="visual-cal-stage">
+                {step.figure && (
+                  <div className="rh-figs">
+                    {step.figure === "tower" ? <TowerFigure swap={rig?.swap_angle ?? 180} /> : <HandFigure swap={rig?.swap_angle ?? 180} />}
+                  </div>
+                )}
                 {step.art && <StepArt art={step.art} />}
                 {dial}
               </div>

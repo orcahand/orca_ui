@@ -22,6 +22,7 @@ import {
   gateOf,
   handBoards,
   handRunState,
+  lastHandEvent,
   lastRigEvent,
   lostChain,
   lostText,
@@ -40,12 +41,18 @@ import {
   prepStale,
   prepTick,
   quarterTurn,
+  redoes,
   rememberChain,
   rigDial,
   rigStation,
   rigVerdictName,
   rigVerdictOf,
   stopAt,
+  TOWER_PREP,
+  TOWER_PREP_AFTER,
+  towerGate,
+  towerGateHint,
+  towerSeatOf,
   trendLine,
   turnedSize,
   verdictOf,
@@ -597,4 +604,56 @@ test('a hand without a motor calibration is drawn open; a calibrated one follows
   assert.equal(overlayPose(true, joints), null)
   assert.equal(overlayPose(null, joints), null) // no motor session: nothing to say, the stream
   assert.equal(overlayPose(false, undefined), null)
+})
+
+test('the tower list gates Calibrate and Check: Park by the console, three ticks by hand, Redo and a hand on the plate reopen', () => {
+  const t0 = Date.parse('2026-11-28T10:00:00')
+  const left = (p) => prepLeft(p.ticks, TOWER_PREP)
+  let p = prepAuto(prepOf(null), 'parked', t0)
+  assert.deepEqual(left(p), ['hand', 'seated', 'clear'])
+  assert.equal(towerGateHint(left(p)), 'Tick the 3 items above first.')
+  assert.deepEqual(towerGate(left(p)), { calibrate: false, check: false })
+  assert.equal(towerGateHint(left(prepTick(prepTick(p, 'hand', true, t0), 'seated', true, t0))), 'Tick the 1 item above first.')
+  for (const id of ['hand', 'seated', 'clear']) p = prepTick(p, id, true, t0 + 1000)
+  assert.deepEqual(left(p), [])
+  assert.equal(towerGateHint(left(p)), null)
+  assert.deepEqual(towerGate(left(p)), { calibrate: true, check: true })
+  // Ticked by hand, not parked: the gate waits for Park.
+  const unparked = prepTick(prepTick(prepTick(prepOf(null), 'hand', true, t0), 'seated', true, t0), 'clear', true, t0)
+  assert.match(towerGateHint(left(unparked)), /^Park the plate/)
+  // Check takes its photo where the plate is: the plate unread (no Park tick) blocks only Calibrate.
+  assert.deepEqual(towerGate(left(unparked)), { calibrate: false, check: true })
+  // The tower is seated on the parked plate: redoing Park or the hand reopens the seat and the path.
+  assert.deepEqual(prepRedo(p, 'parked', TOWER_PREP_AFTER).ticks, { hand: true })
+  assert.equal(prepRedo(p, 'parked', TOWER_PREP_AFTER).held, true)
+  assert.deepEqual(prepRedo(p, 'seated', TOWER_PREP_AFTER).ticks, { parked: true, hand: true })
+  assert.deepEqual(redoes('hand', TOWER_PREP_AFTER), ['hand', 'seated', 'clear'])
+  for (const [id, after] of Object.entries(TOWER_PREP_AFTER))
+    for (const a of after) assert.ok(TOWER_PREP.indexOf(a) > TOWER_PREP.indexOf(id))
+  // A hand run started after the first tick (the one button's or the debug steps'): the list is stale.
+  assert.equal(lastHandEvent(null, null), null)
+  assert.equal(lastHandEvent({ started: t0 / 1000 + 60 }, { started: t0 / 1000 - 60 }), t0 + 60_000)
+  assert.equal(prepStale(p, lastHandEvent({ started: t0 / 1000 + 60 }, null)), true)
+  assert.equal(prepStale(p, lastHandEvent({ started: t0 / 1000 - 60 }, null)), false)
+})
+
+test("a rig calibration's tower seat comes from its solve's mounting_found warning", () => {
+  const chain = (rot, cam) => ({
+    steps: [
+      { name: 'camera_sweep', result: cam === undefined ? null : { warnings: cam } },
+      { name: 'rotation_sweep', result: rot === undefined ? null : { warnings: rot } },
+    ],
+  })
+  const found = (n, side0) => ({ code: 'mounting_found', severity: 'info', message: `Tower mounted at ${n}°: side 0 faces the camera at ${side0}°.` })
+  assert.equal(towerSeatOf(chain([found(180, 0)])), 180) // 28 Nov: side 0 to the camera at plate 0
+  assert.equal(towerSeatOf(chain([found(0, 180)])), 0) // 26 Nov: as the CAD, at the park
+  assert.equal(towerSeatOf(chain([{ code: 'residual_high', message: 'The fit is 2 px' }, found(270, 270)])), 270)
+  assert.equal(towerSeatOf(chain(undefined, [found(90, 90)])), 90) // the rotation solve never ran: the camera solve's
+  assert.equal(towerSeatOf(chain([found(0, 180)], [found(180, 0)])), 0) // the rotation solve's wins
+  const unusual = { code: 'mounting_unusual', message: 'The tower sits at 40°, not at one of the mountings.' }
+  assert.equal(towerSeatOf(chain([unusual])), null)
+  assert.equal(towerSeatOf(chain([unusual], [found(0, 180)])), null) // the rotation solve said it: off the seats, not the camera solve's 0
+  assert.equal(towerSeatOf(chain(['a plain string warning'])), null)
+  assert.equal(towerSeatOf({ steps: [] }), null)
+  assert.equal(towerSeatOf(null), null)
 })
