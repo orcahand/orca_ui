@@ -30,9 +30,13 @@ import {
   mmss,
   opensOn,
   parkedAt,
+  plateAt,
+  PREP_AFTER,
+  prepAuto,
   plateEstopNote,
   prepLeft,
   prepOf,
+  prepRedo,
   prepStale,
   prepTick,
   quarterTurn,
@@ -475,6 +479,62 @@ test('the live camera canvas is laid over its tile and letterboxed, so its pixel
   assert.match(view, /max-height:\s*\d+vh/)
   const tsx = readFileSync(new URL('../src/components/visual/LiveCameras.tsx', import.meta.url), 'utf8')
   assert.match(tsx, /aspectRatio: cameraTileAspect\(/)
+})
+
+test('a done step reopens: it and the ticks resting on it untick, the list keeps its date', () => {
+  const t0 = Date.parse('2026-11-28T10:00:00')
+  let p = prepTick(prepOf(null), 'parked', true, t0)
+  for (const id of ['tower', 'mount', 'cables']) p = prepTick(p, id, true, t0 + 1000)
+  // The plate moved before the hand went on: Park again, the tower stays off.
+  const r = prepRedo(p, 'parked')
+  assert.deepEqual(r.ticks, { tower: true })
+  assert.equal(r.since, t0)
+  assert.equal(r.held, true)
+  assert.deepEqual(prepRedo(p, 'tower').ticks, { parked: true })
+  assert.deepEqual(prepRedo(p, 'mount').ticks, { parked: true, tower: true })
+  assert.deepEqual(prepRedo(p, 'cables').ticks, { parked: true, tower: true, mount: true })
+  assert.equal(prepRedo(p, 'mount').held, undefined) // only Park is held
+  assert.deepEqual(prepLeft({ ...prepRedo(p, 'mount').ticks, connected: true }), ['mount', 'cables'])
+  // Every step a redo reaches comes later on the list.
+  for (const [id, after] of Object.entries(PREP_AFTER))
+    for (const a of after) assert.ok(['parked', 'tower', 'mount', 'cables', 'connected'].indexOf(a) > ['parked', 'tower', 'mount', 'cables', 'connected'].indexOf(id))
+  // The hold is kept by the browser, and an older list without it reads as not held.
+  assert.equal(prepOf(JSON.parse(JSON.stringify(r))).held, true)
+  assert.equal(prepOf({ since: t0, ticks: {} }).held, undefined)
+})
+
+test('a reopened Park stays open while the plate still reads parked, until it is seen away or Park is pressed', () => {
+  const t = (angle, torque = false, connected = true) => ({ connected, torque, angle })
+  assert.equal(plateAt(t(180.5), 180), 'parked')
+  assert.equal(plateAt(t(180.5, true), 180), 'unknown') // torqued: not let go
+  assert.equal(plateAt(t(177), 180), 'unknown') // between the tolerance and twice it: jitter, not away
+  assert.equal(plateAt(t(176), 180), 'unknown')
+  assert.equal(plateAt(t(175.9), 180), 'away')
+  assert.equal(plateAt(t(null), 180), 'unknown')
+  assert.equal(plateAt(t(180, false, false), 180), 'unknown')
+
+  const t0 = Date.parse('2026-11-28T10:00:00')
+  const fresh = prepOf(null)
+  const ticked = prepAuto(fresh, 'parked', t0)
+  assert.equal(ticked.ticks.parked, true) // the console ticks it
+  assert.equal(prepAuto(ticked, 'parked'), ticked) // nothing to do: the same list
+  // The tick never drops by itself: the plate turns while the hand goes on (176°) and for the cables.
+  assert.equal(prepAuto(ticked, 'away'), ticked)
+  // Reopened at the park: the rule doesn't tick it straight back.
+  const reopened = prepRedo(ticked, 'parked')
+  assert.equal(prepAuto(reopened, 'parked'), reopened)
+  assert.equal(prepAuto(reopened, 'unknown'), reopened)
+  // Seen away, then back: ticked again.
+  const away = prepAuto(reopened, 'away')
+  assert.equal(away.held, undefined)
+  assert.equal(away.ticks.parked, undefined)
+  assert.equal(prepAuto(away, 'parked').ticks.parked, true)
+  // Or Park pressed (or It is parked): ticked, the hold ends.
+  const pressed = prepTick(reopened, 'parked', true)
+  assert.equal(pressed.ticks.parked, true)
+  assert.equal(pressed.held, undefined)
+  // Another tick while held keeps the hold.
+  assert.equal(prepTick(reopened, 'tower', true).held, true)
 })
 
 test('one board is one candidate: its two CDC ports, the held one pinned', () => {

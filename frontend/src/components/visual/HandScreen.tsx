@@ -30,14 +30,18 @@ import {
   measurePlan,
   mmss,
   NO_PREP,
-  parkedAt,
+  plateAt,
+  prepAuto,
   prepLeft,
   prepOf,
+  prepRedo,
   prepStale,
   prepTick,
+  redoes,
   stopAt,
   trendLine,
   verdictOf,
+  PREP_NAME,
   type Prep,
   type PrepId,
 } from "./rigHandsModel";
@@ -137,12 +141,15 @@ export function HandPrepare({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const tick = (id: PrepId, on = true) =>
+  const update = (f: (p: Prep) => Prep) =>
     setPrep((p) => {
-      const next = prepTick(p, id, on);
-      store(PREP_KEY, next);
+      const next = f(p);
+      if (next !== p) store(PREP_KEY, next);
       return next;
     });
+  const tick = (id: PrepId, on = true) => update((p) => prepTick(p, id, on));
+  // A done step reopened: it and the ticks resting on it (rigHandsModel.PREP_AFTER).
+  const redo = (id: PrepId) => update((p) => prepRedo(p, id));
   // The tower went on the plate since the first tick (a rig check or calibration, here or from
   // anywhere else): the list starts again.
   useEffect(() => {
@@ -153,11 +160,29 @@ export function HandPrepare({
   }, [prep, rigEvent]);
 
   const swap = rig?.swap_angle ?? 180;
-  const atPark = !!tt?.connected && !tt.torque && parkedAt(tt.angle, swap);
+  // Park's own rule (rigHandsModel.prepAuto): the plate read at the swap angle with the torque off
+  // ticks it; a Park reopened by hand waits until the plate has been seen away first.
+  const plate = plateAt(tt, swap);
   useEffect(() => {
-    if (atPark && !ticks.parked) tick("parked");
+    update((p) => prepAuto(p, plate));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atPark, ticks.parked]);
+  }, [plate, ticks.parked, prep.held]);
+  const plateOff =
+    tt?.connected && tt.angle !== null && tt.angle !== undefined && plate !== "parked" ? tt.angle : null;
+  const redoLink = (id: PrepId) => (
+    <button
+      className="rh-link"
+      onClick={() => redo(id)}
+      disabled={!!busy}
+      title={
+        redoes(id).length > 1
+          ? `Untick this and what rests on it: ${redoes(id).slice(1).map((r) => PREP_NAME[r]).join(", ")}`
+          : "Untick this step"
+      }
+    >
+      Redo
+    </button>
+  );
 
   // The boards are probed when the hand settles (connected or gone), not on every step between.
   const settled = status?.state === "connected" || status?.state === "disconnected" ? status.state : null;
@@ -273,10 +298,34 @@ export function HandPrepare({
           </Note>
         )}
         <ol className="rh-checklist">
-          <Check n={1} state={done.parked ? "done" : "todo"} title="Park the plate" side={<span className="rh-auto">auto</span>}>
+          <Check
+            n={1}
+            state={done.parked ? "done" : "todo"}
+            title="Park the plate"
+            side={done.parked ? redoLink("parked") : <span className="rh-auto">auto</span>}
+          >
             {done.parked ? (
               <>
                 Parked at <span className="rh-num">{swap}°</span>: the two rods face you, and the plate turns freely by hand.
+                {!done.mount && plateOff !== null && Math.abs(plateOff - swap) > 2 && (
+                  <Note tone="warn">
+                    The plate reads <span className="rh-num">{plateOff.toFixed(0)}°</span>. If it turned before the hand
+                    went on, Redo and park it again.
+                  </Note>
+                )}
+              </>
+            ) : prep.held && plate === "parked" ? (
+              <>
+                Reopened. The plate reads <span className="rh-num">{tt?.angle?.toFixed(0)}°</span>, at the park, torque
+                off: tick it once the rods face you again.
+                <div className="rh-row">
+                  <button className="btn btn-secondary rh-tick" onClick={() => tick("parked")} disabled={!!busy}>
+                    It is parked
+                  </button>
+                  <button className="rh-link" onClick={() => void park()} disabled={!!busy || !!blocked}>
+                    {busy === "parking…" ? "parking…" : "Park it again"}
+                  </button>
+                </div>
               </>
             ) : (
               <>
@@ -289,7 +338,7 @@ export function HandPrepare({
               </>
             )}
           </Check>
-          <Check n={2} state={done.tower ? "done" : "todo"} title="The tower is off the plate">
+          <Check n={2} state={done.tower ? "done" : "todo"} title="The tower is off the plate" side={done.tower && redoLink("tower")}>
             Undo the four side screws and lift the tower straight up off the rods.
             {!done.tower && (
               <div>
@@ -299,7 +348,7 @@ export function HandPrepare({
               </div>
             )}
           </Check>
-          <Check n={3} state={done.mount ? "done" : "todo"} title="Mount the hand: thumb side toward camera A">
+          <Check n={3} state={done.mount ? "done" : "todo"} title="Mount the hand: thumb side toward camera A" side={done.mount && redoLink("mount")}>
             On the same two rods, upright, then the four side screws.
             {!done.mount && (
               <>
@@ -315,7 +364,7 @@ export function HandPrepare({
               </>
             )}
           </Check>
-          <Check n={4} state={done.cables ? "done" : "todo"} title="Leave slack in the cables">
+          <Check n={4} state={done.cables ? "done" : "todo"} title="Leave slack in the cables" side={done.cables && redoLink("cables")}>
             Turn the plate by hand from one end to the other (<span className="rh-num">{rig?.travel ?? 320}°</span>). Nothing
             should pull or catch.
             {!done.cables && (
