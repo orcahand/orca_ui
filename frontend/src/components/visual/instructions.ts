@@ -28,6 +28,7 @@ export type StepId =
   | 'hand-pose'
   | 'hand-control'
 export type Art = 'mount' | 'camera' | 'light' | 'swap'
+export type Figure = 'tower' | 'hand' // MountFigures: the parked plate from above
 
 export interface StepDef {
   id: StepId
@@ -37,6 +38,7 @@ export interface StepDef {
   copy: (rig: RigInfo | null) => string
   items?: (rig: RigInfo | null) => string[] // numbered, in the order they are done
   art?: Art
+  figure?: Figure
   live?: boolean // the camera image belongs on this step
   overlay?: boolean // the model overlay starts on (it can be switched on wherever the camera shows)
   sweep?: SessionKind // the motor turns the plate through the stops into a session of this kind
@@ -44,7 +46,8 @@ export interface StepDef {
   research?: boolean // a research extra of the hand study: shown only with --research-ui
 }
 
-const side0 = (rig: RigInfo | null) => `${rig?.side0_stop ?? 180}°`
+const park = (rig: RigInfo | null) => `${rig?.swap_angle ?? 180}°`
+const turned = (rig: RigInfo | null) => (rig?.mounting ? ((Math.round(rig.mounting.yaw) % 360) + 360) % 360 : 0)
 
 export const STEPS: StepDef[] = [
   {
@@ -52,8 +55,15 @@ export const STEPS: StepDef[] = [
     phase: 'rig',
     title: 'Mount the tower',
     copy: (rig) =>
-      `The calibration tower goes on the hand connector: the two rods, then four radial M3. It bolts on any of four ways; all work, the calibration finds which way it sits${rig?.mounting ? ` (now: side 0 faces the camera at ${side0(rig)})` : ''}.`,
+      `The calibration tower goes on the hand connector the same way every time: on the parked plate, the side marked “0 → camera” facing camera A. A tower seated another way is found by the calibration and named in its result${turned(rig) ? ` (the last calibration found it turned ${turned(rig)}°)` : ''}.`,
+    items: (rig) => [
+      `Park the plate at ${park(rig)}: Park the plate on Rig & hands (or Park for the swap on Mount the hand) turns it there and lets go.`,
+      'Take the hand off if one is on: undo the four radial M3, lift it straight up off the two rods.',
+      `Keep the plate at ${park(rig)}. Put the tower on the two rods, upright, with the side marked “0 → camera” facing CAMERA A (the low camera); side 1 then faces camera B. Slide it fully down, flat, then the four radial M3.`,
+      'No cable on the plate or across its turn, nothing between the tower and the cameras.',
+    ],
     art: 'mount',
+    figure: 'tower',
     live: true,
     overlay: true,
   },
@@ -105,10 +115,10 @@ export const STEPS: StepDef[] = [
       'Close any camera app that sets the cameras’ focus and exposure (Logi Tune for Logitech cameras). Don’t touch the cameras.',
       `Press “Park for the swap”: the plate turns to ${rig?.swap_angle ?? 180}° (the connector’s two rods side by side, facing you) and the torque is released. The plate then turns freely by hand; its angle is kept.`,
       'Take the tower off: undo the four radial M3, lift it straight up off the two rods.',
-      `Put the hand on the same two rods, upright: at the parked ${rig?.swap_angle ?? 180}° the THUMB AND INDEX SIDE FACES CAMERA A (the low camera), the little-finger side away. The palm can’t face camera A. Thumb side away from camera A means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
+      `Keep the plate parked at ${park(rig)} (don’t turn it) and put the hand on the same two rods, upright: the THUMB AND INDEX SIDE FACES CAMERA A (the low camera), the little-finger side away. The palm can’t face camera A. Thumb side away from camera A means it is the wrong way round (lift it off, turn it 180°). The overlay shows how it should sit. Then the four radial M3.`,
       'Route the hand’s cables with slack for the plate’s full 320°: turn the plate by hand from end to end once and check nothing pulls or catches.',
     ],
-    art: 'swap',
+    figure: 'hand',
     live: true,
     overlay: true,
   },

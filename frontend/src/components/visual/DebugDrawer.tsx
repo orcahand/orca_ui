@@ -15,6 +15,11 @@ import { Note } from "./rigHandsUi";
 type Mark = "ok" | "warn" | "idle";
 const GLYPH: Record<Mark, string> = { ok: "✓", warn: "!", idle: "○" };
 const short = (d: string) => d.split("/").pop() || d;
+/** The tower's seat as the instructions want it, and the last calibration's when it was turned from it. */
+function mountLast(rig: RigInfo | null): string {
+  const turned = rig?.mounting ? ((Math.round(rig.mounting.yaw) % 360) + 360) % 360 : 0;
+  return `side 0 toward camera A, plate parked at ${rig?.swap_angle ?? 180}°${turned ? ` · the last calibration found it turned ${turned}°` : ""}`;
+}
 const FOCUSABLE = "button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
 
 function Row({
@@ -123,7 +128,7 @@ export function DebugDrawer({
   const rigDevices = new Set(rig?.rig_board.devices ?? []);
 
   const known: Partial<Record<StepId, { mark: Mark; last: string }>> = {
-    mount: { mark: "idle", last: rig?.side0_stop != null ? `side 0 faces camera A at ${rig.side0_stop}°` : "" },
+    mount: { mark: "idle", last: mountLast(rig) },
     camera: { mark: "idle", last: "A low, almost level · B high, 45° down" },
     lens: { mark: "idle", last: "one photo per camera at every stop, then a solve" },
     rotation: {

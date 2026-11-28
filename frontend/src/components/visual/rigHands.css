@@ -3,7 +3,8 @@
    corners; every state an icon, a colour and a word. Both themes come from theme.css's tokens. */
 
 .rh,
-.rh-drawer {
+.rh-drawer,
+.rh-figs {
   --rh-surface: var(--panel-strong);
   --rh-surface-2: rgb(var(--overlay-rgb) / 0.05);
   --rh-border: var(--panel-border-strong);
@@ -560,6 +561,12 @@
 .rh-fig-thumb { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; }
 .rh-fig-text { fill: var(--rh-strong); font-family: var(--font-ui); font-size: 9px; }
 .rh-fig-text.dim { fill: var(--muted); }
+.rh-fig-dim { opacity: 0.55; }
+.rh-fig-tower { fill: rgb(var(--overlay-rgb) / 0.06); stroke: var(--rh-strong); stroke-width: 1.5; }
+.rh-fig-side0 { stroke: var(--accent); stroke-width: 4; }
+.rh-fig-side-label { fill: var(--rh-strong); font-family: var(--font-ui); font-size: 11px; font-weight: 700; }
+.rh-fig-side-label.accent { fill: var(--accent); }
+.rh-fig-side-label.dim { fill: var(--muted); font-weight: 400; }
 
 /* --- Progress --- */
 

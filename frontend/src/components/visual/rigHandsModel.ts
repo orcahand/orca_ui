@@ -317,28 +317,28 @@ export const PREP_NAME: Record<PrepId, string> = {
   connected: "Connect the hand",
 };
 
-/** The assembler's ticks on the hand's list, and when the first of them was made (ms). `held`:
- * Park was reopened by hand, so the console does not tick it again until it has seen the plate
- * away from the swap angle (or Park is pressed). */
-export interface Prep {
+/** The assembler's ticks on a prepare list (the hand's: PrepId; the tower's: TowerPrepId), and when
+ * the first of them was made (ms). `held`: Park was reopened by hand, so the console does not tick
+ * it again until it has seen the plate away from the swap angle (or Park is pressed). */
+export interface Prep<I extends string = PrepId> {
   since: number | null;
-  ticks: Partial<Record<PrepId, boolean>>;
+  ticks: Partial<Record<I, boolean>>;
   held?: boolean;
 }
 
-export const NO_PREP: Prep = { since: null, ticks: {} };
+export const NO_PREP: Prep<never> = { since: null, ticks: {} };
 
 /** The list as this browser kept it (anything else, an older shape included, is no ticks). */
-export function prepOf(saved: unknown): Prep {
-  const p = saved as Partial<Prep> | null;
+export function prepOf<I extends string = PrepId>(saved: unknown): Prep<I> {
+  const p = saved as Partial<Prep<I>> | null;
   return p && typeof p === "object" && typeof p.since === "number" && p.ticks && typeof p.ticks === "object"
     ? { since: p.since, ticks: p.ticks, ...(p.held === true ? { held: true } : {}) }
     : NO_PREP;
 }
 
 /** The list with one more tick (the first one dates it). Ticking Park ends a hold on it. */
-export function prepTick(p: Prep, id: PrepId, on: boolean, now = Date.now()): Prep {
-  const next: Prep = { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
+export function prepTick<I extends string>(p: Prep<I>, id: I, on: boolean, now = Date.now()): Prep<I> {
+  const next: Prep<I> = { since: p.since ?? now, ticks: { ...p.ticks, [id]: on } };
   if (p.held && !(id === "parked" && on)) next.held = true;
   return next;
 }
@@ -354,18 +354,22 @@ export const PREP_AFTER: Record<PrepId, PrepId[]> = {
   connected: [],
 };
 
-/** The ticks one redo takes back: the step and what rests on it. */
-export function redoes(id: PrepId): PrepId[] {
-  return [id, ...PREP_AFTER[id]];
+/** The ticks one redo takes back: the step and what rests on it (`after`: the list's own map). */
+export function redoes(id: PrepId): PrepId[];
+export function redoes<I extends string>(id: I, after: Record<I, I[]>): I[];
+export function redoes(id: string, after: Record<string, string[]> = PREP_AFTER): string[] {
+  return [id, ...after[id]];
 }
 
 /** The list with a done step reopened: it and every tick resting on it untick. A reopened Park
  * is held, so the console's own Park rule doesn't tick it straight back while the plate still
  * reads parked. The list keeps its date. */
-export function prepRedo(p: Prep, id: PrepId): Prep {
+export function prepRedo(p: Prep, id: PrepId): Prep;
+export function prepRedo<I extends string>(p: Prep<I>, id: I, after: Record<I, I[]>): Prep<I>;
+export function prepRedo(p: Prep<string>, id: string, after: Record<string, string[]> = PREP_AFTER): Prep<string> {
   const ticks = { ...p.ticks };
-  for (const r of redoes(id)) delete ticks[r];
-  const next: Prep = { since: p.since, ticks };
+  for (const r of redoes(id, after)) delete ticks[r];
+  const next: Prep<string> = { since: p.since, ticks };
   if (id === "parked" || p.held) next.held = true;
   return next;
 }
@@ -388,12 +392,12 @@ export function plateAt(
  * plate has not been seen away since. The tick never drops by itself (the plate turns while the
  * hand goes on and while the cables are checked): Redo takes it back. Returns `p` itself when
  * nothing changes. */
-export function prepAuto(p: Prep, plate: PlateAt, now = Date.now()): Prep {
+export function prepAuto<I extends string>(p: Prep<I>, plate: PlateAt, now = Date.now()): Prep<I> {
   if (p.held && plate === "away") {
-    const next: Prep = { since: p.since, ticks: p.ticks };
+    const next: Prep<I> = { since: p.since, ticks: p.ticks };
     return next;
   }
-  if (!p.held && plate === "parked" && !p.ticks.parked) return prepTick(p, "parked", true, now);
+  if (!p.held && plate === "parked" && !p.ticks["parked" as I]) return prepTick(p, "parked" as I, true, now);
   return p;
 }
 
@@ -409,14 +413,78 @@ export function lastRigEvent(status: RigStatus | null, chain: RigChain | null): 
 }
 
 /** Ticks made before the tower last went on the plate (from this page or any other): the hand's
- * list starts again. */
-export function prepStale(p: Prep, lastEvent: number | null): boolean {
+ * list starts again. The same for the tower's list and the hand (lastHandEvent). */
+export function prepStale(p: Pick<Prep<string>, "since">, lastEvent: number | null): boolean {
   return p.since !== null && lastEvent !== null && lastEvent > p.since;
 }
 
-/** What is left to tick before Start. */
-export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
-  return PREP.filter((p) => !done[p]);
+/** What is left to tick before Start (`order`: the list's own steps). */
+export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[];
+export function prepLeft<I extends string>(done: Partial<Record<I, boolean>>, order: readonly I[]): I[];
+export function prepLeft(done: Partial<Record<string, boolean>>, order: readonly string[] = PREP): string[] {
+  return order.filter((p) => !done[p]);
+}
+
+/** The tower's list before a rig check or calibration, shaped like the hand's: Park ticked by the
+ * console, the other three by the assembler. All four gate Calibrate (it turns the plate anyway);
+ * Check takes one photo where the plate is, so the three by hand gate it (the plate may be unread). The tower is seated
+ * on the parked plate with side 0 toward camera A: then its seat matches the CAD's (mounting yaw 0,
+ * side 0 facing camera A at the CAD's side0_stop, 180°, the park in rig v1). */
+export type TowerPrepId = "parked" | "hand" | "seated" | "clear";
+export const TOWER_PREP: TowerPrepId[] = ["parked", "hand", "seated", "clear"];
+export const TOWER_MANUAL: TowerPrepId[] = ["hand", "seated", "clear"];
+export const TOWER_PREP_NAME: Record<TowerPrepId, string> = {
+  parked: "Park the plate",
+  hand: "The hand is off",
+  seated: "Seat the tower",
+  clear: "Nothing in the way",
+};
+/** The tower is seated on the parked plate with the hand off; the plate's path is checked with the
+ * tower on. */
+export const TOWER_PREP_AFTER: Record<TowerPrepId, TowerPrepId[]> = {
+  parked: ["seated", "clear"],
+  hand: ["seated", "clear"],
+  seated: ["clear"],
+  clear: [],
+};
+
+/** What the gate under the tower's list says while something is left on it, null once all is ticked. */
+export function towerGateHint(left: readonly TowerPrepId[]): string | null {
+  const manual = left.filter((p) => TOWER_MANUAL.includes(p)).length;
+  if (manual) return `Tick the ${manual} item${manual > 1 ? "s" : ""} above first.`;
+  if (left.length) return "Park the plate (item 1) before you calibrate: it ticks itself once the plate is parked, torque off.";
+  return null;
+}
+
+/** The gate of each button: Calibrate wants the whole list, Check the three ticks by hand. */
+export function towerGate(left: readonly TowerPrepId[]): { calibrate: boolean; check: boolean } {
+  return { calibrate: left.length === 0, check: !left.some((p) => TOWER_MANUAL.includes(p)) };
+}
+
+/** The last time a hand went on the plate, as far as the backend says (ms): the one button's or
+ * the debug steps' hand run start. The tower's ticks from before are stale. */
+export function lastHandEvent(chain: { started?: number } | null, run: { started?: number } | null): number | null {
+  const at = [chain?.started, run?.started].filter((t): t is number => typeof t === "number" && Number.isFinite(t));
+  return at.length ? Math.max(...at) * 1000 : null;
+}
+
+/** How the tower sat in a rig calibration, from its solve's warnings (checks.py `mounting_found`,
+ * "Tower mounted at N°…"): N in [0, 360), the turn from the CAD's seat. The rotation solve's, else
+ * the camera solve's (the first solve that said anything about the mounting); null when neither found one. */
+export function towerSeatOf(chain: Pick<RigChain, "steps"> | null): number | null {
+  for (const name of ["rotation_sweep", "camera_sweep"]) {
+    const step = chain?.steps?.find((s) => s.name === name);
+    const warnings = (step?.result as { warnings?: unknown } | null | undefined)?.warnings;
+    const said = (Array.isArray(warnings) ? warnings : [])
+      .map((w) => (w ?? {}) as { code?: unknown; message?: unknown })
+      .filter((x) => typeof x.code === "string" && x.code.startsWith("mounting_"));
+    if (!said.length) continue;
+    // This solve said how the tower sat: off the connector's seats (mounting_unusual) is no seat.
+    const found = said.find((x) => x.code === "mounting_found");
+    const m = typeof found?.message === "string" ? /mounted at (-?\d+(?:\.\d+)?)°/.exec(found.message) : null;
+    return m ? ((Math.round(Number(m[1])) % 360) + 360) % 360 : null;
+  }
+  return null;
 }
 
 /** The boards that may be the hand, one per board: never the turntable's, and a board's two CDC

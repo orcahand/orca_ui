@@ -12,8 +12,9 @@ import { isOperationActive } from "../../state/operationStore";
 import { visualApi, type ChainSummary, type ErrorStats, type HandChain, type HandRun, type RigInfo, type Turntable } from "./api";
 import type { StepId } from "./instructions";
 import { LiveCameras } from "./LiveCameras";
+import { HandFigure } from "./MountFigures";
 import { useRigMissing } from "./missing";
-import { clearPrep, PREP_KEY, store, stored } from "./rigHandsData";
+import { clearPrep, clearTowerPrep, parkPlate, PREP_KEY, store, stored } from "./rigHandsData";
 import {
   CHAIN_TOTAL_MIN,
   chainProgress,
@@ -67,46 +68,6 @@ const RUNNING_TITLE: Record<string, string> = {
 const short = (d: string) => d.split("/").pop() || d;
 const side = (b: BoardEntry) => (b.side === "left" ? "Left hand" : b.side === "right" ? "Right hand" : "Hand");
 
-/** The plate from above: the thumb and index side toward camera A, the little finger away. */
-function PlateFigure() {
-  return (
-    <div className="rh-plate-fig">
-      <svg viewBox="-75 -80 150 155" role="img" aria-label="Plate from above: the thumb and index side faces camera A">
-        <defs>
-          <marker id="rh-arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-            <path d="M0 0 L10 5 L0 10z" className="rh-fig-accent-fill" />
-          </marker>
-        </defs>
-        <rect x="-16" y="-78" width="32" height="14" className="rh-fig-ink" />
-        <text x="0" y="-67.5" textAnchor="middle" className="rh-fig-label-inv">
-          CAM A
-        </text>
-        <circle cy="8" r="58" className="rh-fig-plate" />
-        <path d="M0 -34 L0 -56" className="rh-fig-accent-line" markerEnd="url(#rh-arr)" />
-        <rect x="-11" y="-30" width="22" height="70" rx="10" className="rh-fig-palm" />
-        <circle cx="0" cy="-19" r="4" className="rh-fig-accent-fill" />
-        <circle cx="0" cy="-4" r="4" className="rh-fig-finger" />
-        <circle cx="0" cy="11" r="4" className="rh-fig-finger" />
-        <circle cx="0" cy="26" r="4" className="rh-fig-finger" />
-        <path d="M-11 -18 q-18 -6 -16 -20" className="rh-fig-thumb" />
-        <text x="16" y="-16" className="rh-fig-text">
-          index
-        </text>
-        <text x="-50" y="-34" className="rh-fig-text">
-          thumb
-        </text>
-        <text x="16" y="30" className="rh-fig-text dim">
-          little
-        </text>
-      </svg>
-      <div className="rh-fig-text-block">
-        <b>Seen from above.</b> Camera A is the low camera. The thumb and index finger point toward it, the little finger
-        away. The palm can’t face camera A. If the thumb points away, lift the hand off and turn it round.
-      </div>
-    </div>
-  );
-}
-
 export function HandPrepare({
   rig,
   tt,
@@ -147,7 +108,10 @@ export function HandPrepare({
       if (next !== p) store(PREP_KEY, next);
       return next;
     });
-  const tick = (id: PrepId, on = true) => update((p) => prepTick(p, id, on));
+  const tick = (id: PrepId, on = true) => {
+    if (id === "tower" && on) clearTowerPrep(); // the tower came off: its list starts again
+    update((p) => prepTick(p, id, on));
+  };
   // A done step reopened: it and the ticks resting on it (rigHandsModel.PREP_AFTER).
   const redo = (id: PrepId) => update((p) => prepRedo(p, id));
   // The tower went on the plate since the first tick (a rig check or calibration, here or from
@@ -203,9 +167,7 @@ export function HandPrepare({
     setBusy("parking…");
     setError(null);
     try {
-      if (!tt?.connected) setTt(await visualApi.connect(false));
-      await visualApi.park(tt?.estop_count);
-      setTt(await visualApi.torqueOff());
+      await parkPlate(tt, setTt);
       tick("parked");
     } catch (e) {
       setError((e as Error).message);
@@ -228,6 +190,7 @@ export function HandPrepare({
     try {
       await visualApi.handChainStart(tt?.estop_count);
       clearPrep();
+      clearTowerPrep();
       setPrep(NO_PREP);
       onStarted();
     } catch (e) {
@@ -349,10 +312,11 @@ export function HandPrepare({
             )}
           </Check>
           <Check n={3} state={done.mount ? "done" : "todo"} title="Mount the hand: thumb side toward camera A" side={done.mount && redoLink("mount")}>
-            On the same two rods, upright, then the four side screws.
+            Keep the plate parked at <span className="rh-num">{swap}°</span>: don’t turn it. Put the hand on the same two rods,
+            upright, with the thumb and index side facing camera A, then do up the four side screws.
             {!done.mount && (
               <>
-                <PlateFigure />
+                <HandFigure swap={swap} />
                 <div className="rh-row">
                   <button className="btn btn-secondary rh-tick" onClick={() => tick("mount")}>
                     Done, it matches

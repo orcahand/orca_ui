@@ -162,3 +162,17 @@ export const PREP_KEY = "orca-ui.rig-hands.prep"; // the assembler's ticks on th
 export function clearPrep() {
   store(PREP_KEY, null);
 }
+
+export const TOWER_PREP_KEY = "orca-ui.rig-hands.tower-prep"; // the assembler's ticks on the tower's list (rigHandsModel.TowerPrepId)
+
+/** The tower's list starts again: once the tower came off, or a hand went on the plate. */
+export function clearTowerPrep() {
+  store(TOWER_PREP_KEY, null);
+}
+
+/** Park for a swap: the plate connected (torque off) if it isn't, turned to the swap angle, let go. */
+export async function parkPlate(tt: Turntable | null, setTt: (t: Turntable) => void) {
+  if (!tt?.connected) setTt(await visualApi.connect(false));
+  await visualApi.park(tt?.estop_count);
+  setTt(await visualApi.torqueOff());
+}
