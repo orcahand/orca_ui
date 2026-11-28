@@ -1981,17 +1981,27 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             raise ChainStopped(view.get("stopped") or "stopped")
         if view["state"] != "done":
             ran = view.get("run") or status.get("run")
-            # what the run found, for the summary: a check's per-joint numbers, a measurement's run (its
-            # held-out accuracy when it was not accepted)
-            found = {"run": ran, **((run_hand_module().check_results(Path(ran)) or {}) if check_of and ran else {})}
-            raise StepFailed(view.get("reason") or f"the run {view['state']}", found if ran else None)
+            # what the run found, for the summary: a check's per-joint numbers, a measurement's ranges
+            # staged and whether they were made the hand's (its held-out accuracy is in its results)
+            raise StepFailed(view.get("reason") or f"the run {view['state']}", run_found(ran, check_of) if ran else None)
         hand_back(chain)
-        return {"run": view.get("run") or status.get("run")}
+        return run_found(view.get("run") or status.get("run"), check_of)
+
+    def run_found(ran: str, check_of: str | None) -> dict:
+        """A hand run's step result, explicit keys: `run` its folder; a measurement's `recorded` and
+        `missing` joints and whether it succeeded (`successful`, `why`: run_hand.outcome); a check's
+        numbers (run_hand.check_results) with `calibration` the calibration it scored under (check.json's
+        own "run"), never in place of the folder."""
+        rh = run_hand_module()
+        if check_of:
+            res = dict(rh.check_results(Path(ran)) or {})
+            return {**res, "calibration": res.pop("run", None), "run": ran}
+        o = rh.outcome(Path(ran))
+        return {"run": ran, "recorded": o["recorded"], "missing": o["missing"], "successful": o["successful"],
+                "why": o["why"]}
 
     def chain_measure(chain) -> dict:
-        out = chain_run(chain, None)
-        o = run_hand_module().outcome(Path(out["run"]))
-        return {**out, "recorded": o["recorded"], "missing": o["missing"]}
+        return chain_run(chain, None)
 
     def no_board_store(hand_obj) -> str | None:
         """Why the hand's board cannot keep a calibration (a plain adapter, a firmware without the
@@ -2030,8 +2040,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def chain_check(chain) -> dict:
         measured = chain.result("measure") or {}
-        out = chain_run(chain, measured.get("run"))
-        return {**out, **(run_hand_module().check_results(Path(out["run"])) or {})}
+        return chain_run(chain, measured.get("run"))
 
     CHAIN_STEPS = {"calibrate": chain_calibrate, "measure": chain_measure, "write": chain_write,
                    "check": chain_check}
@@ -2070,20 +2079,25 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         missing = (steps["measure"].get("result") or {}).get("missing") or []
         if verdict == "pass" and write["state"] == "skipped":
             verdict = "not_written"
+        warn_why = str(held_out.get("why") or "").rstrip(".") if held_out.get("verdict") == "warn" else None
+        warned = f"Accepted with a warning: {warn_why}. Tell Diego before this hand ships." if warn_why else None
         if verdict == "pass":
-            nxt = "Results look fine: unplug the hand and take the next one."
+            parts = []
             if missing:
                 # TODO(decision): no re-run of the missing joints yet: the hand is set aside.
-                nxt = (f"{len(missing)} joint{'s' if len(missing) > 1 else ''} not measured ({', '.join(missing)}; "
-                       "they keep the model's range here and on the board): set this hand aside and tell Diego.")
-            if held_out.get("verdict") == "warn":
-                nxt += f" Accepted with a warning: {held_out.get('why')}. Tell Diego."
+                parts.append(f"{len(missing)} joint{'s' if len(missing) > 1 else ''} not measured ({', '.join(missing)}; "
+                             "they keep the model's range here and on the board): set this hand aside and tell Diego.")
+            if warned:
+                parts.append(warned)
+            nxt = " ".join(parts) or "Results look fine: unplug the hand and take the next one."
         elif verdict == "not_written":
             why = str(write.get("reason") or "").removeprefix("the board was not written: ")
             nxt = f"Measured, but the board was not written: {why}. {WRITE_FIX}"
             if missing:
                 nxt += (f" Also {len(missing)} joint{'s' if len(missing) > 1 else ''} not measured "
                         f"({', '.join(missing)}): set this hand aside and tell Diego.")
+            if warn_why:
+                nxt += f" The measurement was accepted with a warning: {warn_why}. Tell Diego before this hand ships."
         elif verdict == "stopped":
             nxt = (f"{stopped_as(status.get('stopped'))} during {steps[failed]['label'] if failed else 'the steps'}: "
                    "hand and plate torque off.")
@@ -2113,7 +2127,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/hand-chain/start")
     def hand_chain_start(body: Operator | None = None) -> dict:
-        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~50 min).
+        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~48 min:
+        4 + 35 + 1 + 8, the console's CHAIN_MINUTES in rigHandsModel.ts).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = measure.get("chain")
