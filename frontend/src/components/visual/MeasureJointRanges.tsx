@@ -53,7 +53,7 @@ export function runsFor(run: HandRun | null, handId: string | null): { mine: Han
 }
 
 export function runNote(run: HandRun | null): string {
-  if (!run || run.state === "idle") return "~65 min";
+  if (!run || run.state === "idle") return "~35 min";
   if (run.state === "running") {
     const block = run.progress?.steps.find((s) => s.state === "running");
     return block?.poses ? `${block.taken} / ${block.poses} · ${block.label}` : (block?.label ?? "starting");
@@ -167,8 +167,8 @@ export function MeasureRun({
             title={
               blocked ??
               (kind === "check"
-                ? "Check both cameras, then photograph 6 poses with the ranges in force (about 5 minutes)"
-                : "Check both cameras, then start the run (about 65 minutes)")
+                ? "Check both cameras, then photograph 12 held-out poses with the ranges in force (about 8 minutes)"
+                : "Check both cameras, then start the run (about 35 minutes)")
             }
           >
             {busy

@@ -450,7 +450,7 @@ export function HandRunning({
           : "Every joint driven to its stops.";
     if (name === "measure" || name === "check") {
       const measuring = mine && (mine.kind ?? "measure") === "measure" ? mine : null;
-      const n = name === "check" ? "6 poses with the ranges now on the board, about 5 min." : measurePlan(measuring);
+      const n = name === "check" ? "12 held-out poses with the ranges now on the board, per joint, about 8 min." : measurePlan(measuring);
       if (s.state === "running" && p.poses)
         return (
           <>

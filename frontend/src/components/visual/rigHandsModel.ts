@@ -365,8 +365,10 @@ export function plateEstopNote(t: { estopped?: boolean } | null | undefined): st
   return t?.estopped ? PLATE_ESTOP_NOTE : null;
 }
 
-/** Minutes each of the one button's steps takes, about (the run's own estimate replaces measure's). */
-export const CHAIN_MINUTES: Record<string, number> = { calibrate: 4, measure: 65, write: 1, check: 5 };
+/** Minutes each of the one button's steps takes, about (the run's own estimate replaces measure's):
+ * the short protocol measured on ser-2161, 27 Nov, ~22 s a pose with 5 plate stops: 58 training + 26
+ * held-out poses with the baseline and the fit ~35 min; the check's 12 poses ~8 min. */
+export const CHAIN_MINUTES: Record<string, number> = { calibrate: 4, measure: 35, write: 1, check: 8 };
 export const CHAIN_TOTAL_MIN = Object.values(CHAIN_MINUTES).reduce((a, b) => a + b, 0);
 
 export interface Segment {
@@ -396,13 +398,14 @@ export function posesOf(run: HandRun | null): { taken: number; total: number } |
   return total ? { taken: blocks.reduce((n, s) => n + (s.taken ?? 0), 0), total } : null;
 }
 
-/** What a measurement takes, from its run's own blocks of poses ("72 poses, then 25 to check
- * them"); before its run has listed them, in words. */
+/** What a measurement takes, from its run's own blocks of poses ("1 + 58 poses, then 26 held out
+ * to score them"); before its run has listed them, in words. */
 export function measurePlan(run: HandRun | null): string {
-  const [first, ...rest] = poseBlocks(run).map((s) => s.poses ?? 0);
+  const blocks = poseBlocks(run).map((s) => s.poses ?? 0);
   const turn = "at each pose the plate turns through its stops.";
-  if (!first || !posesOf(run)) return `The poses, then a few more to check them; ${turn}`;
-  return rest.length ? `${first} poses, then ${rest.join(" + ")} to check them; ${turn}` : `${first} poses; ${turn}`;
+  if (!blocks.length || !posesOf(run)) return `The poses, then the held-out poses that score them; ${turn}`;
+  const last = blocks.length > 1 ? blocks.pop() : null;
+  return last ? `${blocks.join(" + ")} poses, then ${last} held out to score them; ${turn}` : `${blocks[0]} poses; ${turn}`;
 }
 
 /** The one button's progress by step, with the time left: a run step from its poses and the run's

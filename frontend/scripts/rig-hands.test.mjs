@@ -178,7 +178,7 @@ test('the one button\'s progress: poses and the run\'s own estimate, the later s
   const p = chainProgress(chain, run, null, now)
   assert.deepEqual(p.poses, { taken: 41, total: 97 })
   assert.equal(p.step.name, 'measure')
-  assert.equal(p.leftS, 1860 + 60 + 5 * 60)
+  assert.equal(p.leftS, 1860 + 60 + 8 * 60) // the check's 12 poses: ~8 min
   assert.deepEqual(p.segments.map((s) => Math.round(s.frac * 100)), [100, 42, 0, 0])
   // The motor calibration from its operation's progress.
   const cal = chainProgress({ state: 'running', steps: [{ ...chain.steps[0], state: 'running', ended: null }] }, null, { kind: 'calibrate', progress: 0.5 }, now)
@@ -306,9 +306,11 @@ test('a camera\'s trouble as one plain line: lost, stale, else its last note', (
 })
 
 test('what a measurement takes, from its own blocks of poses', () => {
-  const run = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'short', poses: 72, taken: 3 }, { name: 'check', poses: 25, taken: 0 }, { name: 'ranges' }] } }
-  assert.match(measurePlan(run), /^72 poses, then 25 to check them; /)
-  assert.match(measurePlan(null), /^The poses, then a few more/)
+  const run = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'N00-baseline', poses: 1, taken: 1 }, { name: 'N07-short', poses: 58, taken: 3 }, { name: 'N08-V', poses: 26, taken: 0 }, { name: 'ranges' }] } }
+  assert.match(measurePlan(run), /^1 \+ 58 poses, then 26 held out to score them; /)
+  assert.match(measurePlan(null), /^The poses, then the held-out poses/)
+  const one = { state: 'running', kind: 'measure', progress: { steps: [{ name: 'N00-baseline', poses: 1, taken: 0 }] } }
+  assert.match(measurePlan(one), /^1 poses; /)
 })
 
 test('the step pages poll the plate one read at a time, never on a bare timer', () => {

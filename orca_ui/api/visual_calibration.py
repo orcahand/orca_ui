@@ -1742,7 +1742,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/hand-run/start")
     def hand_run_start(body: MeasureStart | None = None) -> dict:
-        """Measure the connected hand (~65 min), or with `check` run the ~5 min camera check of its
+        """Measure the connected hand (~35 min), or with `check` run the ~8 min camera check of its
         newest successful measurement. The run turns the plate and moves the hand, never both at once."""
         body = body or MeasureStart()
         seen = operator_seen(body.operator)        # the operator's start: clears the E-STOPs before it
@@ -2105,7 +2105,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.post("/hand-chain/start")
     def hand_chain_start(body: Operator | None = None) -> dict:
-        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~75 min).
+        """The one button for the connected hand, on the plate: calibrate, measure, write, check (~50 min).
         A Stop or E-STOP while it is being started refuses it: nothing moves."""
         from orca_ui.hand.hand_chain import StartStopped
         chain = measure.get("chain")
