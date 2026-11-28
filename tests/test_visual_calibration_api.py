@@ -115,6 +115,34 @@ def test_overlay_before_calibration(tmp_path, monkeypatch):
     assert turned["camera_from_plate"] == o["camera_from_plate"]                # raw pixels: the page's turn is the page's
 
 
+@pytest.mark.no_rig
+def test_a_rig_with_no_id_is_a_409_on_every_page_that_reads_its_files(monkeypatch):
+    """A fresh install (no rig folder, installed rig code): GET /rig, /overlay and /twin/state said 500,
+    an uncaught RigConfigError; RigRoute answers 409 with its reason, as /status does."""
+    from orca_ui.api import visual_calibration as vc
+    vc._experiment_on_path()
+    from visual_calibration import rig_config
+    monkeypatch.setattr(rig_config, "in_checkout", lambda: False)                # as installed: no checkout files
+    c = client_for(None, mock=True)
+    for path in ("rig", "status", "overlay?angle=0", "twin/state"):
+        r = c.get(f"/api/visual-calibration/{path}")
+        assert r.status_code == 409 and "no id" in r.json()["detail"], (path, r.status_code, r.text)
+
+
+def test_any_other_value_error_stays_an_error():
+    """Only the rig config's errors become a 409."""
+    from orca_ui.api.visual_calibration import RigRoute
+    from fastapi import APIRouter
+    router = APIRouter(route_class=RigRoute)
+
+    @router.get("/boom")
+    def boom():
+        raise ValueError("a bug")
+    app = FastAPI()
+    app.include_router(router)
+    assert TestClient(app, raise_server_exceptions=False).get("/boom").status_code == 500
+
+
 def test_status_twin_and_orientation(tmp_path, monkeypatch):
     c = client_for(tmp_path, mock=True)
     assert c.post("/api/visual-calibration/camera/uvc").json()["ok"] is True       # no camera to set in mock mode

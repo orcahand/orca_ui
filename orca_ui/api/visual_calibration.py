@@ -219,7 +219,8 @@ def missing_dependency(module: str) -> HTTPException:
 
 class RigRoute(APIRoute):
     """An endpoint that runs into a rig dependency this Python lacks answers 503 saying so; any
-    other import error (a name an orca_core lacks, our own modules) stays an error."""
+    other import error (a name an orca_core lacks, our own modules) stays an error. A RigConfigError
+    no endpoint caught (the rig's files: no id yet, a broken rig.yaml) is a 409 with its reason."""
 
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -234,6 +235,11 @@ class RigRoute(APIRoute):
                     raise
                 logger.warning("visual calibration %s: %s", request.url.path, e, exc_info=True)
                 raise missing_dependency(top) from e
+            except ValueError as e:                      # RigConfigError is one; loaded once it was raised
+                config = sys.modules.get("visual_calibration.rig_config")
+                if config is None or not isinstance(e, config.RigConfigError):
+                    raise
+                raise HTTPException(409, str(e)) from e
         return route
 
 
@@ -776,6 +782,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.get("/rig")
     def rig() -> dict:
+        """The rig's config for the page (409 when the rig's files have no place yet: RigRoute)."""
         vc()
         from visual_calibration.mounting import config_mountings, coverage
         r = rig_config()
