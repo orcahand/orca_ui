@@ -81,8 +81,9 @@ class Move(Operator):
     hold: bool | None = None
     # A hand run's own plate speed and wait after the move (its config.yaml hand_study); None (not
     # sent): turntable.yaml's motor.speed_deg_s and the rig sweep's stops.settle_s.
-    speed_deg_s: float | None = Field(None, gt=0, le=45.0)
-    settle_s: float | None = Field(None, ge=0, le=10.0)
+    # Strict: a number only (true or "30" are refused, not read as 1 or 30).
+    speed_deg_s: float | None = Field(None, gt=0, le=45.0, strict=True)
+    settle_s: float | None = Field(None, ge=0, le=10.0, strict=True)
 
 
 class Home(Operator):

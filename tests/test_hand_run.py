@@ -357,8 +357,27 @@ def test_a_hand_run_s_plate_moves_at_its_own_speed_and_wait(client, monkeypatch)
     from visual_calibration.rig_config import RigConfig
     assert seen == [(10.0, RigConfig.load().stops.settle_s, None)]
     assert client.post(f"{VC}/turntable/move", json={"angle": 20, "speed_deg_s": 90}).status_code == 422
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "speed_deg_s": True}).status_code == 422
+    assert client.post(f"{VC}/turntable/move", json={"angle": 20, "settle_s": "1"}).status_code == 422
     plate.off()
     assert not torque()
+
+
+@pytest.mark.parametrize("body,ok", [
+    ({"speed_deg_s": 45}, True), ({"speed_deg_s": 45.0}, True), ({"speed_deg_s": 0.5}, True),
+    ({"speed_deg_s": 45.01}, False), ({"speed_deg_s": 0}, False), ({"speed_deg_s": -1}, False),
+    ({"speed_deg_s": True}, False), ({"speed_deg_s": "30"}, False),
+    ({"settle_s": 0}, True), ({"settle_s": 10}, True), ({"settle_s": 10.01}, False), ({"settle_s": -0.1}, False),
+    ({"settle_s": True}, False), ({"settle_s": "1"}, False)])
+def test_a_plate_move_s_speed_and_wait_are_numbers_within_their_limits(body, ok):
+    """At their edges (45°/s at most, a wait of 0-10 s), and strict: true or "30" are refused, not read as 1 or 30."""
+    from pydantic import ValidationError
+    from orca_ui.api.visual_calibration import Move
+    if ok:
+        Move(angle=10, **body)
+    else:
+        with pytest.raises(ValidationError):
+            Move(angle=10, **body)
 
 
 @pytest.mark.parametrize("how", ["stop", "e-stop"])
