@@ -41,7 +41,7 @@ from orca_core.hardware.sensing.serial_discovery import (
     oh_board_ports,
 )
 
-from orca_ui.hand.boards import detect_pinned_board
+from orca_ui.hand.boards import SeveralHandsError, detect_pinned_board
 from orca_ui.hand.hand_store import hardware_version_in_force, settled_config
 from orca_ui.hand.detection import (
     HardwarePresence,
@@ -173,10 +173,13 @@ class HandSupervisor(threading.Thread):
         # Probes left for hardware the config declares but this session did
         # not get; re-armed by request_rescan().
         self._upgrade_probes_left = 0
-        # Board pin: None = first board to answer. Read/written under the
+        # Board pin: None = auto, the one hand board (asks with several). Read/written under the
         # GIL only (str swap), like _model_pinned.
         self._board_pinned: str | None = settings.board or None
         self._pinned_identity = None
+        # Unpinned: the board the last session connected to. The rescan and a
+        # maintenance lease ask that board; a reconnect looks machine-wide again.
+        self._auto_board: str | None = None
         # The pinned board's USB serial, learnt while it is on its path: where it is found
         # again after a replug moved it to another port (_follow_pin).
         self._pinned_serial: str | None = None
@@ -524,7 +527,7 @@ class HandSupervisor(threading.Thread):
 
     def select_board(self, device: str | None) -> None:
         """Pin the console to one board by device path, or (``None``) let it
-        take the first board that answers. Reconnects on any change.
+        take the one board that answers as a hand. Reconnects on any change.
 
         The pin is what makes two consoles on one machine deterministic:
         a pinned supervisor probes and opens only that board's CDCs, so two
@@ -543,6 +546,7 @@ class HandSupervisor(threading.Thread):
                 return
             self._board_pinned = device
             self._pinned_serial = None
+            self._auto_board = None
             # Naming a board is an ask to connect to it, so it also lifts a
             # disconnect hold — same contract as request_reconnect().
             self._released = False
@@ -609,7 +613,27 @@ class HandSupervisor(threading.Thread):
             return presence_from_detection(
                 self.config, detect_pinned_board(self._board_pinned),
                 fallback_motor_scan=False)
-        return probe_hardware(self.config)
+        if self._auto_board:
+            return presence_from_detection(
+                self.config, self._detect_auto_board(identity=self._identity),
+                fallback_motor_scan=False)
+        try:
+            return probe_hardware(self.config)
+        except SeveralHandsError as e:
+            logger.warning("maintenance port probe: %s", e)
+            return presence_from_detection(self.config, None, fallback_motor_scan=False)
+
+    def _detect_auto_board(self, identity=None):
+        """Scoped detection of the board the last unpinned session ran, None
+        when another board (another identity) is on that path now. A dedicated
+        tactile adapter stays this hand's, as at connect."""
+        from orca_core.hardware.sensing.serial_discovery import find_tactile_port
+        detection = detect_pinned_board(self._auto_board, identity=identity,
+                                        tactile_port=find_tactile_port())
+        own = getattr(self._identity, "hand_id", None)
+        if detection is not None and own and getattr(detection.identity, "hand_id", None) != own:
+            return None
+        return detection
 
     def exit_maintenance(self) -> None:
         """Return the hardware; the supervisor reconnects via the normal ladder."""
@@ -795,13 +819,20 @@ class HandSupervisor(threading.Thread):
                 presence = presence_from_detection(self.config, detection,
                                                    fallback_motor_scan=False)
             else:
-                detection = run_detection(self.config,
-                                          force=not self._model_pinned)
+                try:
+                    detection = run_detection(self.config,
+                                              force=not self._model_pinned)
+                except SeveralHandsError as e:
+                    # Never the first to answer: the operator pins one.
+                    self._set_state(HandState.DETECTING, str(e))
+                    delay = self._backoff
+                    self._backoff = min(self._backoff * 1.5,
+                                        DETECT_BACKOFF_MAX_S)
+                    return delay
                 if self._board_motor_bus_unresolved(detection):
-                    # A board answered but its motor CDC did not (held, or a
-                    # missed identity reply), so detection fell back to
-                    # whatever bare adapter was free: connecting now would
-                    # wire this board's sensors to another hand's motors.
+                    # A board answered but its motor CDC is held by another
+                    # process: connecting now would leave it out, or (via a
+                    # fallback) wire this board's sensors to another hand's motors.
                     self._set_state(
                         HandState.DETECTING,
                         "controller board answered but its motor port did "
@@ -826,6 +857,10 @@ class HandSupervisor(threading.Thread):
         if identity is not None and self._board_pinned:
             # Kept so a later probe can start from it once the pinned CDC is held.
             self._pinned_identity = identity
+        if not self._board_pinned:
+            self._auto_board = (
+                (presence.motor_port or detection.sensing_port)
+                if hand_id and presence is not None else None)
         self._apply_hardware_version(getattr(identity, "hw_version", None))
         with self._lock:
             config, generation = self.config, self._config_generation
@@ -921,9 +956,9 @@ class HandSupervisor(threading.Thread):
         return HEALTH_PERIOD_S
 
     def _board_motor_bus_unresolved(self, detection: HandDetection | None) -> bool:
-        """True when a controller board identified itself but the motor port
-        detection resolved is not one of a board's own CDCs: a bare adapter
-        found by the fallback scan, i.e. some other hand's bus."""
+        """True when a controller board identified itself but its motor bus
+        cannot be had now: one of its own CDCs is held by another process, or
+        the motor port is not a board CDC at all (some other hand's adapter)."""
         if (not self._settings.motors_enabled or detection is None
                 or detection.identity is None):
             return False
@@ -1059,15 +1094,23 @@ class HandSupervisor(threading.Thread):
                 self._publish()
         try:
             pin = self._board_pinned
-            detection = (detect_pinned_board(pin, identity=self._pinned_identity) if pin
-                         else run_detection(self.config, force=confirming_model))
+            if pin:
+                detection = detect_pinned_board(pin, identity=self._pinned_identity)
+            elif self._auto_board:
+                detection = self._detect_auto_board(identity=self._identity)
+            else:
+                detection = run_detection(self.config, force=confirming_model)
             if confirming_model and self._adopt_model(detection, upgrade_only=True):
                 return ("hand reports more hardware than the model declared — "
                         f"switching to {self.model_name}")
             if not looking_for_missing:
                 return None
-            presence = presence_from_detection(self.config, detection,
-                                               fallback_motor_scan=pin is None)
+            presence = presence_from_detection(
+                self.config, detection,
+                fallback_motor_scan=not (pin or self._auto_board))
+        except SeveralHandsError as e:
+            logger.info("upgrade probe: %s", e)
+            return None
         except Exception:
             logger.exception("upgrade probe failed")
             return None
@@ -1117,7 +1160,7 @@ class HandSupervisor(threading.Thread):
         config changed.
 
         No-ops when the command line pinned a model, and when nothing
-        answered — ``detect_hand()`` degrades to the plain right-hand model on
+        answered — detection degrades to the plain right-hand model on
         an empty bus, and adopting that would throw away what we know about
         the hand that was just unplugged.
         """

@@ -36,7 +36,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="Pin the console to one board by device path "
                              "(e.g. /dev/cu.usbmodemXXXX — its motor CDC, or a "
                              "legacy motor adapter). Default: connect to the "
-                             "first board that answers. Pin it when running "
+                             "one hand board on the machine (never the rig's), "
+                             "asking when there are several. Pin it when running "
                              "one console per hand on the same machine, so "
                              "each keeps to its own board; also changeable "
                              "from the header picker while running.")
@@ -134,10 +135,10 @@ def resolve_config_path(args: argparse.Namespace) -> tuple[str, bool]:
     pinned = model_name is not None
     if model_name is None:
         # Plug-and-play: nothing was specified, so ask the connected board which
-        # hand it is. detect_hand() degrades to the default model when nothing is
+        # hand it is. Detection degrades to the default model when nothing is
         # plugged in, so this never blocks a headless/no-hardware start — and
         # because the model stays unpinned, the supervisor revises this guess
-        # as soon as a board answers.
+        # as soon as a board answers (or, with several hands, asks).
         try:
             if getattr(args, "board", None):
                 # Pinned to one board: ask that board alone. The global probe
@@ -147,8 +148,9 @@ def resolve_config_path(args: argparse.Namespace) -> tuple[str, bool]:
                 if detection is None:
                     raise RuntimeError(f"nothing answered on {args.board}")
             else:
-                from orca_core.hand_factory import detect_hand
-                detection = detect_hand()
+                # The one hand board on the machine, never the rig's board.
+                from orca_ui.hand.boards import detect_auto
+                detection = detect_auto()
             model_name = detection.model_name
             print(f"No model given — auto-detected {model_name}.", file=sys.stderr)
         except Exception as e:

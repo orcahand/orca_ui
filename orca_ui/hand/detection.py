@@ -1,10 +1,11 @@
 """Hardware presence probing — which ports exist, before anything connects.
 
-Wraps orca_core's detect_hand(): the HIVE board's identity reply names the
-motor/sensing CDCs and the hand's side, a live encoder stream confirms joint
-encoders, and a sensor register reply (or a dedicated adapter) confirms
-tactile. Explicit port strings in the config pass through without opening
-anything. All probes open ports exclusively and treat busy ports as absent,
+Board-scoped (:mod:`orca_ui.hand.boards`): one controller board's identity
+reply names its motor/sensing CDCs, the hand's side and its model, a live
+encoder stream confirms joint encoders, and a sensor register reply (or a
+dedicated adapter) confirms tactile. The rig's board is never the hand, and
+several hand boards are the operator's to choose between. Explicit port
+strings in the config pass through without opening anything. All probes open ports exclusively and treat busy ports as absent,
 so probing never disturbs a session we already hold.
 
 Detection and port resolution are separate steps on purpose: one
@@ -18,13 +19,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from orca_core import HandDetection, detect_hand
+from orca_core import HandDetection
 from orca_core.hardware.sensing.constants import (
     DEFAULT_ENCODER_BAUDRATE,
     DEFAULT_SENSOR_BAUDRATE,
 )
 from orca_core.hardware.sensing.serial_discovery import SensingPorts
-from orca_core.utils.utils import auto_detect_port
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def names_a_hand(detection: HandDetection | None) -> bool:
     """True when a controller board — or a legacy hand's motor adapter —
     actually answered.
 
-    :func:`~orca_core.detect_hand` degrades to the plain right-hand model
+    Detection degrades to the plain right-hand model
     when nothing is plugged in, so ``model_name`` alone can't distinguish
     "this is a plain right hand" from "nothing is there". The identity reply
     is the usual signal — it only exists when a board answered
@@ -84,24 +84,22 @@ def run_detection(config, *, force: bool = False) -> HandDetection | None:
     nothing about the connection depends on the answer — unless ``force``,
     which callers use when they want the *model* the hardware reports rather
     than just its ports.
+
+    Raises :class:`~orca_ui.hand.boards.SeveralHandsError` when more than one
+    board answers as a hand: the caller asks rather than picks.
     """
     if not force and "auto" not in _overrides(config):
         return None
+    from orca_ui.hand.boards import SeveralHandsError, detect_auto
     try:
-        detection = detect_hand()
+        return detect_auto()
+    except SeveralHandsError:
+        raise
     except Exception as e:
         # One line, no traceback: this runs on every reconnect attempt, and a
         # persistently unhappy serial stack would drown the log.
         logger.warning("hand detection failed: %s", e)
         return None
-    # The calibration rig's board answers like a hand's (rig_detect): never take it as one.
-    from orca_ui.hand.boards import is_rig_board
-    for port in (detection.motor_port, detection.sensing_port):
-        reason = port and is_rig_board(port)
-        if reason:
-            logger.warning("detection found the calibration rig's board on %s (%s), not a hand", port, reason)
-            return None
-    return detection
 
 
 def presence_from_detection(config, detection: HandDetection | None, *,
@@ -118,7 +116,10 @@ def presence_from_detection(config, detection: HandDetection | None, *,
     ``fallback_motor_scan=False`` disables the last-resort VID scan for a
     motor port. A supervisor pinned to one board passes False: the scan is
     machine-global, and grabbing whatever adapter it finds is exactly the
-    cross-wiring a pin exists to prevent.
+    cross-wiring a pin exists to prevent. The scan matches bare motor
+    adapters by vendor ID only, never a controller board's CDC, and does not
+    run once a board answered: that board's motor CDC or none, never another
+    hand's bus under its sensors.
     """
     motor_override, tactile_override, encoder_override = _overrides(config)
 
@@ -139,9 +140,10 @@ def presence_from_detection(config, detection: HandDetection | None, *,
         motor_port = motor_override
     else:
         motor_port = detection.motor_port if detection is not None else None
-        if motor_port is None and fallback_motor_scan:
+        board_answered = detection is not None and detection.identity is not None
+        if motor_port is None and fallback_motor_scan and not board_answered:
             try:
-                motor_port = auto_detect_port(config.motor_type)
+                motor_port = adapter_port(config.motor_type)
             except Exception:
                 motor_port = None
 
@@ -162,6 +164,17 @@ def presence_from_detection(config, detection: HandDetection | None, *,
     )
     return HardwarePresence(motor_port=motor_port, sensing=sensing,
                             detection=detection)
+
+
+def adapter_port(motor_type: str | None) -> str | None:
+    """The one bare motor adapter of ``motor_type`` (any family: None) by USB
+    vendor ID, None with none or several. Opens nothing."""
+    import serial.tools.list_ports
+    from orca_core.constants import KNOWN_VIDS, motor_family_vids
+
+    vids = motor_family_vids() if motor_type is None else KNOWN_VIDS.get(motor_type, [])
+    matches = [p.device for p in serial.tools.list_ports.comports() if p.vid in vids]
+    return matches[0] if len(matches) == 1 else None
 
 
 def probe_hardware(config) -> HardwarePresence:

@@ -181,11 +181,11 @@ def build_router(service: HandService) -> APIRouter:
 
     @router.post("/board/select")
     def board_select(body: schemas.BoardSelectRequest):
-        """Pin this console to one board (or null = first to answer).
+        """Pin this console to one board (or null = auto: the one hand board).
 
-        The reason to pin: with two consoles and two hands on one machine,
-        first-to-answer is a coin toss. A pinned console probes and opens
-        only its own board's ports.
+        The reason to pin: with two hands on one machine auto connects
+        neither and asks, and with two consoles each keeps to its own. A
+        pinned console probes and opens only its own board's ports.
         """
         return guard(service.select_board, body.device)
 
