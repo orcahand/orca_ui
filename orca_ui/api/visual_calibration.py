@@ -20,7 +20,7 @@ Nothing is captured before ``/cameras/preflight`` passed. The assemblers'
 operation) and what the board held when last read. ``/hand-chain`` is the assemblers' one button:
 calibrate, measure, write, check in order, each the step above (orca_ui.hand.hand_chain), and what
 came of it for the pop-up at its end. ``/rig-chain`` is the rig's one button (Calibrate the rig, the
-tower on the plate): the cameras identified and their focus and exposure tuned, the light checked
+tower on the plate): the cameras identified and their focus tuned (the exposure is the rig config's, fixed), the light checked
 (every tile seen by both cameras), 1a and 1b swept and solved, then saved through the save gate
 (visual_calibration.save_gate, also on the page's own Save to rig); the tuned controls go into the
 rig's rig.yaml with the save. ``/doctor`` runs orca_core's rig doctor
@@ -219,7 +219,8 @@ def missing_dependency(module: str) -> HTTPException:
 
 class RigRoute(APIRoute):
     """An endpoint that runs into a rig dependency this Python lacks answers 503 saying so; any
-    other import error (a name an orca_core lacks, our own modules) stays an error."""
+    other import error (a name an orca_core lacks, our own modules) stays an error. A RigConfigError
+    no endpoint caught (the rig's files: no id yet, a broken rig.yaml) is a 409 with its reason."""
 
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -234,6 +235,11 @@ class RigRoute(APIRoute):
                     raise
                 logger.warning("visual calibration %s: %s", request.url.path, e, exc_info=True)
                 raise missing_dependency(top) from e
+            except ValueError as e:                      # RigConfigError is one; loaded once it was raised
+                config = sys.modules.get("visual_calibration.rig_config")
+                if config is None or not isinstance(e, config.RigConfigError):
+                    raise
+                raise HTTPException(409, str(e)) from e
         return route
 
 
@@ -776,6 +782,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     @router.get("/rig")
     def rig() -> dict:
+        """The rig's config for the page (409 when the rig's files have no place yet: RigRoute)."""
         vc()
         from visual_calibration.mounting import config_mountings, coverage
         r = rig_config()
@@ -1607,7 +1614,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
     def save_session(s, check=None) -> dict:
         """Under the rig lock (no solve meanwhile): the session's last solve through the save gate
         (SaveBlocked), then into the connected rig's calibration and, for one the rig's one button
-        took (its photos at tuned focus and exposure), those controls into the rig's rig.yaml first:
+        took (its photos at the tuned focus), that control into the rig's rig.yaml first:
         the lens and the focus go into force together, or neither (rig.yaml put back when the
         calibration cannot be written). `check()`: raises to save nothing (the chain's Stop).
         {path, camera_settings, gate}."""
@@ -2256,7 +2263,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             measure["chain"].stop("stopped")
         return hand_chain_state()
 
-    # ---- the rig's one button (Calibrate the rig): cameras (identity, then focus and exposure tuned)
+    # ---- the rig's one button (Calibrate the rig): cameras (identity, then focus tuned; the exposure is fixed)
     # -> light -> camera sweep and solve (1a) -> rotation sweep and solve (1b) -> save (the gate), each
     # what the operator does by hand on the page, run by orca_ui.hand.hand_chain's runner (no hand).
     def chain_camera(chain, fn, what: str):
@@ -2306,20 +2313,21 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
 
     def rig_cameras_step(chain) -> dict:
         """Which camera is which (the preflight with the tower's tiles, as Check cameras), then each
-        camera's focus and exposure tuned on the tower (staged: in force once Save stores them in the
-        rig's rig.yaml), then the preflight again, the controls locked to the tuned values."""
+        camera's focus tuned on the tower (staged: in force once Save stores it in the rig's rig.yaml;
+        the exposure is config.yaml's, fixed, never tuned), then the preflight again, the controls locked."""
         from visual_calibration.rig_config import RIG_LOCAL_UVC
         detector = preview_detector()
         chain.set_progress(phase="identify")
         chain_camera(chain, lambda c: c.preflight(detector, write=True), "the camera check")
         chain.set_progress(phase="tune")
-        tuned = chain_camera(chain, lambda c: c.tune(detector, check=chain.check_stop), "tuning focus and exposure")
+        tuned = chain_camera(chain, lambda c: c.tune(detector, check=chain.check_stop), "tuning focus")
         table["staged_uvc"] = {c: {k: r[k] for k in RIG_LOCAL_UVC} for c, r in tuned.items() if r.get("tuned")} or None
         chain.set_progress(phase="lock")
         report = chain_camera(chain, lambda c: c.preflight(detector, write=True), "the camera check, tuned")
         return _plain({"identified_by": report.get("identified_by"), "indices": report.get("indices"),
                        "tiles": report.get("tiles"), "tuned": tuned,
-                       # the tuner kept config.yaml's focus or exposure: each one's why
+                       # the tuner kept config.yaml's focus: its why (a fixed exposure is ok, no why;
+                       # an older rig code's kept exposure has one)
                        "warnings": [f"camera {c}: {r[k]['why']}" for c, r in tuned.items() if r.get("tuned")
                                     for k in ("focus", "exposure")
                                     if not (r.get(k) or {}).get("ok", True) and r[k].get("why")]})
@@ -2421,7 +2429,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                                     for w in res.get("warnings") or [] if isinstance(w, dict)]})
 
     def rig_save_step(chain) -> dict:
-        """Save to rig through the gate: the tuned focus and exposure the sweeps were taken at into the
+        """Save to rig through the gate: the tuned focus the sweeps were taken at into the
         rig's rig.yaml, then the rotation session applied (camera, axis, stops, lens and tile poses);
         blocked: nothing saved."""
         from orca_ui.hand.hand_chain import StepFailed
