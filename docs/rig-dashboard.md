@@ -31,6 +31,10 @@ cap, `gear_ratio: 1.0` (+1) in its `turntable.yaml`.
 
 Connect: the watcher opens the rig read-only (torque off) when it appears, polls
 nothing else; `GET /api/visual-calibration/rig/presence` returns the cached state.
+When the rig's folders contradict each other (`rig_home.RigConflictError`: a rig.yaml that
+does not parse, one rig id for two folders, a rig ID another board has) the board is not
+connected: presence says `reason: rig folders conflict` and `conflict: <why>`, the log says
+it once (`RigConflictError`), and a manual connect is refused (409).
 Off with `ORCA_RIG_AUTODETECT=0`; under `--mock` only with `ORCA_MOCK_RIG=1`.
 
 ## 2. Rig dashboard

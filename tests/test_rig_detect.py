@@ -175,3 +175,54 @@ def test_a_rig_board_unplugged_or_re_plugged_is_found_again_by_its_usb_serial(tm
     p = scan()
     assert p["connected"] and p["port"] == "/dev/cu.usbmodem1101" and opened[-1].port == "/dev/cu.usbmodem1101"
     assert p["found_again"]["lost_port"] == "/dev/cu.usbmodem101"
+
+
+def test_a_rig_whose_folders_conflict_is_not_connected_and_says_why(tmp_path, monkeypatch, caplog):
+    """Review 28 Nov: rig_home.RigConflictError (a rig.yaml that does not parse, a rig ID another board
+    has) only reached the presence warnings through the watcher's catch-all. The board is now not
+    connected, the conflict is the rig's state, and the log says it once, by name."""
+    import logging
+
+    import serial.tools.list_ports
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from orca_core.constants import KNOWN_VIDS
+    from orca_core.hardware.sensing import serial_discovery
+    from orca_ui.api.visual_calibration import EXPERIMENT, build_router, _experiment_on_path
+    if not (EXPERIMENT / "visual_calibration").is_dir():
+        pytest.skip("no visual calibration experiment")
+    _experiment_on_path()
+    from visual_calibration import rig_home
+    if not hasattr(rig_home, "RigConflictError"):
+        pytest.skip("an experiment without rig_home.RigConflictError")
+    vid = next(iter(KNOWN_VIDS["oh_board"]))
+    monkeypatch.setattr(serial.tools.list_ports, "comports",
+                        lambda: [SimpleNamespace(device="/dev/cu.usbmodemXXXX", serial_number=RIG, vid=vid)])
+    monkeypatch.setattr(serial_discovery, "port_in_use", lambda port: False)
+    monkeypatch.setattr(serial_discovery, "probe_orca_info", lambda port, **k: info("rig-2"))
+    opened, closed = [], []
+
+    def open_(cls, cfg, port=None, **k):
+        opened.append(port)
+        return SimpleNamespace(bus=SimpleNamespace(usb_serial=RIG), close=lambda: closed.append(port))
+    import visual_calibration.turntable as T
+    monkeypatch.setattr(T.Turntable, "open", classmethod(open_))
+    why = "board X says rig ID rig-2, but rig folder Y is board Z's"
+
+    def conflicting(usb_serial, identity):
+        raise rig_home.RigConflictError(why)
+    monkeypatch.setattr(rig_home, "remember", conflicting)
+    app = FastAPI()
+    app.include_router(build_router(tmp_path, mock=False))
+    scan = lambda: TestClient(app).post("/api/visual-calibration/rig/scan").json()
+    with caplog.at_level(logging.ERROR, logger="orca_ui.api.visual_calibration"):
+        p = scan()
+        scan()
+    assert not p["connected"] and p["present"] and p["conflict"] == why and opened == []
+    assert p["reason"] == "rig folders conflict" and p["warnings"] == [f"not connected: {why}"]
+    assert p["identity_claim"] == "rig-2" and p["usb_serial"] == RIG
+    logged = [r for r in caplog.records if "RigConflictError" in r.getMessage()]
+    assert len(logged) == 1 and why in logged[0].getMessage(), "said once, by name"
+    res = TestClient(app).post("/api/visual-calibration/turntable/connect", json={})
+    assert res.status_code == 409 and opened == closed, "a manual connect is refused too, its board let go"
+    assert res.json()["detail"] == f"turntable: not connected: {why}" and opened == closed == [None]
