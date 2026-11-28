@@ -2,8 +2,10 @@
 rig, tile detection, and the solves (1a camera, 1b rotation).
 
 The code is orca_core's self-contained experiment
-``experiments/visual_calibration/`` (its README), not the orca_core package: it
-is put on sys.path from $ORCA_VISUAL_CALIBRATION, else ``../orca_core/experiments/visual_calibration``.
+``experiments/visual_calibration/`` (its README), not the orca_core package: its
+packages (visual_calibration, hand_study) ship top-level in orca_core's wheel, so an installed
+orca_core brings them; $ORCA_VISUAL_CALIBRATION puts a checkout's folder first on sys.path
+instead, and without either ``../orca_core/experiments/visual_calibration`` is used (experiment_dir).
 
 The backend owns the rig's cameras (visual_calibration.rig_cameras: every enabled
 camera opened once, told apart by serial, its controls locked): a sweep's photos are
@@ -134,8 +136,34 @@ ESTOP_ACTIVE = ("E-STOP is active: the plate stays still until a start or a manu
                 "(Rig & hands, the dashboard's rig panel) clears it")
 
 
-EXPERIMENT = Path(os.environ.get("ORCA_VISUAL_CALIBRATION")
-                  or Path(__file__).resolve().parents[3] / "orca_core" / "experiments" / "visual_calibration")
+def experiment_dir() -> Path:
+    """The folder that holds the rig code's packages (visual_calibration, hand_study): $ORCA_VISUAL_CALIBRATION
+    (a checkout's experiments/visual_calibration), else the one of the orca_core checkout imported (`./dev local`,
+    an editable orca_core: the rig code of the orca_core in use, never a release's beside it), else where the
+    installed orca_core put them (its wheel: site-packages), else an orca_core checkout beside this one."""
+    env = os.environ.get("ORCA_VISUAL_CALIBRATION")
+    if env:
+        return Path(env)
+
+    def package_dir(name: str) -> Path | None:
+        try:
+            spec = importlib.util.find_spec(name)                     # finds, imports nothing
+        except (ImportError, ValueError):
+            return None
+        if spec is None or not spec.origin or Path(spec.origin).name != "__init__.py":
+            return None
+        return Path(spec.origin).parent                               # unresolved: as it is on sys.path
+
+    core = package_dir("orca_core")
+    if core is not None and (core.parent / "experiments" / "visual_calibration" / "visual_calibration").is_dir():
+        return core.parent / "experiments" / "visual_calibration"
+    installed = package_dir("visual_calibration")
+    if installed is not None:
+        return installed.parent
+    return Path(__file__).resolve().parents[3] / "orca_core" / "experiments" / "visual_calibration"
+
+
+EXPERIMENT = experiment_dir()
 
 
 def _experiment_on_path() -> None:
@@ -143,7 +171,8 @@ def _experiment_on_path() -> None:
         sys.path.insert(0, str(EXPERIMENT))
 
 
-RIG_EXTRA_FIX = "install orca_core's rig extra: see experiments/visual_calibration/HANDOVER.md"
+RIG_EXTRA_FIX = ("install the rig extra on Python 3.11+ (tested on 3.12): `uv run --extra rig orca-ui` in an orca_ui "
+                 "checkout, or `uv pip install 'orca-ui[rig]'`")
 MISSING_HEADER = "X-Orca-Missing"
 PACKAGES = {"cv2": "OpenCV (opencv-contrib-python)", "serial": "pyserial", "yaml": "PyYAML"}
 # Every module the rig and a hand run import, when orca_core's doctor (its RUN_IMPORTS) is not there.
@@ -664,7 +693,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         except ModuleNotFoundError as e:
             if e.name != "visual_calibration":
                 raise
-            raise HTTPException(503, f"visual calibration experiment not found at {EXPERIMENT}: set "
+            raise HTTPException(503, f"visual calibration experiment not found at {EXPERIMENT}: install an orca_core "
+                                     "that ships it (its wheel has visual_calibration), or set "
                                      "ORCA_VISUAL_CALIBRATION=<orca_core checkout>/experiments/visual_calibration") from e
         from visual_calibration.detect import read_image
         return session, read_image
