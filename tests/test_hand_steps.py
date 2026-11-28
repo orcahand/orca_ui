@@ -605,4 +605,4 @@ def test_a_check_that_solved_too_few_poses_fails_the_chain_naming_them(console):
     console.post(f"{VC}/hand-chain/start")
     end = _chain_end(console)
     assert (end["state"], end["failed_step"]) == ("failed", "check")
-    assert end["reason"] == "the check solved 5 of its 6 poses well (needs all 6); not solved well: v-random-2 (3 attempts)"
+    assert end["reason"] == "the check solved 5 of its 6 poses well (needs 6); not solved well: v-random-2 (3 attempts)"

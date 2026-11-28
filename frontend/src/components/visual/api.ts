@@ -491,14 +491,45 @@ export interface HandRunResults {
       t_span: [number, number] | null;
     }
   >;
-  accuracy: {
-    n: number;
-    n_all: number;
-    before: Record<string, ErrorStats | null>; // per joint, and "all"
-    after: Record<string, ErrorStats | null>;
-  } | null;
+  accuracy: HeldOutAccuracy | null;
   outcome?: RunOutcome;
   drift?: RunDrift | null;
+}
+
+/** A map's report on the held-out poses (hand_study.scoring.summary). */
+export interface HeldOutReport {
+  poses: number; // poses with a value
+  values: number;
+  rms: number | null;
+  median: number | null; // of |error|
+  max: number | null;
+  range95: [number, number] | null; // of the RMS, the poses resampled
+  joints: Record<string, { n: number; rms: number; median: number; max: number; range95: [number, number] }>;
+}
+
+/** The measurement's held-out accuracy and what it wrote (proposed/accuracy.json, quick.check). */
+export interface HeldOutAccuracy {
+  n: number;
+  n_all: number;
+  planned?: number; // held-out poses planned
+  before: Record<string, ErrorStats | null>; // the board's ranges, per joint and "all"
+  after: Record<string, ErrorStats | null>; // the ranges written
+  report?: { board: HeldOutReport; fit: HeldOutReport; chosen: HeldOutReport };
+  kept?: Record<string, string>; // joints that keep the board's range, and why
+  verdict?: "ok" | "warn" | "fail";
+  why?: string | null;
+}
+
+/** One joint of the check after a write (hand_study.scoring.check_joints). */
+export interface CheckJoint {
+  n: number;
+  rms: number | null;
+  reference: number | null; // the measurement's held-out RMS of it
+  margin: number;
+  limit?: number;
+  state: "pass" | "fail" | "not measured" | "no reference";
+  why?: string;
+  first?: CheckJoint; // its first look, when it was checked again
 }
 
 /** The camera check after a measurement (run_hand.check_results): accuracy with the ranges in force. */
@@ -514,8 +545,12 @@ export interface CheckResults {
   unsolved?: string[]; // poses not solved well, after their retakes
   attempts?: Record<string, number>; // how often each pose was taken (a retake for one not solved well)
   accuracy: Record<string, ErrorStats | null>; // per joint, and "all"
-  measured_after: Record<string, ErrorStats | null> | null; // the measurement's own check, after
+  measured_after: Record<string, ErrorStats | null> | null; // the measurement's held-out accuracy, the ranges written
   differs: string[]; // joints in force otherwise than measured
+  joints?: Record<string, CheckJoint>; // per joint against the measurement's held-out RMS plus its margin
+  failed?: string[]; // over their limit (twice, when checked again)
+  not_measured?: string[]; // the check could not tell: named, never failed
+  recheck?: { joints: string[]; passed: string[]; n: number; poses: number } | null;
   outcome?: RunOutcome;
 }
 

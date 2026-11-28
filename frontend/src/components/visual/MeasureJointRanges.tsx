@@ -22,6 +22,7 @@ import {
   type HandChain,
   type HandRun,
   type HandRunResults,
+  type HeldOutAccuracy,
 } from "./api";
 import { usePoll, type PollHealth } from "./rigHandsData";
 import { chainBusy, driftText } from "./rigHandsModel";
@@ -287,6 +288,20 @@ const retakes = (check: Partial<CheckResults>) => {
   return again.length ? ` (taken again: ${again.map(([p, n]) => `${p} ${n}×`).join(", ")})` : "";
 };
 
+/** The held-out accuracy in one line: board's -> written RMS, n poses and values, median, the 95 %
+ * range, the joints that kept the board's range and the verdict. */
+export function heldOutLine(acc: HeldOutAccuracy): string {
+  const r = acc.report;
+  const f = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x.toFixed(2)}°`);
+  const kept = Object.keys(acc.kept ?? {});
+  const head = r
+    ? `Held-out accuracy (${r.chosen.poses} of ${acc.planned ?? acc.n_all} poses, ${r.chosen.values} values): RMS ${f(r.board.rms)} with the board’s ranges → ${f(r.chosen.rms)} with the ones written (95 % range ${f(r.chosen.range95?.[0])}–${f(r.chosen.range95?.[1])}), median ${f(r.chosen.median)}, worst ${f(r.chosen.max)}.`
+    : `Accuracy on the held-out poses (${acc.n} of ${acc.n_all} solved well), RMS / max: ${err(acc.before.all)}° before → ${err(acc.after.all)}° after.`;
+  const keep = kept.length ? ` The board’s range kept for ${kept.join(", ")} (the fit was clearly worse).` : "";
+  const verdict = acc.verdict === "fail" ? ` Not accepted: ${acc.why}.` : acc.verdict === "warn" ? ` Accepted with a warning: ${acc.why}.` : "";
+  return head + keep + verdict;
+}
+
 /** A run that failed or was stopped after its fit had recorded the ranges (the accuracy check left). */
 const partly = (run: HandRun | null) =>
   !!run && ["failed", "stopped"].includes(run.state) && !!run.progress?.recorded;
@@ -384,7 +399,7 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
             <th>joint</th>
             <th>before (°)</th>
             <th>measured (°)</th>
-            <th title="RMS / max error on the 25-pose check, before and after (deg)">check before → after</th>
+            <th title="RMS / max error on the 26 held-out poses, the board's ranges and the ones written (deg)">held-out board → written</th>
           </tr>
         </thead>
         <tbody>
@@ -401,17 +416,15 @@ export function MeasureResults({ run }: { run: HandRun | null }) {
               >
                 {s.measured ? range(s.new) : s.rejected ? "left out" : "not measured"}
               </td>
-              <td>
-                {acc ? `${err(acc.before[j])} → ${err(acc.after[j])}` : "–"}
+              <td title={acc?.kept?.[j] ? `the board's range kept: ${acc.kept[j]}` : undefined}>
+                {acc ? `${err(acc.before[j])} → ${err(acc.after[j])}${acc.kept?.[j] ? " (board’s kept)" : ""}` : "–"}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="visual-cal-note">
-        {acc
-          ? `Accuracy on the check (${acc.n} of ${acc.n_all} poses solved well), RMS / max: ${err(acc.before.all)}° before → ${err(acc.after.all)}° after.`
-          : "No accuracy yet: the check’s photos were not solved."}
+      <p className={`visual-cal-note${acc?.verdict && acc.verdict !== "ok" ? " warn" : ""}`}>
+        {acc ? heldOutLine(acc) : "No accuracy yet: the held-out poses were not solved."}
       </p>
       {res.drift && (
         <p className={`visual-cal-note${res.drift.warning ? " warn" : ""}`}>
@@ -612,13 +625,26 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
   const own = check.measured_after ?? {};
   const joints = Object.keys(acc).filter((j) => j !== "all");
   const failed = check.outcome ? !check.outcome.successful : check.ok === false;
+  const per = check.joints ?? {};
+  const passed = Object.values(per).filter((d) => d.state === "pass").length;
   return (
     <>
       <p className={`visual-cal-note${failed ? " warn" : ""}`}>
         {failed
-          ? `The check failed: ${check.outcome?.why ?? `only ${check.n} of ${check.poses} poses solved well (needs all ${check.min_solved})`}.`
-          : `Check ${runName(check.check)}: all ${check.n} poses solved well${retakes(check)}. RMS / max: ${err(acc.all)}° with the ranges in force; the measurement’s own check after: ${err(own.all)}°. No pass mark for accuracy yet.`}
+          ? `The check failed: ${check.outcome?.why ?? `only ${check.n} of ${check.poses} poses solved well (needs ${check.min_solved})`}.`
+          : `Check ${runName(check.check)}: ${check.n} of ${check.poses} poses solved well${retakes(check)}${
+              check.joints ? `, ${passed} of ${Object.keys(per).length} joints within their limit` : ""
+            }. RMS / max: ${err(acc.all)}° with the ranges in force; the measurement’s held-out: ${err(own.all)}°.`}
       </p>
+      {!!check.not_measured?.length && (
+        <p className="visual-cal-note">Not measured by the check (named, not failed): {check.not_measured.join(", ")}.</p>
+      )}
+      {!!check.recheck?.joints.length && (
+        <p className="visual-cal-hint">
+          Checked again on new photos: {check.recheck.joints.join(", ")}
+          {check.recheck.passed.length ? ` (within their limit the second time: ${check.recheck.passed.join(", ")})` : ""}.
+        </p>
+      )}
       {!!check.differs?.length && (
         <p className="visual-cal-note warn">
           In force otherwise than measured: {check.differs.join(", ")} (was the hand reconnected after the run?).
@@ -630,15 +656,20 @@ export function CheckNumbers({ check }: { check: Partial<CheckResults> }) {
             <tr>
               <th>joint</th>
               <th title="RMS / max error on the check's poses, with the ranges in force (deg)">check (°)</th>
-              <th title="RMS / max error on the measurement's 25-pose check, after (deg)">measurement’s check (°)</th>
+              <th title="RMS / max error on the measurement's 26 held-out poses, with the ranges written (deg)">measurement’s held-out (°)</th>
+              <th title="the measurement's held-out RMS plus the joint's margin (deg)">limit (°)</th>
             </tr>
           </thead>
           <tbody>
             {joints.map((j) => (
               <tr key={j}>
                 <td>{j}</td>
-                <td>{err(acc[j])}</td>
+                <td className={per[j]?.state === "fail" ? "warn" : undefined} title={per[j]?.why}>
+                  {err(acc[j])}
+                  {per[j]?.state === "fail" ? " ✕" : per[j]?.state === "not measured" ? " (not measured)" : ""}
+                </td>
                 <td>{err(own[j])}</td>
+                <td>{per[j]?.limit !== undefined ? per[j]!.limit!.toFixed(2) : "–"}</td>
               </tr>
             ))}
           </tbody>

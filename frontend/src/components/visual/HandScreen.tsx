@@ -619,6 +619,12 @@ export function Verdict({
   const boardOk = !!board?.written && !!board?.confirmed;
   const checkOk = check?.state === "done";
   const retakes = Object.entries(check?.attempts ?? {}).filter(([, n]) => n > 1);
+  const perJoint = check?.joints ?? {};
+  const jointsPassed = Object.values(perJoint).filter((d) => d.state === "pass").length;
+  const held = res?.accuracy?.report?.chosen ?? null;
+  const heldBoard = res?.accuracy?.report?.board ?? null;
+  const kept = Object.keys(res?.accuracy?.kept ?? {});
+  const accTone = res?.accuracy?.verdict === "fail" ? "err" : res?.accuracy?.verdict === "warn" ? "warn" : held ? "ok" : "idle";
   return (
     <div className="rh-verdict-page">
       <div className={`rh-verdict ${v.tone}`} role={v.tone === "err" ? "alert" : "status"}>
@@ -706,9 +712,9 @@ export function Verdict({
           <div className="rh-tile-value">{check?.n !== undefined && check.poses !== undefined ? `${check.n} of ${check.poses}` : "–"}</div>
           <div className="rh-tile-sub">
             {checkOk
-              ? retakes.length
-                ? `All poses solved; taken again: ${retakes.map(([p, n]) => `${p} ${n}×`).join(", ")}.`
-                : "All poses solved, no retakes."
+              ? `${check?.joints ? `${jointsPassed} of ${Object.keys(perJoint).length} joints within their limit. ` : ""}${
+                  check?.not_measured?.length ? `Not measured: ${check.not_measured.join(", ")}. ` : ""
+                }${retakes.length ? `Taken again: ${retakes.map(([p, n]) => `${p} ${n}×`).join(", ")}.` : "No retakes."}`
               : check?.state === "todo"
                 ? "Not run."
                 : (check?.reason ?? "")}
@@ -716,11 +722,17 @@ export function Verdict({
         </div>
         <div className="rh-tile">
           <div className="rh-tile-head">
-            <span className="rh-tile-mark idle">i</span>
-            Accuracy
+            <span className={`rh-tile-mark ${accTone}`}>{accTone === "ok" ? "✓" : accTone === "err" ? "✕" : accTone === "warn" ? "!" : "–"}</span>
+            Held-out accuracy
           </div>
-          <div className="rh-tile-value">{err(acc.all)}</div>
-          <div className="rh-tile-sub">RMS / worst. The run’s own check: {err(own.all)}. No pass mark yet.</div>
+          <div className="rh-tile-value">{held?.rms != null ? `${held.rms.toFixed(2)}°` : err(own.all)}</div>
+          <div className="rh-tile-sub">
+            {held
+              ? `RMS on ${held.poses} held-out poses (95 % range ${held.range95?.[0]?.toFixed(2)}–${held.range95?.[1]?.toFixed(2)}°), board’s ranges ${heldBoard?.rms?.toFixed(2) ?? "–"}°.${
+                  kept.length ? ` Board’s range kept: ${kept.join(", ")}.` : ""
+                }${res?.accuracy?.why ? ` ${res.accuracy.why}.` : ""} Camera check: ${err(acc.all)}.`
+              : `RMS / worst. Camera check: ${err(acc.all)}.`}
+          </div>
         </div>
       </div>
       {res && (
@@ -733,8 +745,9 @@ export function Verdict({
                   <th>Joint</th>
                   <th className="n">Before (°)</th>
                   <th className="n">Measured (°)</th>
-                  <th className="n">Run check</th>
+                  <th className="n">Held-out</th>
                   <th className="n">Camera check</th>
+                  <th className="n">Limit</th>
                 </tr>
               </thead>
               <tbody>
@@ -743,8 +756,12 @@ export function Verdict({
                     <td className="j">{j}</td>
                     <td className="n">{range(x.old)}</td>
                     <td className={`n${x.measured ? "" : " warn"}`}>{x.measured ? range(x.new) : "not measured"}</td>
-                    <td className="n">{err(own[j])}</td>
-                    <td className="n">{err(acc[j])}</td>
+                    <td className="n">{err(own[j])}{res?.accuracy?.kept?.[j] ? " (board’s)" : ""}</td>
+                    <td className={`n${perJoint[j]?.state === "fail" ? " warn" : ""}`} title={perJoint[j]?.why}>
+                      {err(acc[j])}
+                      {perJoint[j]?.state === "fail" ? " ✕" : perJoint[j]?.state === "not measured" ? " ?" : ""}
+                    </td>
+                    <td className="n">{perJoint[j]?.limit !== undefined ? `${perJoint[j]!.limit!.toFixed(2)}°` : "–"}</td>
                   </tr>
                 ))}
               </tbody>

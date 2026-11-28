@@ -1979,7 +1979,11 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
             chain.stop(view.get("stopped") or "stopped")   # stopped from its own Stop: as the chain's
             raise ChainStopped(view.get("stopped") or "stopped")
         if view["state"] != "done":
-            raise StepFailed(view.get("reason") or f"the run {view['state']}")
+            ran = view.get("run") or status.get("run")
+            # what the run found, for the summary: a check's per-joint numbers, a measurement's run (its
+            # held-out accuracy when it was not accepted)
+            found = {"run": ran, **((run_hand_module().check_results(Path(ran)) or {}) if check_of and ran else {})}
+            raise StepFailed(view.get("reason") or f"the run {view['state']}", found if ran else None)
         hand_back(chain)
         return {"run": view.get("run") or status.get("run")}
 
@@ -2058,6 +2062,7 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
         steps = {s["name"]: s for s in status["steps"]}
         measured = (steps["measure"].get("result") or {}).get("run")
         results = _plain(rh.results(Path(measured))) if measured else None
+        held_out = (results or {}).get("accuracy") or {}
         write, check = steps["write"], steps["check"]
         failed, reason = status.get("failed_step"), status.get("reason")
         verdict = {"done": "pass", "stopped": "stopped"}.get(status["state"], "fail")
@@ -2070,6 +2075,8 @@ def build_router(base: Path | None = None, mock: bool = False, cameras=None) -> 
                 # TODO(decision): no re-run of the missing joints yet: the hand is set aside.
                 nxt = (f"{len(missing)} joint{'s' if len(missing) > 1 else ''} not measured ({', '.join(missing)}; "
                        "they keep the model's range here and on the board): set this hand aside and tell Diego.")
+            if held_out.get("verdict") == "warn":
+                nxt += f" Accepted with a warning: {held_out.get('why')}. Tell Diego."
         elif verdict == "not_written":
             why = str(write.get("reason") or "").removeprefix("the board was not written: ")
             nxt = f"Measured, but the board was not written: {why}. {WRITE_FIX}"
