@@ -24,6 +24,12 @@ dependencies = [
     "opencv-contrib-python-headless>=4.10,<6",
 ]
 
+[project.optional-dependencies]
+# The camera rig (Setup > Visual calibration, the assemblers' measure and write): orca_core's rig
+# extra (torch, the BiRefNet segmenter's packages; Python 3.11+, tested on 3.12: on 3.10 it
+# installs nothing). `uv run --extra rig orca-ui` in a checkout, `uv pip install 'orca-ui[rig]'`.
+rig = ["orca-core[rig]"]
+
 [project.scripts]
 orca-ui = "orca_ui.cli:main"
 orca-ui-mcp = "orca_ui.mcp.cli:main"

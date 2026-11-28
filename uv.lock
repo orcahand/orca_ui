@@ -666,6 +666,11 @@ dependencies = [
     { name = "websockets" },
 ]
 
+[package.optional-dependencies]
+rig = [
+    { name = "orca-core" },
+]
+
 [package.dev-dependencies]
 assets = [
     { name = "fast-simplification" },
@@ -685,11 +690,13 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "opencv-contrib-python-headless", specifier = ">=4.10,<6" },
     { name = "orca-core", specifier = ">=0.14.0,<0.15" },
+    { name = "orca-core", extras = ["rig"], marker = "extra == 'rig'" },
     { name = "pyserial", specifier = ">=3.5,<4.0.0" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=12" },
 ]
+provides-extras = ["rig"]
 
 [package.metadata.requires-dev]
 assets = [

@@ -131,6 +131,25 @@ loop genuinely converges on slider targets. Useful for UI development, demos,
 and CI. Mock mode adds a joint-sweep tool in the 3D view for verifying the
 model calibration.
 
+### Camera rig (assemblers)
+
+Setup › Visual calibration and the assemblers' measure-and-write run on the camera rig's code,
+which ships in orca_core's wheel. It needs the `rig` extra (torch and the hand segmenter's
+packages, about 1 GB) on Python 3.11+, tested on 3.12 (this repo's `.python-version`):
+
+```bash
+uv run --extra rig orca-ui              # in a clone; or: uv pip install 'orca-ui[rig]'
+```
+
+No environment variables are needed: the rig code, its config and the hand model come with
+orca_core. Outside Python, on macOS: Node.js for the camera controls (`brew install node`; npx
+fetches uvcc on the first camera check), Camera permission for the terminal, and the hand
+segmenter's weights (~450 MB from Hugging Face, once). Fetch them ahead with the fix the rig doctor
+(on the page, or `python -m visual_calibration.doctor`) prints; otherwise the first hand run
+downloads them before anything moves. "Write to board" also needs an orca_firmware checkout named
+by `ORCA_FIRMWARE_REPO`; without one the write is skipped and said so. `ORCA_VISUAL_CALIBRATION`
+and `ORCAHAND_DESCRIPTION` point a dev console at checkouts instead.
+
 ## MCP server
 
 `orca-ui-mcp` exposes the running console to MCP clients (Claude Code, etc.)
