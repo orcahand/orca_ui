@@ -250,7 +250,8 @@ def rig_yaml() -> list[dict]:
         from visual_calibration.rig_config import RigConfig
         try:
             r = RigConfig.load()
-            pinned = [r.raw["turntable"], read_yaml(r.turntable_calibration_path) or {}]
+            # No rig folder yet (a fresh install, no rig id): no motor calibration of its own to read.
+            pinned = [r.raw["turntable"], (read_yaml(r.turntable_calibration_path) or {}) if r.home else {}]
         except ImportError:                                            # no rig code: boards._rig_yaml's []
             raise
         except Exception as e:

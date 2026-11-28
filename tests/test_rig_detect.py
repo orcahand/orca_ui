@@ -277,3 +277,18 @@ def test_the_rig_boards_last_pins_stay_when_the_rig_config_does_not_load(rig_cod
         "the rig config does not load (rig.yaml: not a mapping): the rig boards' last known pins stay") == 1
     monkeypatch.setattr(vc, "_rig_yaml_cache", {})                # no last pins: still every rig.yaml's board
     assert {TEST_RIG_BOARD, "CCCC3333DDDD4444"} <= rig_serials(*vc.rig_yaml())
+
+
+@pytest.mark.no_rig
+def test_a_fresh_install_with_no_rig_folder_reads_its_pins_quietly(rig_code, monkeypatch, caplog):
+    """Re-review 28 Nov: with no rig folder the rig has no id, and an installed rig code (no checkout
+    file to fall back to) has no motor calibration path: rig_yaml reads none, and logs no failed load."""
+    import logging
+    vc, rig_home = rig_code
+    from visual_calibration import rig_config
+    if hasattr(rig_config, "in_checkout"):
+        monkeypatch.setattr(rig_config, "in_checkout", lambda: False)     # as installed
+    with caplog.at_level(logging.WARNING, logger="orca_ui.api.visual_calibration"):
+        pins = vc.rig_yaml()
+    assert not [r for r in caplog.records if "does not load" in r.getMessage()]
+    assert pins[1] == {} and "board" in pins[0]                           # turntable.yaml's section, no calibration
