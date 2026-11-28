@@ -115,6 +115,10 @@ export interface BoardEntry {
   busy: boolean
   // Held by this console's own live session.
   held_by_console: boolean
+  // "rig": the calibration rig's board, never a hand. Absent on the entry rebuilt from the
+  // console's own session.
+  role?: 'hand' | 'rig'
+  rig_reason?: string
 }
 
 export interface BoardsInfo {

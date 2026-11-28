@@ -352,10 +352,41 @@ export function prepLeft(done: Partial<Record<PrepId, boolean>>): PrepId[] {
   return PREP.filter((p) => !done[p]);
 }
 
-/** The boards that may be the hand: identified hand boards, never the turntable's. */
-export function handBoards(boards: BoardEntry[], rigDevices: string[]): BoardEntry[] {
+/** The boards that may be the hand, one per board: never the turntable's, and a board's two CDC
+ * ports one candidate. /api/boards can list one board twice: the port this console's session
+ * holds (rebuilt from the session) and the board's other CDC (probed, free). They are grouped by
+ * the board's MCU id, else by its hand serial; a port with neither stands alone. The candidate's
+ * `device` is the port to pin: the pinned one if it is in the group, else the one the session
+ * holds (its motor port), else a free one; /board/select widens from any port to its mate. */
+export function handBoards(boards: BoardEntry[], rigDevices: string[], pinned: string | null = null): BoardEntry[] {
   const rig = new Set(rigDevices);
-  return boards.filter((b) => b.kind === "oh_board" && !rig.has(b.device) && !b.ports.some((p) => rig.has(p)));
+  const hands = boards.filter(
+    (b) => b.kind === "oh_board" && b.role !== "rig" && !rig.has(b.device) && !b.ports.some((p) => rig.has(p)),
+  );
+  const groups = new Map<string, BoardEntry[]>();
+  for (const b of hands) {
+    const key = b.board_id ? `id:${b.board_id}` : b.serial ? `serial:${b.serial}` : `port:${b.device}`;
+    groups.set(key, [...(groups.get(key) ?? []), b]);
+  }
+  return [...groups.values()].map((g) => {
+    if (g.length === 1) return g[0];
+    const main =
+      g.find((b) => !!pinned && (b.device === pinned || b.ports.includes(pinned))) ??
+      g.find((b) => b.held_by_console) ??
+      g.find((b) => !b.busy) ??
+      g[0];
+    const held = g.some((b) => b.held_by_console);
+    return {
+      ...main,
+      side: main.side ?? g.find((b) => b.side)?.side ?? null,
+      hand_id: main.hand_id ?? g.find((b) => b.hand_id)?.hand_id ?? null,
+      serial: main.serial ?? g.find((b) => b.serial)?.serial ?? null,
+      model_name: main.model_name ?? g.find((b) => b.model_name)?.model_name ?? null,
+      ports: [...new Set(g.flatMap((b) => b.ports))].sort(),
+      held_by_console: held,
+      busy: !held && g.every((b) => b.busy),
+    };
+  });
 }
 
 /** Whether the plate is parked for the swap: its angle read back at the swap angle. */

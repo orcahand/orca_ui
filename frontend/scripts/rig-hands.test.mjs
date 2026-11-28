@@ -476,3 +476,40 @@ test('the live camera canvas is laid over its tile and letterboxed, so its pixel
   const tsx = readFileSync(new URL('../src/components/visual/LiveCameras.tsx', import.meta.url), 'utf8')
   assert.match(tsx, /aspectRatio: cameraTileAspect\(/)
 })
+
+test('one board is one candidate: its two CDC ports, the held one pinned', () => {
+  const b = (device, over = {}) => ({ device, ports: [device], kind: 'oh_board', side: 'right', hand_id: 'ser-6653', serial: 'ser-6653', board_id: '4CF3086AAA2B2B62', model_name: 'orcahand-right', busy: false, held_by_console: false, ...over })
+  const rig = ['/dev/cu.usbmodem1101', '/dev/cu.usbmodem1103']
+  // As /api/boards listed it on 28 Nov: the rig's two ports, the session's port, the board's other CDC.
+  const live = [
+    b('/dev/cu.usbmodem1101', { hand_id: null, serial: null, board_id: null, side: null, busy: true, role: 'rig' }),
+    b('/dev/cu.usbmodem1103', { hand_id: 'rig-2', serial: 'rig-2', board_id: '2F3893D7AA2D2D00', role: 'rig' }),
+    b('/dev/cu.usbmodem3101', { held_by_console: true }),
+    b('/dev/cu.usbmodem3103', { role: 'hand' }),
+  ]
+  const one = handBoards(live, rig)
+  assert.equal(one.length, 1)
+  assert.equal(one[0].device, '/dev/cu.usbmodem3101') // the port the session holds
+  assert.deepEqual(one[0].ports, ['/dev/cu.usbmodem3101', '/dev/cu.usbmodem3103'])
+  assert.equal(one[0].held_by_console, true)
+  assert.equal(one[0].busy, false)
+  // Not held: the pinned port, else a free one.
+  const free = [b('/dev/cu.usbmodem3101', { busy: true }), b('/dev/cu.usbmodem3103')]
+  assert.equal(handBoards(free, [])[0].device, '/dev/cu.usbmodem3103')
+  assert.equal(handBoards(free, [], '/dev/cu.usbmodem3101')[0].device, '/dev/cu.usbmodem3101')
+  // A rig board is never offered, even off the rig's own device list.
+  assert.deepEqual(handBoards(live, []).map((x) => x.device), ['/dev/cu.usbmodem3101'])
+
+  // Two boards are two candidates, even with one hand serial (two MCU ids).
+  const two = handBoards([b('/dev/cu.usbmodem3101'), b('/dev/cu.usbmodem5101', { board_id: 'AAAA', serial: 'ser-7000', hand_id: 'ser-7000' }), b('/dev/cu.usbmodem5103', { board_id: 'BBBB' })], [])
+  assert.deepEqual(two.map((x) => x.device), ['/dev/cu.usbmodem3101', '/dev/cu.usbmodem5101', '/dev/cu.usbmodem5103'])
+
+  // No MCU id: grouped by the hand serial; an unprovisioned port with neither stands alone.
+  const noId = handBoards([
+    b('/dev/cu.usbmodem3101', { board_id: null, held_by_console: true }),
+    b('/dev/cu.usbmodem3103', { board_id: null }),
+    b('/dev/cu.usbmodem7101', { board_id: null, serial: null, hand_id: null }),
+    b('/dev/cu.usbmodem7103', { board_id: null, serial: null, hand_id: null }),
+  ], [])
+  assert.deepEqual(noId.map((x) => [x.device, x.ports.length]), [['/dev/cu.usbmodem3101', 2], ['/dev/cu.usbmodem7101', 1], ['/dev/cu.usbmodem7103', 1]])
+})

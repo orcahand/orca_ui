@@ -164,8 +164,9 @@ export function HandPrepare({
   useEffect(() => {
     if (settled) loadBoards().catch(() => undefined);
   }, [settled]);
-  const candidates = boards?.available ? handBoards(boards.boards, rig?.rig_board.devices ?? []) : [];
   const pinned = status?.board_pinned ?? boards?.selected ?? null;
+  // One per board (its two CDC ports are one candidate), never the turntable's.
+  const candidates = boards?.available ? handBoards(boards.boards, rig?.rig_board.devices ?? [], pinned) : [];
   const ambiguous = candidates.length > 1 && (!pinned || picking);
   const connected = status?.state === "connected" && !!hand;
 
