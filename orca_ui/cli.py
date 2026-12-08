@@ -14,9 +14,9 @@ import sys
 from orca_ui.settings import UiSettings
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def parse_args(argv=None, *, prog: str = "orca-ui") -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="orca-ui",
+        prog=prog,
         description="Web UI for the ORCA Hand: sensor visualization, motor "
                     "control, and a 3D hand view.",
     )
@@ -197,8 +197,8 @@ def _resolve_bare_config(args) -> str:
     return bare_mode.synthesize_config(scan)
 
 
-def build_settings(argv=None) -> UiSettings:
-    args = parse_args(argv)
+def build_settings(argv=None, *, prog: str = "orca-ui") -> UiSettings:
+    args = parse_args(argv, prog=prog)
     config_path, model_pinned = resolve_config_path(args)
     return UiSettings(
         config_path=config_path,
@@ -232,7 +232,10 @@ def configure_logging() -> None:
     logging.basicConfig(level=logging.WARNING)
 
 
-def main(argv=None) -> None:
+def main(argv=None, *, product: str = "ORCA UI", prog: str = "orca-ui",
+         page: str = "") -> None:
+    """Serve the console. ``orca-bench`` runs the same stack under its own
+    name and opens its own page (``page``) instead of the console's."""
     import uvicorn
     from orca_ui.console import install_stdout_dedupe
     from orca_ui.core_source import resolve as resolve_core_source
@@ -240,7 +243,7 @@ def main(argv=None) -> None:
     from orca_ui.server import create_app
 
     configure_logging()
-    settings = build_settings(argv)
+    settings = build_settings(argv, prog=prog)
     moved = prepare_ui_home(settings.library_dir)
 
     mode = "MOCK — no hardware" if settings.mock else "hardware"
@@ -252,7 +255,7 @@ def main(argv=None) -> None:
     rule = "─" * 62
     provisional = "" if settings.model_pinned else "  (re-detected while running)"
     print(f"\n{rule}\n"
-          f"  ORCA UI   http://localhost:{settings.port}\n"
+          f"  {product:<9} http://localhost:{settings.port}{page}\n"
           f"  config    {settings.config_path}{provisional}\n"
           f"  mode      {mode}\n"
           f"  core      {core.summary()}\n"
@@ -269,7 +272,7 @@ def main(argv=None) -> None:
     if settings.open_browser:
         from orca_ui.browser import launch_after_startup
         # Browser targets localhost even when bound wider.
-        launch_after_startup(f"http://localhost:{settings.port}")
+        launch_after_startup(f"http://localhost:{settings.port}{page}")
 
     # access_log=False: per-request lines (assets, 60 Hz websocket chatter's
     # HTTP siblings) drown the hardware diagnostics that actually matter.

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ORCA Bench</title>
+    <script>
+      // Resolve the theme before the first paint, or the page flashes the
+      // wrong one while the bundle loads. Deliberately duplicates the rule in
+      // src/theme/themeStore.ts — a stored choice wins, otherwise light —
+      // because that module cannot run early enough to matter.
+      // Keep the two in step; the store re-applies the same answer on boot.
+      (function () {
+        var theme = 'light'
+        try {
+          var stored = localStorage.getItem('orca-ui.theme')
+          if (stored === 'dark' || stored === 'light') theme = stored
+        } catch (e) {
+          /* storage disabled: stay on the default */
+        }
+        var root = document.documentElement
+        root.dataset.theme = theme
+        root.style.colorScheme = theme
+        // theme.css has not loaded yet, so this one value is inlined rather
+        // than tokenised. It must track --bg in src/theme/theme.css.
+        root.style.background = theme === 'light' ? '#f6f5f1' : '#1a1c2a'
+      })()
+    </script>
+    <script type="module" crossorigin src="/assets/bench-PPFT9muD.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/jsx-runtime-n5LQ9ujS.js">
+    <link rel="modulepreload" crossorigin href="/assets/scheduler-D2KZzda-.js">
+    <link rel="modulepreload" crossorigin href="/assets/vanilla-DZJGj1NY.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-BBn_9B9M.js">
+    <link rel="modulepreload" crossorigin href="/assets/appStore-_eEnnBYJ.js">
+    <link rel="modulepreload" crossorigin href="/assets/streamStore-BUmpWr0n.js">
+    <link rel="modulepreload" crossorigin href="/assets/TensionStep-BbLuTq7z.js">
+    <link rel="stylesheet" crossorigin href="/assets/TensionStep-DaH0vB0b.css">
+    <link rel="stylesheet" crossorigin href="/assets/bench-CRaQf4_O.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

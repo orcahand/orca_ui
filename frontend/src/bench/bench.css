@@ -1,0 +1,104 @@
+/* Test bench page. Layout only — every colour comes from theme.css tokens. */
+
+.bench-top {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--bg);
+}
+
+.bench header .brand-sub {
+  letter-spacing: 1.5px;
+}
+
+.bench-stages {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.bench-stage {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border-strong);
+  background: var(--panel);
+}
+
+.bench-stage-mark {
+  grid-row: span 3;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--panel-border-strong);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.bench-stage-title { color: var(--text-bright); font-weight: 600; }
+.bench-stage-detail { color: var(--dim); font-size: 12px; }
+.bench-stage-when { color: var(--dimmer); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.bench-stage.done .bench-stage-mark { color: var(--ok); border-color: rgb(var(--ok-rgb) / 0.5); }
+.bench-stage.next { border-color: var(--accent); }
+.bench-stage.next .bench-stage-mark { color: var(--accent); border-color: var(--accent); }
+.bench-stage.warn { border-color: rgb(var(--warn-rgb) / 0.6); }
+.bench-stage.warn .bench-stage-mark { color: var(--warn); border-color: var(--warn); }
+.bench-stage.todo { opacity: 0.7; }
+
+.bench-gate { margin: 0 0 12px; font-size: 12px; color: var(--warn); }
+.bench-gate.open { color: var(--ok); }
+.bench-gate.caveat { color: var(--dim); }
+
+.bench-split {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .bench-split { grid-template-columns: minmax(0, 1fr); }
+}
+
+.hand-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 10px 14px;
+}
+
+.hand-map-finger h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.hand-map-joint {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.hand-map-motor { color: var(--dim); font-variant-numeric: tabular-nums; }
+.hand-map-joint.absent .hand-map-motor { color: var(--err); }
+.hand-map-joint.absent .hand-map-rom { opacity: 0.4; }
+
+.bench-locked {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px dashed var(--panel-border-strong);
+  color: var(--dim);
+}
+
+.bench-locked h2 { margin: 0 0 6px; font-size: 14px; color: var(--text-bright); }

@@ -47,10 +47,30 @@ const TABS: { id: ViewName; label: string }[] = [
   { id: 'motors', label: 'Motors' },
 ]
 
+// The connection state as a pill; the bench page's header shows it too.
+export function StatusPill() {
+  const status = useAppStore((s) => s.status)
+  const wsConnected = useAppStore((s) => s.wsConnected)
+  const state: HandState = !wsConnected
+    ? 'disconnected'
+    : (status?.state ?? 'detecting')
+  const leavingMaintenance = status?.leaving_maintenance ?? false
+  // Defensive: a backend state this build doesn't know yet must still render
+  // a legible pill, not a blank one.
+  const pillClass: string = STATE_CLASS[state] ?? 'busy'
+  const pillLabel: string = leavingMaintenance
+    ? LEAVING_MAINTENANCE_LABEL
+    : (STATE_LABEL[state] ?? state)
+  return (
+    <span className={`status-indicator ${pillClass}`}>
+      {wsConnected ? pillLabel : 'Backend offline'}
+    </span>
+  )
+}
+
 export function AppHeader() {
   const status = useAppStore((s) => s.status)
   const handInfo = useAppStore((s) => s.handInfo)
-  const wsConnected = useAppStore((s) => s.wsConnected)
   const view = useAppStore((s) => s.view)
   const setView = useAppStore((s) => s.setView)
 
@@ -63,17 +83,6 @@ export function AppHeader() {
   const tabs = bare
     ? TABS.filter((tab) => tab.id === 'dashboard' || tab.id === 'motors')
     : TABS
-
-  const state: HandState = !wsConnected
-    ? 'disconnected'
-    : (status?.state ?? 'detecting')
-  const leavingMaintenance = status?.leaving_maintenance ?? false
-  // Defensive: a backend state this build doesn't know yet must still render
-  // a legible pill, not a blank one.
-  const pillClass: string = STATE_CLASS[state] ?? 'busy'
-  const pillLabel: string = leavingMaintenance
-    ? LEAVING_MAINTENANCE_LABEL
-    : (STATE_LABEL[state] ?? state)
 
   return (
     <header>
@@ -94,9 +103,7 @@ export function AppHeader() {
           {handInfo.core.dirty ? ' *' : ''}
         </span>
       )}
-      <span className={`status-indicator ${pillClass}`}>
-        {wsConnected ? pillLabel : 'Backend offline'}
-      </span>
+      <StatusPill />
       <LinkControls />
       <div className="header-spacer" />
       <nav className="view-tabs">

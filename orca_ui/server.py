@@ -107,6 +107,12 @@ def _mount_webui(app: FastAPI) -> None:
     # the old JS. The ETag keeps the common case a 304.
     no_cache = {"Cache-Control": "no-cache"}
 
+    bench_html = os.path.join(WEBUI_DIR, "bench.html")
+    if os.path.isfile(bench_html):
+        @app.get("/bench")
+        def bench():
+            return FileResponse(bench_html, headers=no_cache)
+
     # SPA fallback: any non-API path serves index.html so client-side routes work.
     @app.get("/{path:path}")
     def spa(path: str):
