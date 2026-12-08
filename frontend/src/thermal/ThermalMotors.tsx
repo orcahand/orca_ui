@@ -27,6 +27,7 @@ import {
   partnerOf,
   useThermalStore,
 } from './thermalStore'
+import { NumInput } from '../components/common/NumInput'
 
 const STATE_LABEL: Record<ThermalMotorState, string> = {
   driving: 'driving',
@@ -304,8 +305,7 @@ function PairsEditor({
             title="how far a motor is turned, each way, when finding or checking a pair — more than the coupling's backlash, less than anything can hit"
           >
             turn by
-            <input
-              type="number"
+            <NumInput
               min={MIN_STEP_DEG}
               max={MAX_STEP_DEG}
               step={1}

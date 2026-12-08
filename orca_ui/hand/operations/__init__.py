@@ -43,6 +43,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
         manager.register(SimulatedBusScanOperation)
         manager.register(SimulatedReprogramIdsOperation)
     else:
+        from orca_ui.hand.operations.boardrun import BoardRunOperation
         from orca_ui.hand.operations.calibrate import CalibrateOperation
         from orca_ui.hand.operations.chain import ConfigureChainOperation
         from orca_ui.hand.operations.reid import ReprogramIdsOperation
@@ -55,6 +56,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
         manager.register(ConfigureChainOperation)
         manager.register(BusScanOperation)
         manager.register(ReprogramIdsOperation)
+        manager.register(BoardRunOperation)
     # In-session ops run for real in mock mode too (the mock stack is the
     # production stack over in-memory links).
     from orca_ui.hand.operations.bench import MotorCycleOperation
@@ -65,6 +67,8 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
     from orca_ui.hand.operations.pairs import PairDiscoveryOperation
     from orca_ui.hand.operations.load import MotorLoadOperation
     from orca_ui.hand.operations.noload import MotorNoLoadOperation
+    from orca_ui.hand.operations.hang import MotorHangOperation
+    from orca_ui.hand.operations.bend import MotorBendOperation
     from orca_ui.hand.operations.thermal import ThermalTestOperation
     manager.register(ReplayOperation)
     manager.register(DemoOperation)
@@ -74,6 +78,8 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
     manager.register(ThermalTestOperation)
     manager.register(MotorLoadOperation)
     manager.register(MotorNoLoadOperation)
+    manager.register(MotorHangOperation)
+    manager.register(MotorBendOperation)
     manager.register(PairDiscoveryOperation)
     manager.register(FingerControlOperation)
     return manager

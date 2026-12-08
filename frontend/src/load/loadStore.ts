@@ -6,17 +6,14 @@
 
 import { create } from 'zustand'
 import { api } from '../api/rest'
-import type { LoadControl, LoadDirection, LoadKind, LoadSetupStored, LoadWaveform } from '../api/types'
+import type { LoadControl, LoadDirection, LoadKind, LoadSetupStored, LoadWaveform, NoLoadReport } from '../api/types'
 import type { BenchMotor, MotorSetup } from '../bench/benchStore'
 import {
   DEFAULT_DUT_MODEL,
   DEFAULT_LOAD_MODEL,
   DEFAULT_SUPPLY_V,
   ktAt,
-  noLoadDegSAt,
-  PWM_FULL,
   specOf,
-  stallNmAt,
 } from './motorSpecs'
 
 export interface LoadSettings {
@@ -33,8 +30,6 @@ export interface LoadSettings {
   sweepCycles: number
   kp: number
   ki: number
-  // Ceiling of a PWM-driven load's braking output (a load without current control).
-  pwmLimitPct: number
   loadKind: LoadKind
   direction: LoadDirection
   waveform: LoadWaveform
@@ -73,7 +68,11 @@ export interface LoadSettings {
   noLoadSpeeds: number[]
   noLoadStrokes: number
   noLoadAccel: number
+  // The last finished no-load run, kept so a restart still shows it.
+  noLoadLast: SavedNoLoad | null
 }
+
+export type SavedNoLoad = Omit<NoLoadReport, 'live'> & { runId: string; model: string; at: string }
 
 export interface FrictionBaseline {
   abN: number | null
@@ -122,7 +121,6 @@ export const DEFAULT_SETTINGS: LoadSettings = {
   sweepCycles: 50,
   kp: 0.05,
   ki: 1.5,
-  pwmLimitPct: 30,
   loadKind: 'constant',
   direction: 'oppose',
   waveform: 'sine',
@@ -153,23 +151,44 @@ export const DEFAULT_SETTINGS: LoadSettings = {
   noLoadSpeeds: [30, 60, 120, 240],
   noLoadStrokes: 6,
   noLoadAccel: 1500,
+  noLoadLast: null,
+}
+
+/** Stored settings over the defaults: keys no longer known are dropped and a
+ *  model the spec table no longer lists falls back to the default. */
+function storedSettings(raw: Record<string, unknown> | null): LoadSettings {
+  const known = Object.fromEntries(Object.entries(raw ?? {}).filter(([k]) => k in DEFAULT_SETTINGS))
+  const out = { ...DEFAULT_SETTINGS, ...(known as Partial<LoadSettings>) }
+  if (!specOf(out.dutModel)) out.dutModel = DEFAULT_DUT_MODEL
+  if (!specOf(out.loadModel)) out.loadModel = DEFAULT_LOAD_MODEL
+  if (!specOf(out.noLoadModel)) out.noLoadModel = DEFAULT_DUT_MODEL
+  return out
 }
 
 const DEFAULT_COUPLING: LoadCoupling = { sense: null, ratio: 1, checkedAt: null }
 
 let saveTimer: number | null = null
 let saveBody: Partial<LoadSetupStored> = {}
+// Nothing is written before the stored setup is read: a write of the
+// defaults would replace it. Settings changed before then are kept here.
+let loaded = false
+let early: Partial<LoadSettings> = {}
 
 // Writes are coalesced: a slider drag is one PUT, not fifty.
 function save(patch: Partial<LoadSetupStored>): void {
+  if (!loaded) return
   saveBody = { ...saveBody, ...patch }
   if (saveTimer !== null) window.clearTimeout(saveTimer)
-  saveTimer = window.setTimeout(() => {
-    const body = saveBody
-    saveBody = {}
-    saveTimer = null
-    api.saveLoadSetup(body).catch(() => undefined)
-  }, 300)
+  saveTimer = window.setTimeout(() => void flush(), 300)
+}
+
+/** Sends a coalesced write now, so a read that follows sees it. */
+async function flush(): Promise<void> {
+  if (saveTimer !== null) window.clearTimeout(saveTimer)
+  saveTimer = null
+  const body = saveBody
+  saveBody = {}
+  if (Object.keys(body).length > 0) await api.saveLoadSetup(body).catch(() => undefined)
 }
 
 interface LoadState {
@@ -201,11 +220,18 @@ export const useLoadStore = create<LoadState>((set, get) => ({
 
   adopt: async (model, motors) => {
     set({ model })
-    let stored: LoadSetupStored = { roles: null, coupling: null, dut: null, settings: null }
+    await flush()
+    const had = loaded
+    loaded = false
+    let stored: LoadSetupStored
     try {
       stored = await api.loadSetup()
     } catch {
-      /* backend gone: keep what we have */
+      // Backend gone: keep what we have; never read, nothing may be written.
+      loaded = had
+      if (had && Object.keys(early).length > 0) save({ settings: get().settings as unknown as Record<string, unknown> })
+      if (had) early = {}
+      return
     }
     const ids = new Set(motors.map((m) => m.id))
     const keep = (v: unknown) => (typeof v === 'number' && ids.has(v) ? v : null)
@@ -218,16 +244,20 @@ export const useLoadStore = create<LoadState>((set, get) => ({
     }
     const coupling = { ...DEFAULT_COUPLING, ...((stored.coupling ?? {}) as Partial<LoadCoupling>) }
     set({
-      settings: { ...DEFAULT_SETTINGS, ...((stored.settings ?? {}) as Partial<LoadSettings>) },
+      settings: storedSettings({ ...(stored.settings ?? {}), ...early }),
       roles,
       coupling,
       slackConfigured: stored.slack === true,
     })
+    loaded = true
+    if (Object.keys(early).length > 0) save({ settings: get().settings as unknown as Record<string, unknown> })
+    early = {}
   },
 
   patchSettings: (patch) => {
     const next = { ...get().settings, ...patch }
     set({ settings: next })
+    if (!loaded) early = { ...early, ...patch }
     save({ settings: next as unknown as Record<string, unknown> })
   },
 
@@ -280,9 +310,6 @@ export interface LoadRunParams {
   kp: number
   ki: number
   ff_gain: number
-  ff_pwm: number
-  ff_speed: number
-  pwm_limit_pct: number
   load_kind: LoadKind
   direction: LoadDirection
   waveform: LoadWaveform
@@ -304,7 +331,7 @@ export interface LoadRunParams {
     dut_spool_mm: number
     load_spool_mm: number
     dut_nm_per_ma: number
-    load_nm_per_unit: number
+    load_nm_per_ma: number
     pretension_n: number
     internal: Record<Side, { up: [number, number]; down: [number, number] } | null>
   } | null
@@ -340,8 +367,6 @@ export function runParams(
     kp: s.kp,
     ki: s.ki,
     ff_gain: ffGain(s, coupling.ratio),
-    ...pwmGains(s, coupling.ratio),
-    pwm_limit_pct: s.pwmLimitPct,
     load_kind: s.loadKind,
     direction: s.direction,
     waveform: s.waveform,
@@ -364,14 +389,14 @@ export function runParams(
 }
 
 function tendonParams(s: LoadSettings): LoadRunParams['tendon'] {
-  const dut = nmPerUnit(s, 'dut')
-  const load = nmPerUnit(s, 'load')
+  const dut = nmPerMa(s, 'dut')
+  const load = nmPerMa(s, 'load')
   if (dut === null || load === null) return null
   return {
     dut_spool_mm: s.dutSpoolMm,
     load_spool_mm: s.loadSpoolMm,
     dut_nm_per_ma: dut,
-    load_nm_per_unit: load,
+    load_nm_per_ma: load,
     pretension_n: s.pretensionN,
     internal: { dut: dragParam(internalOf(s, 'dut')), load: dragParam(internalOf(s, 'load')) },
   }
@@ -388,17 +413,15 @@ function dragParam(d: InternalDrag | null): { up: [number, number]; down: [numbe
   return { up: line(d.up), down: line(d.down) }
 }
 
-/** N·m per unit of a motor's reading: per mA, or for a load without
- *  current control per 0.1 % of Present Load (a share of its stall torque). */
-export function nmPerUnit(s: LoadSettings, side: Side): number | null {
+/** N·m per mA of a motor's current, from its datasheet Kt. */
+export function nmPerMa(s: LoadSettings, side: Side): number | null {
   const spec = specOf(side === 'dut' ? s.dutModel : s.loadModel)
-  if (!spec) return null
-  return side === 'load' && spec.noCurrentControl ? stallNmAt(spec, s.supplyV) / 1000 : ktAt(spec, s.supplyV) / 1000
+  return spec ? ktAt(spec, s.supplyV) / 1000 : null
 }
 
-/** Tendon tension per unit of a motor's reading: its torque over its spool radius. */
-export function newtonsPerUnit(s: LoadSettings, side: Side): number | null {
-  const nm = nmPerUnit(s, side)
+/** Tendon tension per mA of a motor's current: its torque over its spool radius. */
+export function newtonsPerMa(s: LoadSettings, side: Side): number | null {
+  const nm = nmPerMa(s, side)
   const mm = side === 'dut' ? s.dutSpoolMm : s.loadSpoolMm
   return nm === null || mm <= 0 ? null : (nm * 1000) / mm
 }
@@ -418,7 +441,7 @@ export const UNITS: Record<TargetUnit, { label: string; step: number; digits: nu
 /** Per mA of a side's current, in a unit; null when its model is unknown. */
 export function perMa(s: LoadSettings, side: Side, unit: TargetUnit): number | null {
   if (unit === 'ma') return 1
-  return unit === 'n' ? newtonsPerUnit(s, side) : nmPerUnit(s, side)
+  return unit === 'n' ? newtonsPerMa(s, side) : nmPerMa(s, side)
 }
 
 /** The side whose value the operator sets: the DUT's (closed) or the load's (open). */
@@ -450,7 +473,7 @@ export function shapePatch(shape: LoadShape): Partial<LoadSettings> {
 /** The tension the set load peaks at, on the side it is set for. */
 export function peakTensionN(s: LoadSettings): number | null {
   if (s.control === 'drag') return null
-  const perMa = newtonsPerUnit(s, setSide(s))
+  const perMa = newtonsPerMa(s, setSide(s))
   return perMa === null ? null : peakMa(s) * perMa
 }
 
@@ -470,18 +493,6 @@ export function ffGain(s: LoadSettings, ratio: number): number {
   const load = specOf(s.loadModel)
   if (!dut || !load || ratio <= 0) return 0.84
   return Math.min(5, ktAt(dut, s.supplyV) / (ktAt(load, s.supplyV) * ratio))
-}
-
-/** For a PWM-driven load: Goal PWM per DUT mA (torque balance near stall)
- *  and Goal PWM per °/s of load speed (cancels its back-EMF). */
-export function pwmGains(s: LoadSettings, ratio: number): { ff_pwm: number; ff_speed: number } {
-  const dut = specOf(s.dutModel)
-  const load = specOf(s.loadModel)
-  if (!dut || !load || ratio <= 0) return { ff_pwm: 0.53, ff_speed: PWM_FULL / 420 }
-  return {
-    ff_pwm: Math.min(20, ((ktAt(dut, s.supplyV) / 1000) * PWM_FULL) / (stallNmAt(load, s.supplyV) * ratio)),
-    ff_speed: Math.min(50, PWM_FULL / noLoadDegSAt(load, s.supplyV)),
-  }
 }
 
 /** What the ceiling has to allow. */

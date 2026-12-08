@@ -41,7 +41,7 @@ step, so one run covers a range of torques.
 
 On a tendon bench the two spools close one pretensioned tendon loop through
 Bowden tubes. ``tendon`` gives the spool radii and the datasheet torque per
-unit of each motor's reading, so every cycle also records the tension
+mA of each motor, so every cycle also records the tension
 difference across each spool (torque / radius) and, per leg, the loop's
 friction (the tension difference lost between the driving spool and the
 driven one, in N) and its efficiency (arriving over driving). The friction
@@ -68,11 +68,9 @@ short of their end), tracking error past its ceiling, the recent cycles
 drifting past the baseline of the first ones, or the load shaft slipping
 away from where the coupling puts it.
 
-The load is driven in current control when it has it. A motor without one
-(the XC430-T240BB has none) refuses the mode switch without a word on the
-bus, so every switch is read back from the motor: when current control does
-not take, the closed loop drives the load by Goal PWM instead (the same PI,
-with a PWM feedforward and a PWM ceiling), and open control is refused.
+The load is driven in current control. A motor without one refuses the mode
+switch without a word on the bus, so the switch is read back from the motor
+and such a load is refused.
 
 On exit — finished, auto-stopped, stopped or e-stopped — the load gets its
 output zeroed and its configured control mode back (read back too; a model
@@ -134,29 +132,18 @@ EFFORT_FILTER_S = 0.2
 TURN_FREEZE_S = 0.2
 DEFAULT_KP = 0.05
 DEFAULT_KI = 1.5
-# Fastest change of the load's output, in load mA per second (scaled by the
-# feedforward gain for a PWM-driven load).
+# Fastest change of the load's output, in load mA per second.
 LOAD_SLEW_MA_S = 600.0
 DEFAULT_FF_GAIN = 1.0       # two motors of one model, coupled 1:1
-DEFAULT_FF_PWM = 0.53       # Goal PWM per DUT mA: XC330-T288 against an XC430-T240BB, near stall
-PWM_FULL = 885              # Goal PWM at 100 % (0.113 % per unit)
-DEFAULT_PWM_LIMIT_PCT = 30.0
-# Goal PWM per °/s of load shaft speed that cancels its back-EMF: full PWM
-# over the no-load speed (XC430-T240BB at 12 V: 70 rpm = 420 °/s).
-DEFAULT_FF_SPEED = PWM_FULL / 420.0
-# Share of the back-EMF cancelled, from the load's own speed: below 1 so the
-# load always brakes a little and never runs ahead into the coupling's play.
-DEFAULT_BEMF_COMP = 0.8
 SLIP_GROSS_DEG = 90.0
 
 # Raw control-table access for the verified mode switch (Dynamixel X).
 ADDR_OPERATING_MODE = 11
 ADDR_TORQUE_ENABLE = 64
-ADDR_GOAL_PWM = 100
 ADDR_GOAL_CURRENT = 102
 ADDR_GOAL_POSITION = 116
 ADDR_PRESENT_POSITION = 132
-MODE_CURRENT, MODE_POSITION, MODE_PWM = 0, 3, 16
+MODE_CURRENT, MODE_POSITION = 0, 3
 POSITION_MODES = (3, 4, 5)
 MAX_SWEEP_STEPS = 50
 
@@ -349,7 +336,7 @@ class _CycleStats:
         n = sum(self.leg_n)
         if tendon is None or n == 0:
             return out
-        dut_k, load_k = tendon["dut_n_per_ma"], tendon["load_n_per_unit"]
+        dut_k, load_k = tendon["dut_n_per_ma"], tendon["load_n_per_ma"]
         out["t_dut_n"] = round(sum(self.leg_effort) / n * dut_k, 2)
         out["t_load_n"] = round(sum(self.leg_brake) / n * load_k, 2)
         internal = tendon.get("internal")
@@ -587,7 +574,7 @@ class MotorLoadOperation(Operation):
 
         tendon = cls._validate_tendon(params.get("tendon"))
         if tendon is not None and tendon["pretension_n"] > 0:
-            per_ma = tendon["dut_n_per_ma"] if control == "closed" else tendon["load_n_per_unit"]
+            per_ma = tendon["dut_n_per_ma"] if control == "closed" else tendon["load_n_per_ma"]
             peak_n = peak * per_ma
             if peak_n > 2 * tendon["pretension_n"]:
                 raise ServiceError(
@@ -607,10 +594,6 @@ class MotorLoadOperation(Operation):
             "kp": number("kp", DEFAULT_KP, 0.0, 5.0),
             "ki": number("ki", DEFAULT_KI, 0.0, 50.0, " /s"),
             "ff_gain": number("ff_gain", DEFAULT_FF_GAIN, 0.01, 5.0),
-            "ff_pwm": number("ff_pwm", DEFAULT_FF_PWM, 0.01, 20.0),
-            "pwm_limit_pct": number("pwm_limit_pct", DEFAULT_PWM_LIMIT_PCT, 1.0, 100.0, " %"),
-            "ff_speed": number("ff_speed", DEFAULT_FF_SPEED, 0.0, 50.0),
-            "bemf_comp": number("bemf_comp", DEFAULT_BEMF_COMP, 0.0, 1.0),
             "load_kind": load_kind,
             "direction": choice("direction", DIRECTIONS, "oppose"),
             "waveform": waveform,
@@ -640,19 +623,18 @@ class MotorLoadOperation(Operation):
 
     @staticmethod
     def _validate_tendon(raw) -> dict | None:
-        """Spool radii (mm), torque per unit of each motor's reading (N·m per
-        DUT mA, per load mA or 0.1 % of Present Load) and the loop's
-        pretension (N, 0 unknown), folded into newtons per unit."""
+        """Spool radii (mm), each motor's datasheet torque per mA (N·m) and the
+        loop's pretension (N, 0 unknown), folded into newtons per mA."""
         from orca_ui.hand.service import ServiceError
 
         if raw is None:
             return None
         if not isinstance(raw, dict):
             raise ServiceError("tendon needs {dut_spool_mm, load_spool_mm, dut_nm_per_ma, "
-                               "load_nm_per_unit, pretension_n}")
+                               "load_nm_per_ma, pretension_n}")
         out = {}
         for key, lo, hi in (("dut_spool_mm", 0.5, 200.0), ("load_spool_mm", 0.5, 200.0),
-                            ("dut_nm_per_ma", 1e-6, 0.1), ("load_nm_per_unit", 1e-6, 0.1),
+                            ("dut_nm_per_ma", 1e-6, 0.1), ("load_nm_per_ma", 1e-6, 0.1),
                             ("pretension_n", 0.0, 1000.0)):
             try:
                 value = _finite(raw.get(key, 0.0 if key == "pretension_n" else None))
@@ -671,7 +653,7 @@ class MotorLoadOperation(Operation):
             "dut_spool_mm": out["dut_spool_mm"],
             "load_spool_mm": out["load_spool_mm"],
             "dut_n_per_ma": out["dut_nm_per_ma"] * 1000 / out["dut_spool_mm"],
-            "load_n_per_unit": out["load_nm_per_unit"] * 1000 / out["load_spool_mm"],
+            "load_n_per_ma": out["load_nm_per_ma"] * 1000 / out["load_spool_mm"],
             "pretension_n": out["pretension_n"],
         }
 
@@ -741,10 +723,9 @@ class MotorLoadOperation(Operation):
         alpha = min(1.0, dt / EFFORT_FILTER_S)
         effort = dut_current * sign
         self._effort = effort if self._effort is None else self._effort + alpha * (effort - self._effort)
-        # The PI works in DUT mA; the feedforward gain turns that into the
-        # load's own unit (mA, or Goal PWM) and sets its limit there.
-        gain = self._gain()
-        limit = self._out_limit() / gain
+        # The PI works in DUT mA; the feedforward gain turns that into load mA.
+        gain = p["ff_gain"]
+        limit = p["ceiling_ma"] / gain
         learning = moving and now - self._turn_t >= TURN_FREEZE_S and not self._slewing
         if p["control"] == "drag":
             self._drag_step(leg, gain, limit, learning, dt)
@@ -780,31 +761,14 @@ class MotorLoadOperation(Operation):
         self._saturated = out >= limit
         self._brake = -gain * out if self._run.state in (MOVING, SETTLING) else 0.0
 
-    def _gain(self) -> float:
-        p = self.params
-        return p["ff_pwm"] if self._drive == "pwm" else p["ff_gain"]
-
-    def _out_limit(self) -> float:
-        """The load's output ceiling in its own unit."""
-        p = self.params
-        if self._drive == "pwm":
-            return PWM_FULL * p["pwm_limit_pct"] / 100
-        return p["ceiling_ma"]
-
     def _load_goal(self, now: float) -> float:
         p = self.params
         if p["control"] != "open":
             # The brake pushes against the leg the DUT drives: the load shaft
             # turns sense × the DUT's, so its goal is the opposite of that.
             goal = -p["sense"] * self._leg_sign() * self._brake
-            limit = self._out_limit()
-            goal = self._slew(max(-limit, min(limit, goal)), now)
-            if self._drive == "pwm":
-                # A driven-back motor at PWM 0 brakes with its back-EMF; add
-                # most of what cancels it at the load's own measured speed.
-                goal += p["bemf_comp"] * p["ff_speed"] * self._load_vel
-                goal = max(-PWM_FULL, min(PWM_FULL, goal))
-            return goal
+            limit = p["ceiling_ma"]
+            return self._slew(max(-limit, min(limit, goal)), now)
         resist = self._profile_ma(self._phase())
         ramp = self._ramp(now)
         # Resisting A→B means pushing the load shaft against the way it turns
@@ -817,8 +781,7 @@ class MotorLoadOperation(Operation):
         """The load's output moved toward the goal at no more than the slew rate."""
         dt = 0.0 if self._slew_t is None else max(0.0, now - self._slew_t)
         self._slew_t = now
-        rate = LOAD_SLEW_MA_S * (self.params["ff_pwm"] if self._drive == "pwm" else 1.0)
-        step = rate * dt
+        step = LOAD_SLEW_MA_S * dt
         out = self._slewed + max(-step, min(step, goal - self._slewed))
         self._slewing = abs(goal - out) > WRITE_DEADBAND_MA
         self._slewed = out
@@ -875,7 +838,6 @@ class MotorLoadOperation(Operation):
         self._turn_t = float("-inf")
         self._sweep_logged = -1
         self._load_written: float | None = None
-        self._drive = "current"
         self._mode_before: int | None = None
         self._load_vel = 0.0
         self._play: tuple[float, float] | None = None
@@ -903,10 +865,8 @@ class MotorLoadOperation(Operation):
         self._notify(self._start_text())
         service.set_direct_motor_mode(True, from_operation=True)
         try:
-            self._drive = self._engage_load()
-            ctx.log(f"load motor {self._label(self._load_id)}: "
-                    + ("current control" if self._drive == "current" else
-                       f"no current control — driven by PWM (limit {p['pwm_limit_pct']:g} %)"))
+            self._engage_load()
+            ctx.log(f"load motor {self._label(self._load_id)}: current control")
             self._write_load(0.0)
             positions = self._hand.get_motor_pos(as_dict=True)
             self._dut_start = _deg(positions[self._dut_id])
@@ -986,14 +946,10 @@ class MotorLoadOperation(Operation):
     # ----- bus -------------------------------------------------------------------
 
     def _write_load(self, value: float) -> None:
-        """The load's output: Goal Current in mA, or Goal PWM in units."""
+        """The load's output: Goal Current in mA."""
         client = self._hand.motor_client
         with self._hand._motor_lock:
-            if self._drive == "pwm":
-                client.sync_write([self._load_id], [int(round(value))],
-                                  ADDR_GOAL_PWM, 2)
-            else:
-                client.write_desired_current([self._load_id], np.asarray([value], dtype=float))
+            client.write_desired_current([self._load_id], np.asarray([value], dtype=float))
         self._load_written = value
 
     # ----- verified mode switching ---------------------------------------------------
@@ -1032,8 +988,6 @@ class MotorLoadOperation(Operation):
                     here = unsigned_to_signed(raw, size=4)
                     self._txrx(client, "write4ByteTxRx", motor_id, ADDR_GOAL_POSITION,
                                signed_to_unsigned(here, size=4))
-            elif got == MODE_PWM:
-                self._txrx(client, "write2ByteTxRx", motor_id, ADDR_GOAL_PWM, 0)
             elif got == MODE_CURRENT:
                 self._txrx(client, "write2ByteTxRx", motor_id, ADDR_GOAL_CURRENT, 0)
             if enable:
@@ -1043,31 +997,21 @@ class MotorLoadOperation(Operation):
                 modes[motor_id] = got
         return got
 
-    def _engage_load(self) -> str:
-        """Current control if the load takes it, else PWM (closed control
-        only); the switch is read back, never assumed."""
+    def _engage_load(self) -> None:
+        """The load in current control; the switch is read back, never assumed."""
         from orca_ui.hand.service import ServiceError
 
         client = self._raw_client()
         if client is None:
             self._hand.set_control_mode("current", [self._load_id])
-            return "current"
+            return
         load = self._load_id
         self._mode_before = self._txrx(client, "read1ByteTxRx", load, ADDR_OPERATING_MODE)
-        if self._set_mode(client, load, MODE_CURRENT) == MODE_CURRENT:
-            return "current"
-        if self.params["control"] == "open":
+        got = self._set_mode(client, load, MODE_CURRENT)
+        if got != MODE_CURRENT:
             self._restore_load_mode(enable=True)
-            raise ServiceError(
-                f"motor {self._label(load)} has no current control (an XC430-T240BB has "
-                "none) — use 'DUT torque, closed loop', which drives it by PWM",
-                status_code=409)
-        got = self._set_mode(client, load, MODE_PWM)
-        if got == MODE_PWM:
-            return "pwm"
-        self._restore_load_mode(enable=True)
-        raise ServiceError(f"motor {self._label(load)} takes neither current nor PWM "
-                           f"control (its mode reads {got})", status_code=409)
+            raise ServiceError(f"motor {self._label(load)} has no current control "
+                               f"(its mode reads {got})", status_code=409)
 
     def _restore_load_mode(self, enable: bool) -> None:
         """The configured mode back; a model without it gets the mode it had,
@@ -1083,7 +1027,14 @@ class MotorLoadOperation(Operation):
         for mode in (wanted, self._mode_before, MODE_POSITION):
             if mode is None or mode not in POSITION_MODES:
                 continue
-            if self._set_mode(client, self._load_id, mode, enable=enable) == mode:
+            got = self._set_mode(client, self._load_id, mode, enable=enable)
+            if got == mode:
+                return
+            if got is None:
+                # A faulted motor flags its replies, so an unread mode is not a refused one;
+                # falling through would overwrite the wanted mode with plain position control.
+                logger.warning("load motor %s: mode %s written but not read back",
+                               self._load_id, mode)
                 return
         logger.error("load motor %s: no position mode could be restored", self._load_id)
 
@@ -1118,7 +1069,7 @@ class MotorLoadOperation(Operation):
                             _deg(state.velocity[di]), self._load_vel)
         tendon = self.params["tendon"]
         self._dut_tension = effort * tendon["dut_n_per_ma"] if tendon else None
-        self._load_tension = brake * tendon["load_n_per_unit"] if tendon else None
+        self._load_tension = brake * tendon["load_n_per_ma"] if tendon else None
         self._stats.load(self._load_cur)
         if self._prev_state == SETTLING and run.state == HOLDING:
             self._end_of_leg(pos)
@@ -1130,15 +1081,11 @@ class MotorLoadOperation(Operation):
             "dut_target_deg": round(run.cmd, 2) if run.cmd is not None else None,
             "dut_position_deg": round(pos, 2),
             "dut_current_ma": round(cur, 1),
-            "load_goal_ma": round(self._load_goal_ma, 1) if self._drive == "current" else None,
-            "load_goal_pct": (round(100 * self._load_goal_ma / PWM_FULL, 1)
-                              if self._drive == "pwm" else None),
+            "load_goal_ma": round(self._load_goal_ma, 1),
             "dut_setpoint_ma": _r1(self._setpoint),
             "dut_effort_ma": _r1(self._effort),
             "saturated": self._saturated,
-            # Without current control the register reads Present Load, 0.1 %.
-            "load_current_ma": round(self._load_cur, 1) if self._drive == "current" else None,
-            "load_present_pct": round(self._load_cur / 10, 1) if self._drive == "pwm" else None,
+            "load_current_ma": round(self._load_cur, 1),
             "load_position_deg": round(self._load_pos, 2),
             "dut_tension_n": _r2(self._dut_tension),
             "load_tension_n": _r2(self._load_tension),
@@ -1330,8 +1277,6 @@ class MotorLoadOperation(Operation):
             "dut_id": self._dut_id,
             "load_id": self._load_id,
             "control": p["control"],
-            "load_drive": self._drive,
-            "pwm_limit_pct": p["pwm_limit_pct"],
             "sweep": (None if p["sweep"] is None else {
                 **p["sweep"], "step": self._sweep_step(),
                 "target_ma": round(self._sweep_target(), 1)}),
@@ -1417,7 +1362,7 @@ class MotorLoadOperation(Operation):
         closed = p["control"] == "closed"
         tendon = p["tendon"]
         per_ma = None if tendon is None else (
-            tendon["dut_n_per_ma"] if closed else tendon["load_n_per_unit"])
+            tendon["dut_n_per_ma"] if closed else tendon["load_n_per_ma"])
 
         def amount(ma: float, signed: bool = True) -> str:
             text = f"{ma:+.0f} mA" if signed else f"{ma:.0f} mA"

@@ -14,6 +14,7 @@ import {
 } from '../state/operationStore'
 import { runnableMotors, selectedOr, useBenchStore } from './benchStore'
 import { CycleFields } from './CycleFields'
+import { NumInput } from '../components/common/NumInput'
 
 export function CyclePanel({ connected }: { connected: boolean }) {
   const settings = useBenchStore((s) => s.settings)
@@ -150,8 +151,7 @@ export function CyclePanel({ connected }: { connected: boolean }) {
           title="a new file is started once the current one reaches this size, so no single CSV outgrows a spreadsheet"
         >
           split at
-          <input
-            type="number"
+          <NumInput
             min={1}
             max={2000}
             step={10}

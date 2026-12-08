@@ -13,6 +13,7 @@ import { type BenchMotor, useBenchStore } from './benchStore'
 import { CycleFields } from './CycleFields'
 import { JOG_STEPS_DEG, useJog } from './useJog'
 import { formatDeg, formatMa, useMotorLive } from './useMotorLive'
+import { NumInput } from '../components/common/NumInput'
 
 // `role` shows the card in the Load mode: the motor under test keeps its
 // range and cycle fields, the load is readout, hold and jog, and a motor run
@@ -24,7 +25,7 @@ export function MotorCard({
 }: {
   motor: BenchMotor
   connected: boolean
-  role?: 'dut' | 'load' | 'free'
+  role?: 'dut' | 'load' | 'free' | 'hang'
 }) {
   const setup = useBenchStore((s) => s.setup[motor.id])
   const patchMotor = useBenchStore((s) => s.patchMotor)
@@ -34,7 +35,10 @@ export function MotorCard({
   const opActive = useOperationActive()
   const ours = useOperationStore(
     (s) =>
-      (s.operation?.kind === 'motor_cycle' || s.operation?.kind === 'motor_load' || s.operation?.kind === 'motor_noload') &&
+      (s.operation?.kind === 'motor_cycle' ||
+        s.operation?.kind === 'motor_load' ||
+        s.operation?.kind === 'motor_noload' ||
+        s.operation?.kind === 'motor_hang') &&
       opActive,
   )
   const [step, setStep] = useState(JOG_STEPS_DEG[1])
@@ -123,7 +127,7 @@ export function MotorCard({
         {role ? (
           <h2>
             Motor {motor.number}
-            <span className={`load-role-badge ${role}`}>{role === 'dut' ? 'moves' : role === 'load' ? 'pulls' : 'no load'}</span>
+            <span className={`load-role-badge ${role}`}>{role === 'dut' ? 'moves' : role === 'load' ? 'pulls' : role === 'hang' ? 'lifts' : 'no load'}</span>
           </h2>
         ) : (
           <label className="bench-include" title="include this motor in the next run">
@@ -215,8 +219,7 @@ export function MotorCard({
         {(['a', 'b'] as const).map((which) => (
           <div key={which} className="bench-endpoint">
             <span className="bench-endpoint-name">{which.toUpperCase()}</span>
-            <input
-              type="number"
+            <NumInput
               step={0.1}
               value={setup?.[which] ?? ''}
               placeholder="—"

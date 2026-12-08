@@ -13,6 +13,7 @@ import { formatDeg, useMotorLive } from '../bench/useMotorLive'
 import { type Coupling, type MotorJoint, couplingProblem, couplingsOf, jointAnglesOf, shaftDeltaFor } from './coupling'
 import { motorLabel } from './FingerTendons'
 import { fractionOf, groupsOf, hasRange, resolve, useFingerStore } from './fingerStore'
+import { NumInput } from '../components/common/NumInput'
 
 const JOINT_STEP_DEG = 5
 const JOG_REPEAT_MS = 180
@@ -203,8 +204,7 @@ function RangeRow({
         {(['open_deg', 'closed_deg'] as const).map((which) => (
           <span key={which} className="finger-end">
             <span className="finger-end-name">{which === 'open_deg' ? 'open' : 'closed'}</span>
-            <input
-              type="number"
+            <NumInput
               step={0.1}
               value={joint[which] ?? ''}
               placeholder="—"

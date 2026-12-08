@@ -482,6 +482,21 @@ class HandService:
             raise ServiceError(str(e), status_code=409)
         return self.status()
 
+    def stop_board_run(self) -> dict:
+        """End the program the board runs by itself and erase it."""
+        from orca_ui.hand.boardrun import BoardRunError
+
+        manager = self.operation_manager
+        if manager is not None and manager.active():
+            raise ServiceError("an operation is running — stop it first", status_code=409)
+        try:
+            last = self.supervisor.stop_board_run()
+        except HandBusyError as e:
+            raise ServiceError(str(e), status_code=409)
+        except (ValueError, BoardRunError) as e:
+            raise ServiceError(str(e), status_code=409)
+        return {"last": last, "status": self.status()}
+
     def reconnect(self) -> dict:
         """Drop the session and redial; lifts a disconnect hold."""
         self.supervisor.request_reconnect()

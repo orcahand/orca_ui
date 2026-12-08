@@ -3,6 +3,7 @@
 // so the two never drift apart.
 
 import { CYCLE_MODES, type CycleMode, type CycleSettings } from './benchStore'
+import { NumInput } from '../components/common/NumInput'
 
 export function CycleFields({
   value,
@@ -30,8 +31,7 @@ export function CycleFields({
         title={value.mode === 'glide' ? 'shaft speed each leg glides at' : 'top shaft speed of each leg'}
       >
         {value.mode === 'glide' || value.mode === 'step' ? 'speed' : 'peak'}
-        <input
-          type="number"
+        <NumInput
           min={1}
           max={2000}
           step={10}
@@ -43,8 +43,7 @@ export function CycleFields({
       </label>
       <label className="stress-field" title="dwell at each end after arriving">
         hold
-        <input
-          type="number"
+        <NumInput
           min={0}
           max={60}
           step={0.1}
@@ -56,8 +55,7 @@ export function CycleFields({
       </label>
       <label className="stress-field">
         cycles
-        <input
-          type="number"
+        <NumInput
           min={1}
           step={10}
           value={value.cycles}
@@ -94,8 +92,7 @@ export function CycleFields({
       {value.mode === 'trapezoid' && (
         <label className="stress-field" title="acceleration and deceleration of each leg">
           accel
-          <input
-            type="number"
+          <NumInput
             min={1}
             max={100000}
             step={100}

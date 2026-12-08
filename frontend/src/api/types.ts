@@ -24,6 +24,33 @@ export interface Capabilities {
   degraded: boolean
 }
 
+// The program the board runs by itself, as the backend last read it.
+export interface BoardRunMotor {
+  id: number
+  state: string
+  out: boolean
+  cycles: number
+  faults: number
+  temp_c: number | null
+  last_fault: string
+  hw_error: number
+}
+
+export interface BoardRun {
+  port: string
+  fw: number
+  // False on firmware that cannot run alone.
+  capable: boolean
+  // none: nothing stored. armed: stored, starts at the next power-up.
+  // grace/active: the board owns the motor bus. ended: it gave up.
+  state: 'none' | 'armed' | 'grace' | 'active' | 'ended'
+  yielded: boolean
+  run_id: number
+  starts: number
+  up_s: number
+  motors: BoardRunMotor[]
+}
+
 export interface StatusSnapshot {
   state: HandState
   capabilities: Capabilities | null
@@ -46,6 +73,8 @@ export interface StatusSnapshot {
   // board to answer". Pinned means the backend never opens another board's
   // ports — the way two consoles on one machine each keep to their own hand.
   board_pinned: string | null
+  // Null when no board answered the question.
+  board_run: BoardRun | null
 }
 
 export interface ModelEntry {
@@ -645,10 +674,6 @@ export interface LoadLive {
   dut_position_deg?: number
   dut_current_ma?: number
   load_goal_ma?: number
-  // A load without current control is driven by PWM: its goal in % and
-  // its Present Load in % instead of the mA fields.
-  load_goal_pct?: number | null
-  load_present_pct?: number | null
   dut_setpoint_ma?: number | null
   dut_effort_ma?: number | null
   saturated?: boolean
@@ -660,8 +685,7 @@ export interface LoadLive {
 
 // ----- motor_noload operation (orca_ui/hand/operations/noload.py) -----------
 // One motor with nothing on its shaft strokes between its ends at a series of
-// speeds; the current it draws at constant speed is its own drag. Currents
-// are the raw reading: mA, or Present Load in 0.1 % without current sensing.
+// speeds; the current it draws at constant speed (mA) is its own drag.
 
 export interface NoLoadBin {
   current: number
@@ -699,6 +723,8 @@ export interface NoLoadReport {
   temp_c: number | null
   elapsed_s: number
   stop_reason: 'done' | 'temp' | 'stopped' | null
+  // -1: the motor reports current against its motion; the readings are turned over.
+  current_sign?: 1 | -1
   live: { cmd_deg?: number; position_deg?: number; velocity_deg_s?: number; current?: number; cruising?: boolean }
 }
 
@@ -713,8 +739,6 @@ export interface LoadExtra {
   dut_id: number
   load_id: number
   control?: LoadControl
-  load_drive?: 'current' | 'pwm'
-  pwm_limit_pct?: number
   sweep?: { from_ma: number; to_ma: number; steps: number; cycles: number; step: number; target_ma: number } | null
   load_kind: LoadKind
   direction: LoadDirection
@@ -1428,4 +1452,128 @@ export interface TrajectoryData {
   }
   waypoints?: number[][]
   angles?: number[][]
+}
+
+// Hanging-weight run (motor_hang): stations of one motor and one weight each,
+// one row per station per cycle. Currents are along the lift, positive while
+// the motor carries the weight; forces are tendon N. Hold friction comes from
+// the two holds (after lifting: weight + friction, after lowering: weight −
+// friction); on a tube run less the motor's own from its calibration.
+export interface HangRow {
+  cycle: number
+  t_s: number
+  up_ma: number | null
+  down_ma: number | null
+  hold_top_ma: number | null
+  hold_bottom_ma: number | null
+  up_n: number | null
+  down_n: number | null
+  friction_n: number | null
+  weight_n: number | null
+  weight_pct: number | null
+  loss_pct: number | null
+  peak_ma: number | null
+  temp_c: number | null
+  cycle_s: number | null
+  end_err_deg: number | null
+  hold_friction_n: number | null
+  hold_friction_pct: number | null
+  motor_friction_n: number | null
+  tube_friction_n: number | null
+}
+
+export type HangColumns = { [K in keyof HangRow]: (HangRow[K] | null)[] }
+
+// GET /api/hang/history — per motor id.
+export interface HangHistory {
+  run_id: string | null
+  motors: Record<string, { stride: number; rows: HangColumns }>
+}
+
+export type HangStopReason = 'done' | 'duration' | 'stopped' | 'estop' | 'out' | 'fault' | 'error'
+
+// A tube test, a motor calibration with the weight straight from the spool, or
+// one card of a bend campaign (motor_bend).
+export type HangRunType = 'tube' | 'calibration' | 'bend'
+
+export interface HangStation {
+  motor_id: number
+  label: string
+  bottom_deg: number
+  top_deg: number
+  // PTFE liner in this station's tube; null on calibration runs.
+  ptfe: boolean | null
+  // Angle of the thread between motor and bearing, as set for the run.
+  angle_deg: number | null
+  // This station's own weight.
+  mass_kg: number
+  weight_n: number
+  state: 'active' | 'resting' | 'out'
+  out_reason: 'temp' | 'cooling' | 'stall' | 'fault' | 'swapped' | null
+  out_detail: string | null
+  cycle: number
+  temp_c: number | null
+  temp_start_c: number | null
+  pauses: number
+  paused_s: number
+  current_sign: number
+  // The motor's own friction at this weight, from its calibration (tube runs).
+  motor_friction_n: number | null
+  last: HangRow | null
+  live: { cmd_deg?: number | null; position_deg?: number; velocity_deg_s?: number; current?: number }
+}
+
+export interface HangExtra {
+  run_type: HangRunType
+  mass_kg: number
+  weight_n: number
+  n_per_ma: number
+  cycle: number
+  cycles: number
+  duration_h: number
+  phase: string
+  speed_deg_s: number
+  pause_c: number
+  resume_c: number
+  temp_limit_c: number
+  elapsed_s: number
+  stations: HangStation[]
+  stop_reason: HangStopReason | null
+  stop_detail: string | null
+  log: { file: string; files: string[]; rows: number; dir: string }
+  // Bend runs only: the first cycles left out of the result, and the card.
+  warmup_cycles?: number
+  bend?: BendLive
+}
+
+// What a running (or just ended) bend run says about itself.
+export interface BendLive {
+  campaign: string
+  name: string
+  radius_mm: number | null
+  angle_deg: number
+  cell: string
+  direction: 'left' | 'right' | null
+  run: string
+  lanes: Record<string, string> // motor id → lane key
+}
+
+// One calibration run's result for one motor: median hold friction over the
+// second half of the run, weight hanging straight from the spool.
+export interface HangCalPoint {
+  mass_kg: number
+  weight_n: number
+  friction_n: number
+  friction_pct: number
+  cycles: number
+  speed_deg_s: number
+  temp_c: number | null
+  date: string
+  run_id: string | null
+}
+
+// GET /api/hang/calibration — per motor id; fit is motor friction = a + b × weight (N)
+// from two weights or more.
+export interface HangCalibration {
+  motors: Record<string, { points: HangCalPoint[]; fit: { a: number; b: number; n: number } | null }>
 }

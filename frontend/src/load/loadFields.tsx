@@ -14,6 +14,7 @@ import {
   type TargetUnit,
   UNITS,
 } from './loadStore'
+import { NumInput } from '../components/common/NumInput'
 
 export function NumberField({
   label,
@@ -39,8 +40,7 @@ export function NumberField({
   return (
     <label className="load-field" title={hint}>
       <span>{label}</span>
-      <input
-        type="number"
+      <NumInput
         value={value}
         min={min}
         max={max}
@@ -93,8 +93,7 @@ export function TargetField({
   return (
     <label className="load-field" title={hint}>
       <span>{label}</span>
-      <input
-        type="number"
+      <NumInput
         value={shown}
         step={UNITS[unit].step}
         min={min * k}

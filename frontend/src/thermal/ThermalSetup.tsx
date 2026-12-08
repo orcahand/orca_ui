@@ -23,6 +23,7 @@ import {
   type ThermalSettings,
   useThermalStore,
 } from './thermalStore'
+import { NumInput } from '../components/common/NumInput'
 
 function WavePreview({ s, ceiling }: { s: ThermalSettings; ceiling: number | null }) {
   const w = 220
@@ -261,8 +262,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="peak of the oscillation around the offset">
               amplitude
-              <input
-                type="number"
+              <NumInput
                 min={0}
                 max={ceiling ?? 2000}
                 step={10}
@@ -274,8 +274,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="bias the waveform sits on; negative pushes the other way">
               offset
-              <input
-                type="number"
+              <NumInput
                 min={-(ceiling ?? 2000)}
                 max={ceiling ?? 2000}
                 step={10}
@@ -287,8 +286,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="0.01 to 5 Hz">
               frequency
-              <input
-                type="number"
+              <NumInput
                 min={0.01}
                 max={5}
                 step={0.1}
@@ -330,8 +328,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
           <div className="bench-fields">
             <label className="stress-field" title="how long the current is applied">
               heat for
-              <input
-                type="number"
+              <NumInput
                 min={0.1}
                 max={1440}
                 step={1}
@@ -347,8 +344,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="current off, temperature still recorded">
               then cool for
-              <input
-                type="number"
+              <NumInput
                 min={0}
                 max={1440}
                 step={1}
@@ -366,8 +362,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
           <div className="bench-fields">
             <label className="stress-field" title={`the motor stops being driven at this temperature; the family shuts itself down at ${maxTemp} °C`}>
               it reaches
-              <input
-                type="number"
+              <NumInput
                 min={30}
                 max={maxTemp}
                 step={1}
@@ -379,8 +374,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="a shaft that moves this far from where it started means the fixture let go" hidden={free}>
               its shaft moves
-              <input
-                type="number"
+              <NumInput
                 min={5}
                 max={720}
                 step={5}
@@ -398,8 +392,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
           <div className="bench-fields">
             <label className="stress-field" title="rows per second per motor">
               sample rows
-              <input
-                type="number"
+              <NumInput
                 min={0.2}
                 max={10}
                 step={1}
@@ -411,8 +404,7 @@ export function ThermalSetup({ connected }: { connected: boolean }) {
             </label>
             <label className="stress-field" title="a new file is started once the current one reaches this size">
               split at
-              <input
-                type="number"
+              <NumInput
                 min={1}
                 max={2000}
                 step={10}

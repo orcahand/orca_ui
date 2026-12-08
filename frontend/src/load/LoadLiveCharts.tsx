@@ -7,19 +7,23 @@
 // torque target against what it achieves (both as effort: positive while it
 // pushes against the load) comes first. With N picked as the unit, torques
 // are shown as tendon tension (torque / spool radius), and the head shows the
-// tension at each spool and the loop's efficiency between them.
+// tension at each spool and the loop's efficiency between them. Last, both
+// motors' temperature over the past 5 to 60 min against their stop limits.
 
 import { useEffect, useRef, useState } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import type { LoadCycleRow, LoadLive } from '../api/types'
 import { motorLabel, useBenchStore } from '../bench/benchStore'
-import { benchHistory, windowColumns } from '../bench/useMotorLive'
+import { benchHistory, tempHistory, windowColumns } from '../bench/useMotorLive'
+import type { RingBuffer } from '../state/ringBuffer'
 import { usePalette } from '../theme/themeStore'
 import { forceUnit, useLoadStore } from './loadStore'
-import { ktAt, MOTOR_SPECS, specOf, stallNmAt } from './motorSpecs'
+import { ktAt, MOTOR_SPECS, specOf } from './motorSpecs'
+import { NumInput } from '../components/common/NumInput'
 
 const WINDOWS = [10, 30, 120] as const
+const TEMP_WINDOWS_MIN = [5, 15, 60] as const
 const REDRAW_MS = 100
 const BIG = 260
 const SMALL = 110
@@ -30,7 +34,12 @@ interface Line {
   dash?: boolean
 }
 
-type Ring = { snapshot(): Float64Array } | undefined
+export type Ring = { snapshot(): Float64Array } | undefined
+
+/** A flat line at `value` as long as `time`: a limit drawn among the traces. */
+function level(time: RingBuffer, value: number): Ring {
+  return { snapshot: () => new Float64Array(time.length).fill(value) }
+}
 
 function scaled(ring: Ring, factor: number | null): Ring {
   if (factor === null) return undefined
@@ -38,7 +47,7 @@ function scaled(ring: Ring, factor: number | null): Ring {
   return { snapshot: () => ring.snapshot().map((v) => v * factor) }
 }
 
-function LiveChart({
+export function LiveChart({
   title,
   unit,
   digits,
@@ -47,6 +56,7 @@ function LiveChart({
   windowS,
   height,
   legend,
+  time = benchHistory.time,
 }: {
   title: string
   unit: string
@@ -57,6 +67,8 @@ function LiveChart({
   windowS: number
   height: number
   legend?: React.ReactNode
+  // The clock the rings were sampled on; windows past 2 min tick in minutes.
+  time?: RingBuffer
 }) {
   const palette = usePalette()
   const host = useRef<HTMLDivElement>(null)
@@ -82,7 +94,11 @@ function LiveChart({
         legend: { show: false },
         scales: { x: { time: false, range: [-windowS, 0] } },
         axes: [
-          { ...axis, size: 22, values: (_u: uPlot, t: number[]) => t.map((v) => `${v.toFixed(0)}s`) },
+          {
+            ...axis,
+            size: 22,
+            values: (_u: uPlot, t: number[]) => t.map((v) => (windowS > 120 ? `${(v / 60).toFixed(0)}min` : `${v.toFixed(0)}s`)),
+          },
           { ...axis, size: 56, values: (_u: uPlot, t: number[]) => t.map((v) => `${v.toFixed(digits)}${unit}`) },
         ],
         series: [
@@ -101,9 +117,9 @@ function LiveChart({
       el,
     )
     const interval = window.setInterval(() => {
-      const data = windowColumns(sourceRef.current(), windowS)
+      const data = windowColumns(sourceRef.current(), windowS, time)
       if (data) plot.setData(data as uPlot.AlignedData)
-    }, REDRAW_MS)
+    }, windowS > 120 ? 1000 : REDRAW_MS)
     const resize = () => plot.setSize({ width: el.clientWidth, height })
     window.addEventListener('resize', resize)
     return () => {
@@ -113,7 +129,7 @@ function LiveChart({
     }
     // `key` stands in for the lines' identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, palette, windowS, height, unit, digits])
+  }, [key, palette, windowS, height, unit, digits, time])
 
   return (
     <div className="load-live-chart">
@@ -166,16 +182,12 @@ export function LoadLiveCharts({
   live,
   last,
   closed,
-  pwm,
 }: {
   dutId: number
   loadId: number
   live: LoadLive | null
   last: LoadCycleRow | null
   closed: boolean
-  // The load has no current control and runs on PWM: its register reads
-  // Present Load (0.1 %), so its torque is that share of its stall torque.
-  pwm: boolean
 }) {
   const palette = usePalette()
   const motors = useBenchStore((s) => s.motors)
@@ -184,6 +196,7 @@ export function LoadLiveCharts({
   const patch = useLoadStore((s) => s.patchSettings)
   const coupling = useLoadStore((s) => s.coupling)
   const [windowS, setWindowS] = useState<number>(30)
+  const [tempMin, setTempMin] = useState<number>(15)
 
   // A bus scan names the motors' models: take them over when the table knows them.
   useEffect(() => {
@@ -201,14 +214,7 @@ export function LoadLiveCharts({
   const loadSpec = specOf(settings.loadModel)
   const ktDut = dutSpec ? ktAt(dutSpec, settings.supplyV) : null
   const ktLoad = loadSpec ? ktAt(loadSpec, settings.supplyV) : null
-  // N·m per raw unit of the load's reading: mA, or 0.1 % of stall torque.
-  const loadNmPerUnit = pwm
-    ? loadSpec
-      ? stallNmAt(loadSpec, settings.supplyV) / 1000
-      : null
-    : ktLoad !== null
-      ? ktLoad / 1000
-      : null
+  const loadNmPerMa = ktLoad !== null ? ktLoad / 1000 : null
   // Load torque as felt on the DUT's shaft: opposite sign when the shafts
   // turn the same way, times the ratio (load° per DUT°). Unknown coupling:
   // the load's own frame.
@@ -222,14 +228,21 @@ export function LoadLiveCharts({
   const loadName = `${motorLabel(motors, loadId)} (load)`
 
   const tauDut = ktDut !== null && live?.dut_current_ma != null ? (ktDut * live.dut_current_ma) / 1000 : null
-  const loadRaw = pwm ? (live?.load_present_pct != null ? live.load_present_pct * 10 : null) : live?.load_current_ma
-  const tauLoadOwn = loadNmPerUnit !== null && loadRaw != null ? loadNmPerUnit * loadRaw : null
+  const loadMa = live?.load_current_ma
+  const tauLoadOwn = loadNmPerMa !== null && loadMa != null ? loadNmPerMa * loadMa : null
   const tauLoadOnDut = tauLoadOwn !== null ? tauLoadOwn * reflect : null
   const tauPeak = ktDut !== null && last?.dut_peak_ma != null ? (ktDut * last.dut_peak_ma) / 1000 : null
   const toNm = (ma: number | null | undefined) => (ktDut !== null && ma != null ? (ktDut * ma) / 1000 : null)
   const fDut = forceUnit(settings, 'dut')
   const fLoad = forceUnit(settings, 'load')
   const tension = fDut.unit === 'N'
+  const tempLimits =
+    settings.dutTempLimitC === settings.loadTempLimitC
+      ? [{ c: settings.dutTempLimitC, color: palette.err }]
+      : [
+          { c: settings.dutTempLimitC, color: dutColor },
+          { c: settings.loadTempLimitC, color: loadColor },
+        ]
   const eta = efficiency(live?.dut_tension_n, live?.load_tension_n)
 
   return (
@@ -244,10 +257,7 @@ export function LoadLiveCharts({
         <span className="load-torque-now load-dut" title="Kt × current of the motor under test, now">
           DUT <b>{show(tauDut, fDut)}</b> now · <b>{show(tauPeak, fDut)}</b> peak last cycle
         </span>
-        <span
-          className="load-torque-now load-load"
-          title={pwm ? 'Present Load × stall torque: a rough estimate (no current sensing)' : 'Kt × current of the load motor, on its own shaft'}
-        >
+        <span className="load-torque-now load-load" title="Kt × current of the load motor, on its own shaft">
           load <b>{show(tauLoadOwn === null ? null : Math.abs(tauLoadOwn), fLoad)}</b> now
         </span>
         {coupling.sense !== null && tauDut !== null && tauLoadOnDut !== null && (
@@ -308,36 +318,13 @@ export function LoadLiveCharts({
         digits={0}
         height={BIG}
         windowS={windowS}
-        lines={
-          pwm
-            ? [{ label: `${dutName} mA`, color: dutColor }]
-            : [
-                { label: `${dutName} mA`, color: dutColor },
-                { label: `${loadName} mA`, color: loadColor },
-                { label: 'load goal', color: loadColor, dash: true },
-              ]
-        }
-        source={() =>
-          pwm
-            ? [benchHistory.currents.get(dutKey)]
-            : [benchHistory.currents.get(dutKey), benchHistory.currents.get(loadKey), benchHistory.loadGoal]
-        }
+        lines={[
+          { label: `${dutName} mA`, color: dutColor },
+          { label: `${loadName} mA`, color: loadColor },
+          { label: 'load goal', color: loadColor, dash: true },
+        ]}
+        source={() => [benchHistory.currents.get(dutKey), benchHistory.currents.get(loadKey), benchHistory.loadGoal]}
       />
-
-      {pwm && (
-        <LiveChart
-          title="load motor on PWM (no current control)"
-          unit="%"
-          digits={0}
-          height={SMALL + 40}
-          windowS={windowS}
-          lines={[
-            { label: 'Goal PWM %', color: loadColor, dash: true },
-            { label: 'Present Load %', color: loadColor },
-          ]}
-          source={() => [benchHistory.loadGoal, scaled(benchHistory.currents.get(loadKey), 0.1)]}
-        />
-      )}
 
       <LiveChart
         title={tension ? 'tendon tension (torque / DUT spool radius)' : 'torque'}
@@ -351,20 +338,19 @@ export function LoadLiveCharts({
             label:
               (coupling.sense === null
                 ? `${loadName} ${fDut.unit} (own shaft: coupling not checked)`
-                : `${loadName} ${fDut.unit} on the DUT ${tension ? 'spool' : 'shaft'}`) + (pwm ? ' ≈ from Present Load' : ''),
+                : `${loadName} ${fDut.unit} on the DUT ${tension ? 'spool' : 'shaft'}`),
             color: loadColor,
           },
         ]}
         source={() => [
           scaled(benchHistory.currents.get(dutKey), ktDut === null ? null : (ktDut / 1000) * fDut.perNm),
-          scaled(benchHistory.currents.get(loadKey), loadNmPerUnit === null ? null : loadNmPerUnit * reflect * fDut.perNm),
+          scaled(benchHistory.currents.get(loadKey), loadNmPerMa === null ? null : loadNmPerMa * reflect * fDut.perNm),
         ]}
       />
       <div className="load-kt">
         torque = Kt × current, Kt from the datasheet stall figures at
         <label>
-          <input
-            type="number"
+          <NumInput
             min={3}
             max={14.8}
             step={0.1}
@@ -387,11 +373,7 @@ export function LoadLiveCharts({
         </span>
         <span className="load-load">
           load <ModelPick value={settings.loadModel} onChange={(m) => patch({ loadModel: m })} />{' '}
-          {loadSpec?.noCurrentControl
-            ? `no current sensing: Present Load × ${stallNmAt(loadSpec, settings.supplyV).toFixed(2)} N·m stall`
-            : ktLoad === null
-              ? '—'
-              : `${ktLoad.toFixed(3)} N·m/A`}
+          {ktLoad === null ? '—' : `${ktLoad.toFixed(3)} N·m/A`}
           {loadSpec && (
             <a href={loadSpec.url} target="_blank" rel="noreferrer">
               datasheet
@@ -415,6 +397,34 @@ export function LoadLiveCharts({
           { label: loadName, color: loadColor },
         ]}
         source={() => [benchHistory.positions.get(dutKey), benchHistory.positions.get(loadKey)]}
+      />
+
+      <LiveChart
+        title="motor temperature"
+        unit=" °C"
+        digits={0}
+        height={SMALL + 40}
+        windowS={tempMin * 60}
+        time={tempHistory.time}
+        lines={[
+          { label: dutName, color: dutColor },
+          { label: loadName, color: loadColor },
+          ...tempLimits.map((l) => ({ label: `stop at ${l.c} °C`, color: l.color, dash: true })),
+        ]}
+        source={() => [
+          tempHistory.temps.get(dutKey),
+          tempHistory.temps.get(loadKey),
+          ...tempLimits.map((l) => level(tempHistory.time, l.c)),
+        ]}
+        legend={
+          <span className="load-window" role="group" aria-label="temperature window">
+            {TEMP_WINDOWS_MIN.map((m) => (
+              <button key={m} className={`btn btn-secondary ${tempMin === m ? 'on' : ''}`} onClick={() => setTempMin(m)}>
+                {m} min
+              </button>
+            ))}
+          </span>
+        }
       />
     </div>
   )

@@ -1,12 +1,14 @@
 // The motor testbench page: a few motors on a bus, no hand around them.
-// Four modes, switched in the header: *cycle* — hold them (torque), jog
+// Its modes, switched in the header: *cycle* — hold them (torque), jog
 // them to tension a tendon, capture each motor's range by moving it by hand,
 // then cycle the range and watch the numbers — *thermal* — clamp the shafts,
 // drive a current waveform into the motors and record their temperature —
-// and *fingers* — mount a hand: tendons onto motors, the coupling between
-// tendons and joints, each joint's range, then drive the joints — and *load*
+// *fingers* — mount a hand: tendons onto motors, the coupling between
+// tendons and joints, each joint's range, then drive the joints — *load*
 // — one motor cycles against a second one that loads it, for hours, with
-// the wear tracked per cycle. Same backend, same
+// the wear tracked per cycle — *weight* — each motor lifts a hanging weight
+// through its tubes — and *bend* — two lanes lift a weight through tubes a
+// card bends, a campaign of radii and angles. Same backend, same
 // gates, same e-stop as the console — just the controls a bench needs, on
 // one screen.
 
@@ -21,6 +23,9 @@ import { LoadRun } from '../load/LoadRun'
 import { LoadSetup } from '../load/LoadSetup'
 import { LoadPlan } from '../load/LoadPlan'
 import { NoLoadPanel } from '../load/NoLoadPanel'
+import { BoardRunBanner } from '../hang/BoardRunBanner'
+import { HangPanel } from '../hang/HangPanel'
+import { BendPanel } from '../bend/BendPanel'
 import { useLoadStore } from '../load/loadStore'
 import { useFingerStore } from '../fingers/fingerStore'
 import { EStopButton } from '../components/header/EStopButton'
@@ -79,6 +84,18 @@ const MODES: { mode: BenchMode; label: string; title: string; kind: string }[] =
     label: 'Load',
     title: 'load test: one motor cycles against a second one that loads it, with wear tracked per cycle',
     kind: 'motor_load',
+  },
+  {
+    mode: 'hang',
+    label: 'Weight',
+    title: 'hanging weight: each motor lifts its own weighed mass through the tubes, all together, for hours — friction and wear per cycle',
+    kind: 'motor_hang',
+  },
+  {
+    mode: 'bend',
+    label: 'Bend',
+    title: 'bend bench: two lanes lift a weight through tubes bent by a card — a campaign of radii and angles against the straight run',
+    kind: 'motor_bend',
   },
   {
     mode: 'fingers',
@@ -140,6 +157,8 @@ export function BenchApp() {
     else if (runningKind === 'motor_cycle') setMode('cycle')
     else if (runningKind === 'finger_control') setMode('fingers')
     else if (runningKind === 'motor_load' || runningKind === 'motor_noload') setMode('load')
+    else if (runningKind === 'motor_hang') setMode('hang')
+    else if (runningKind === 'motor_bend') setMode('bend')
   }, [runningKind, setMode])
 
   // The console stops reading the motors once torque is on (commands and
@@ -261,12 +280,15 @@ export function BenchApp() {
                 ? 'all held — in Control, Engage to drive the joints'
                 : mode === 'load'
                   ? 'all held — set A and B on the moving motor, then Start'
+                : mode === 'hang' || mode === 'bend'
+                  ? 'held — set A (bottom) and B (top), then Start'
                 : 'all held — jog to tension, Start to cycle'
           }
         />
       </div>
+      <BoardRunBanner />
       <BusPanel connected={connected} />
-      {mode !== 'load' && <TowerPanel connected={connected} />}
+      {mode !== 'load' && mode !== 'hang' && mode !== 'bend' && <TowerPanel connected={connected} />}
       {mode === 'fingers' ? (
         <FingerWorkflow connected={connected} />
       ) : mode === 'load' ? (
@@ -291,6 +313,10 @@ export function BenchApp() {
           </div>
           <NoLoadPanel connected={connected} />
         </>
+      ) : mode === 'hang' ? (
+        <HangPanel connected={connected} />
+      ) : mode === 'bend' ? (
+        <BendPanel connected={connected} />
       ) : mode === 'thermal' ? (
         <>
           <ThermalMotors connected={connected} />

@@ -17,7 +17,7 @@ import {
   formatAmount,
   type LoadSettings,
   type LoadShape,
-  newtonsPerUnit,
+  newtonsPerMa,
   peakMa,
   peakTensionN,
   runParams,
@@ -26,7 +26,6 @@ import {
   shapePatch,
   useLoadStore,
 } from './loadStore'
-import { specOf } from './motorSpecs'
 
 function Choice<T extends string>({
   value,
@@ -85,6 +84,7 @@ export function LoadPlan({ connected }: { connected: boolean }) {
   const slackConfigured = useLoadStore((st) => st.slackConfigured)
   const motors = useBenchStore((st) => st.motors)
   const dutSetup = useBenchStore((st) => (roles.dut !== null ? st.setup[roles.dut] : undefined))
+  const patchMotor = useBenchStore((st) => st.patchMotor)
   const control = useAppStore((st) => st.control)
   const setError = useAppStore((st) => st.setError)
   const operation = useOperationStore((st) => st.operation)
@@ -102,13 +102,12 @@ export function LoadPlan({ connected }: { connected: boolean }) {
   const peak = peakMa(s)
   const peakN = peakTensionN(s)
   const side = setSide(s)
-  const perN = newtonsPerUnit(s, side)
+  const perN = newtonsPerMa(s, side)
   const slackMa = s.pretensionN > 0 && perN ? (2 * s.pretensionN) / perN : null
   const disabled = ours
   const shape = shapeOf(s)
   const closed = s.control === 'closed'
   const drag = s.control === 'drag'
-  const loadHasCurrent = !specOf(s.loadModel)?.noCurrentControl
 
   const label = (id: number) => motorLabel(motors, id)
   const dutName = roles.dut !== null ? label(roles.dut) : 'the moving motor'
@@ -122,7 +121,6 @@ export function LoadPlan({ connected }: { connected: boolean }) {
   else if (roles.dut === roles.load) blocked = 'the moving motor cannot also be the pulling one'
   else if (!dutSetup || dutSetup.a === null || dutSetup.b === null) blocked = `set A and B on ${label(roles.dut)}'s card`
   else if (coupling.sense === null) blocked = 'run the coupling check (Setup, left) first'
-  else if (s.control === 'open' && !loadHasCurrent) blocked = `the ${s.loadModel} has no current control — set the tension at ${dutName} instead`
   else if (peak <= 0 && !drag) blocked = 'the tension is zero everywhere'
   else if (ceiling !== null && peak > ceiling)
     blocked = `${formatAmount(s, peak)} needs ${Math.round(peak)} mA, above the ${ceiling} mA current ceiling`
@@ -245,7 +243,7 @@ export function LoadPlan({ connected }: { connected: boolean }) {
       <div className="plan-roles">
         <div className="load-dut">
           <b>{dutName} moves</b> {motion}
-          <small> — set on its card</small>
+          <small> — A, B and speed set on its card</small>
         </div>
         <div className="load-load">
           <b>{loadName} {drag ? 'pulls along' : 'pulls'}</b>{' '}
@@ -256,6 +254,38 @@ export function LoadPlan({ connected }: { connected: boolean }) {
               : `with ${setText}`}
         </div>
       </div>
+
+      {roles.dut !== null && dutSetup && (
+        <div className="plan-cycles">
+          {shape === 'sweep' && !drag ? (
+            <span>
+              cycles: <b>{(s.sweepSteps * s.sweepCycles).toLocaleString()}</b>
+              <small> — set by the steps below ({s.sweepSteps} × {s.sweepCycles})</small>
+            </span>
+          ) : (
+            <>
+              <NumberField
+                label="cycles"
+                unit={dutSetup.loop ? '' : 'A → B → A each'}
+                value={dutSetup.cycles}
+                min={1}
+                max={100000000}
+                disabled={disabled || dutSetup.loop}
+                onChange={(v) => patchMotor(roles.dut as number, { cycles: Math.round(v) })}
+              />
+              <label className={`bench-log-toggle ${dutSetup.loop ? 'on' : ''}`} title="run until you press Stop or a stop limit trips">
+                <input
+                  type="checkbox"
+                  checked={dutSetup.loop}
+                  disabled={disabled}
+                  onChange={(e) => patchMotor(roles.dut as number, { loop: e.target.checked })}
+                />
+                infinite
+              </label>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="plan-questions">
         <div className="plan-q">
@@ -270,7 +300,6 @@ export function LoadPlan({ connected }: { connected: boolean }) {
                 value: 'open',
                 title: `Pull of ${loadName}`,
                 sub: `${loadName} pulls with a fixed force; measured: what ${dutName} needs to move`,
-                off: loadHasCurrent ? null : `the ${s.loadModel} has no current control`,
               },
               {
                 value: 'drag',

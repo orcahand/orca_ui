@@ -20,11 +20,11 @@ export const CYCLE_MODES: { mode: CycleMode; label: string; hint: string }[] = [
 ]
 // What the page is for right now: cycling tendons, heating clamped
 // motors, or driving fingers mounted on them.
-export type BenchMode = 'cycle' | 'thermal' | 'fingers' | 'load'
+export type BenchMode = 'cycle' | 'thermal' | 'fingers' | 'load' | 'hang' | 'bend'
 const MODE_KEY = 'orca-ui.bench.mode'
 
 function isBenchMode(value: unknown): value is BenchMode {
-  return value === 'cycle' || value === 'thermal' || value === 'fingers' || value === 'load'
+  return ['cycle', 'thermal', 'fingers', 'load', 'hang', 'bend'].includes(value as string)
 }
 export type EndName = 'a' | 'b'
 

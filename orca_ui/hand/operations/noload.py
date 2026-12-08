@@ -12,9 +12,11 @@ reports the mean current, its spread and the measured speed; over the
 commanded speeds it fits ``current = coulomb + viscous × speed`` per direction, the
 constant drag and the part that grows with speed.
 
-Currents are the motor's raw reading (mA, or for a model without current
-sensing its Present Load in 0.1 %); the page turns them into torque with
-the datasheet. The reading at rest, taken in the pauses at the ends, is
+Currents are the motor's reading in mA, signed along the stroke; the page
+turns them into torque with the datasheet. A free shaft at constant speed
+is always driven along its motion, so readings that come out against it
+on the whole mean the motor reports current the other way round: they are
+turned over (``current_sign`` -1). The reading at rest, taken in the pauses at the ends, is
 reported beside them: what the motor reads without turning.
 """
 
@@ -244,9 +246,11 @@ class MotorNoLoadOperation(Operation):
             self._hold()
             service.set_direct_motor_mode(False, from_operation=True)
             self._publish(ctx, force=True)
-        fit = self._fits()
-        ctx.log(f"no-load drag: up {_fmt_fit(fit['up'])}; down {_fmt_fit(fit['down'])}")
-        return self._report()
+        report = self._report()
+        fit = report["fit"]
+        ctx.log(f"no-load drag: up {_fmt_fit(fit['up'])}; down {_fmt_fit(fit['down'])}"
+                + ("" if report["current_sign"] > 0 else " (current read reversed, turned over)"))
+        return report
 
     # ----- motion -----------------------------------------------------------------
 
@@ -328,16 +332,32 @@ class MotorNoLoadOperation(Operation):
 
     # ----- report -----------------------------------------------------------------
 
-    def _fits(self) -> dict:
+    def _current_sign(self) -> int:
+        currents = [r[side]["current"] for r in self._steps for side in ("up", "down")
+                    if r[side] is not None]
+        return -1 if currents and sum(currents) < 0 else 1
+
+    def _oriented(self, sign: int) -> list[dict]:
+        if sign > 0:
+            return list(self._steps)
+        return [{**r, **{side: (None if r[side] is None else
+                                {**r[side], "current": -r[side]["current"]})
+                         for side in ("up", "down")}}
+                for r in self._steps]
+
+    @staticmethod
+    def _fits(steps: list[dict]) -> dict:
         out = {}
         for side in ("up", "down"):
             points = [(r["speed_deg_s"], r[side]["current"])
-                      for r in self._steps if r[side] is not None]
+                      for r in steps if r[side] is not None]
             out[side] = _fit(points)
         return out
 
     def _report(self) -> dict:
         p = self.params
+        sign = self._current_sign()
+        steps = self._oriented(sign)
         return {
             "motor_id": self._id,
             "from_deg": p["from_deg"],
@@ -346,8 +366,9 @@ class MotorNoLoadOperation(Operation):
             "strokes": p["strokes"],
             "step": self._step,
             "stroke": self._stroke_n,
-            "steps": list(self._steps),
-            "fit": self._fits(),
+            "steps": steps,
+            "fit": self._fits(steps),
+            "current_sign": sign,
             "rest": self._rest.row(),
             "temp_start_c": self._temp_start,
             "temp_c": self._temp,

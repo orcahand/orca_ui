@@ -19,7 +19,7 @@ import { MOTOR_SPECS, ktAt, specOf, stallNmAt } from './motorSpecs'
 const parseSpeeds = (text: string) =>
   [...new Set(text.split(/[\s,;]+/).map(Number).filter((v) => Number.isFinite(v) && v > 0))].sort((a, b) => a - b)
 
-function FitChart({ report, mNm }: { report: NoLoadReport; mNm: (raw: number) => number }) {
+function FitChart({ report, mNm }: { report: Omit<NoLoadReport, 'live'>; mNm: (raw: number) => number }) {
   const w = 300
   const h = 120
   const left = 40
@@ -92,13 +92,21 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
   const active = isOperationActive(operation)
   const ours = operation?.kind === 'motor_noload' ? operation : null
   const running = ours !== null && active
-  const report = (ours ? (ours.result ?? ours.extra) : null) as NoLoadReport | null
-  const spec = specOf(s.noLoadModel)
-  // N·m per unit of the reading: per mA, or per 0.1 % of stall torque.
-  const nmPerUnit = spec ? (spec.noCurrentControl ? stallNmAt(spec, s.supplyV) : ktAt(spec, s.supplyV)) / 1000 : null
-  const mNm = (raw: number) => (nmPerUnit === null ? raw : raw * nmPerUnit * 1000)
-  const unit = spec?.noCurrentControl ? '‰ load' : 'mA'
-  const torqueText = (raw: number | null | undefined) => (raw == null || nmPerUnit === null ? '—' : `${mNm(raw).toFixed(1)} mN·m`)
+  const fresh = (ours ? (ours.result ?? ours.extra) : null) as NoLoadReport | null
+  // A finished run is kept in the setup, so a restart still shows it.
+  useEffect(() => {
+    if (!ours || ours.state !== 'done' || !ours.result || s.noLoadLast?.runId === ours.run_id) return
+    const { live: _live, ...result } = ours.result as unknown as NoLoadReport
+    void _live
+    patch({ noLoadLast: { ...result, runId: ours.run_id, model: s.noLoadModel, at: new Date().toISOString() } })
+  }, [ours, s.noLoadLast, s.noLoadModel, patch])
+  const last = !fresh && s.noLoadLast ? s.noLoadLast : null
+  const report: Omit<NoLoadReport, 'live'> | null = fresh ?? last
+  const model = last ? last.model : s.noLoadModel
+  const spec = specOf(model)
+  const nmPerMa = spec ? ktAt(spec, s.supplyV) / 1000 : null
+  const mNm = (ma: number) => (nmPerMa === null ? ma : ma * nmPerMa * 1000)
+  const torqueText = (ma: number | null | undefined) => (ma == null || nmPerMa === null ? '—' : `${mNm(ma).toFixed(1)} mN·m`)
   const stallMNm = spec ? stallNmAt(spec, s.supplyV) * 1000 : null
   const held = control?.held_motors ?? []
   const label = (id: number) => motorLabel(motors, id)
@@ -159,10 +167,10 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
   const coulombPct = (fit: NoLoadFit | null) =>
     fit && stallMNm ? ` (${((100 * mNm(fit.coulomb)) / stallMNm).toFixed(1)} % of stall)` : ''
   // The drag the load test subtracts for every motor of this model.
-  const saved = s.internalDrag[s.noLoadModel] ?? null
+  const saved = s.internalDrag[model] ?? null
   const line = (fit: NoLoadFit | null): DragLine | null =>
     fit ? { coulomb: +mNm(fit.coulomb).toFixed(3), viscous: +mNm(fit.viscous ?? 0).toFixed(5) } : null
-  const canSave = !running && report !== null && nmPerUnit !== null && (report.fit.up !== null || report.fit.down !== null)
+  const canSave = !running && report !== null && nmPerMa !== null && (report.fit.up !== null || report.fit.down !== null)
   const save = () => {
     if (!report) return
     const up = line(report.fit.up) ?? line(report.fit.down)
@@ -171,7 +179,7 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
     patch({
       internalDrag: {
         ...s.internalDrag,
-        [s.noLoadModel]: { up, down, motorId: report.motor_id, speeds: report.speeds_deg_s, at: new Date().toISOString() },
+        [model]: { up, down, motorId: report.motor_id, speeds: report.speeds_deg_s, at: new Date().toISOString() },
       },
     })
   }
@@ -298,16 +306,21 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
             Take everything off the shaft (spool and tendon free), set A and B as far apart as it may turn, then Start. Only
             the constant-speed middle of each stroke counts; up and down are kept apart.
           </p>
-          {running && report && (
+          {running && fresh && (
             <p className="plan-note">
-              {report.speeds_deg_s[report.step]}°/s · stroke {report.stroke + 1}/{report.strokes} · now{' '}
-              {report.live.current?.toFixed(0) ?? '—'} {unit}
-              {report.live.cruising ? ' (measuring)' : ''}
+              {fresh.speeds_deg_s[fresh.step]}°/s · stroke {fresh.stroke + 1}/{fresh.strokes} · now{' '}
+              {fresh.live.current?.toFixed(0) ?? '—'} mA
+              {fresh.live.cruising ? ' (measuring)' : ''}
             </p>
           )}
         </div>
 
         <div className="noload-result">
+          {last && (
+            <p className="noload-meta">
+              last run: id {last.motor_id} ({last.model}), {new Date(last.at).toLocaleString()}
+            </p>
+          )}
           {report && report.steps.length > 0 ? (
             <>
               <table className="noload-table">
@@ -329,13 +342,13 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
                             key={side}
                             title={
                               bin
-                                ? `${bin.current.toFixed(1)} ± ${bin.spread.toFixed(1)} ${unit}, ${bin.samples} samples at ${Math.abs(bin.speed_deg_s).toFixed(0)}°/s measured`
+                                ? `${bin.current.toFixed(1)} ± ${bin.spread.toFixed(1)} mA, ${bin.samples} samples at ${Math.abs(bin.speed_deg_s).toFixed(0)}°/s measured`
                                 : 'no constant-speed samples'
                             }
                           >
                             {bin ? (
                               <>
-                                {torqueText(bin.current)} <small>{bin.current.toFixed(0)} {unit}</small>
+                                {torqueText(bin.current)} <small>{bin.current.toFixed(0)} mA</small>
                               </>
                             ) : (
                               '—'
@@ -359,7 +372,7 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
                 </div>
                 {report.rest && (
                   <div title="read in the pauses at the ends, shaft still: part of every reading that is not drag">
-                    at rest {report.rest.current.toFixed(0)} {unit} ({torqueText(report.rest.current)} if read as torque)
+                    at rest {report.rest.current.toFixed(0)} mA ({torqueText(report.rest.current)} if read as torque)
                   </div>
                 )}
                 <div className="noload-meta">
@@ -367,6 +380,7 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
                   {report.elapsed_s.toFixed(0)} s
                   {report.stop_reason === 'temp' ? ' · stopped: temperature limit' : ''}
                   {lagging ? ' · the shaft fell short of some speeds (see the table)' : ''}
+                  {report.current_sign === -1 ? ' · this motor reports current against its motion; turned over' : ''}
                 </div>
                 <div className="noload-save">
                   <button
@@ -375,7 +389,7 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
                     title="the load test then subtracts this drag, for each of its motors of this model, from the friction it measures"
                     onClick={save}
                   >
-                    Use as {s.noLoadModel} gearbox drag
+                    Use as {model} gearbox drag
                   </button>
                   <span className="noload-meta">
                     {saved
@@ -386,7 +400,15 @@ export function NoLoadPanel({ connected }: { connected: boolean }) {
               </div>
             </>
           ) : (
-            <p className="bench-empty">{running ? 'measuring the first speed…' : 'No run yet.'}</p>
+            <>
+              <p className="bench-empty">{running ? 'measuring the first speed…' : 'No run yet.'}</p>
+              {saved && (
+                <p className="noload-meta">
+                  {model} gearbox drag saved: {saved.up.coulomb.toFixed(1)} / {saved.down.coulomb.toFixed(1)} mN·m up / down, id{' '}
+                  {saved.motorId}, {new Date(saved.at).toLocaleDateString()}
+                </p>
+              )}
+            </>
           )}
         </div>
       </div>

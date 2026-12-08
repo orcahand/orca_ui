@@ -15,7 +15,6 @@ export interface MotorSpec {
   model: string
   gear: string
   stall: StallPoint[] // ascending voltage
-  noCurrentControl?: boolean
   url: string
 }
 
@@ -50,18 +49,6 @@ export const MOTOR_SPECS: MotorSpec[] = [
     ],
     url: 'https://emanual.robotis.com/docs/en/dxl/x/xc330-m288/',
   },
-  {
-    model: 'XC430-T240BB-T',
-    gear: '245.22:1',
-    stall: [
-      { volts: 9.0, torqueNm: 1.4, currentA: 1.1, noLoadRpm: 52 },
-      { volts: 11.1, torqueNm: 1.7, currentA: 1.3, noLoadRpm: 65 },
-      { volts: 12.0, torqueNm: 1.9, currentA: 1.4, noLoadRpm: 70 },
-    ],
-    // No current control: only PWM, and Present Load (0.1 %) for a reading.
-    noCurrentControl: true,
-    url: 'https://emanual.robotis.com/docs/en/dxl/x/xc430-t240bb/',
-  },
 ]
 
 export const DEFAULT_DUT_MODEL = 'XC330-T288-T'
@@ -94,10 +81,3 @@ export function ktAt(spec: MotorSpec, volts: number): number {
 export function stallNmAt(spec: MotorSpec, volts: number): number {
   return interp(spec, volts, (p) => p.torqueNm)
 }
-
-/** No-load output speed in °/s. */
-export function noLoadDegSAt(spec: MotorSpec, volts: number): number {
-  return interp(spec, volts, (p) => p.noLoadRpm * 6)
-}
-
-export const PWM_FULL = 885

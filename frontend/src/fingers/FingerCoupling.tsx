@@ -10,6 +10,7 @@ import { useMemo } from 'react'
 import { CouplingCheck } from './CouplingCheck'
 import { useFingerStore, gainPresets, groupsOf, resolve, tendonsFor, type FingerJoint } from './fingerStore'
 import { couplingProblem, couplingsOf } from './coupling'
+import { NumInput } from '../components/common/NumInput'
 
 // A term's gain, picked from the routing's ratios and plain numbers; one
 // that matches none is listed as it stands.
@@ -212,8 +213,7 @@ function RoutingPanel({ locked }: { locked: boolean }) {
   const field = (key: 'spoolRadiusMm' | 'mcpRadiusMm' | 'pipRadiusMm', label: React.ReactNode, title: string) => (
     <label className="stress-field" title={title}>
       {label}
-      <input
-        type="number"
+      <NumInput
         step={0.1}
         min={0.1}
         value={settings[key]}

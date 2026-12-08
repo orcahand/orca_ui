@@ -1,5 +1,6 @@
 // Thin fetch wrappers over the REST API. Errors carry the backend's detail.
 
+import type { BendCampaign, BendCampaignInfo, BendLane, BendPlan, BendRun } from '../bend/bendTypes'
 import type {
   BoardsInfo,
   EnduranceReportInfo,
@@ -17,6 +18,8 @@ import type {
   ModelsInfo,
   OperationLogPayload,
   OperationSnapshot,
+  HangCalibration,
+  HangHistory,
   LoadHistory,
   LoadSetupStored,
   ThermalHistory,
@@ -141,6 +144,8 @@ export const api = {
     }>('/api/bench/motors', { motors }),
   // Closes the session and holds the ports free; only reconnect() lifts it.
   disconnect: () => post<{ status: StatusSnapshot }>('/api/disconnect'),
+  // Ends and erases the program the board runs by itself, then reconnects.
+  boardRunStop: () => post<{ status: StatusSnapshot }>('/api/board-run/stop'),
 
   // Clears a latched hardware error. The motor returns with torque off.
   // Hold (torque on) or release one motor; the torque flag is on while any is held.
@@ -226,6 +231,32 @@ export const api = {
       speed_deg_s: speedDegS ?? null,
     }),
   loadHistory: () => request<LoadHistory>('/api/load/history'),
+  hangHistory: () => request<HangHistory>('/api/hang/history'),
+  hangCalibration: () => request<HangCalibration>('/api/hang/calibration'),
+  // Without massKg, every point of that motor.
+  deleteHangCalibration: (motorId: number, massKg?: number) =>
+    request<HangCalibration>(
+      `/api/hang/calibration/${motorId}${massKg === undefined ? '' : `?mass_kg=${massKg}`}`,
+      { method: 'DELETE' },
+    ),
+  bendCampaigns: () =>
+    request<{ campaigns: BendCampaignInfo[]; root: string; default_root: string }>('/api/bend/campaigns'),
+  bendCampaign: (id: string) => request<{ campaign: BendCampaign; runs: BendRun[] }>(`/api/bend/campaigns/${id}`),
+  createBendCampaign: (body: { name: string; lanes?: BendLane[]; plan?: Partial<BendPlan>; notes?: string }) =>
+    post<BendCampaign>('/api/bend/campaigns', body),
+  updateBendCampaign: (id: string, body: Partial<Pick<BendCampaign, 'name' | 'notes' | 'lanes' | 'plan' | 'skipped'>>) =>
+    put<BendCampaign>(`/api/bend/campaigns/${id}`, body),
+  // Moves the folder to _trash beside the campaigns; nothing is erased.
+  deleteBendCampaign: (id: string) => del<{ ok: boolean }>(`/api/bend/campaigns/${id}`),
+  updateBendRun: (id: string, runId: string, body: { ignored?: boolean; notes?: string }) =>
+    request<BendRun>(`/api/bend/campaigns/${id}/runs/${runId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteBendRun: (id: string, runId: string) => del<{ ok: boolean }>(`/api/bend/campaigns/${id}/runs/${runId}`),
+  revealBendCampaign: (id: string) => post<{ dir: string }>(`/api/bend/campaigns/${id}/reveal`),
+  setBendRoot: (root: string) => put<{ root: string; default_root: string }>('/api/bend/settings', { root }),
   loadSetup: () => request<LoadSetupStored>('/api/load/setup'),
   saveLoadSetup: (body: Partial<LoadSetupStored>) =>
     request<LoadSetupStored>('/api/load/setup', {

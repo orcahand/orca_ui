@@ -1,7 +1,7 @@
 // Live per-motor readouts at display rate, without React re-rendering on
 // every 10 Hz sample: components register a callback that mutates DOM refs.
-// Also keeps the short history the bench charts draw from, plus the Load
-// mode's goal current sampled in lockstep.
+// Also keeps the short history the bench charts draw from, the Load mode's
+// goal current sampled in lockstep, and an hour of motor temperatures.
 
 import { useEffect, useRef } from 'react'
 import type { LatestFrames } from '../state/streamStore'
@@ -23,6 +23,15 @@ export const benchHistory = {
   dutEffort: new RingBuffer(HISTORY_CAPACITY),
 }
 
+// Temperatures move over minutes: one sample every TEMP_EVERY_S, an hour back.
+export const TEMP_EVERY_S = 2
+const TEMP_CAPACITY = 3600 / TEMP_EVERY_S
+
+export const tempHistory = {
+  time: new RingBuffer(TEMP_CAPACITY, Float64Array), // epoch seconds
+  temps: new Map<string, RingBuffer>(),
+}
+
 const liveLoad = { goal: NaN, target: NaN, effort: NaN }
 const num = (v: number | null | undefined) => (v === null || v === undefined ? NaN : v)
 
@@ -33,16 +42,17 @@ export function setLiveLoad(live: { goal?: number | null; target?: number | null
   liveLoad.effort = num(live?.effort)
 }
 
-function ring(map: Map<string, RingBuffer>, id: string): RingBuffer {
+function ring(map: Map<string, RingBuffer>, id: string, capacity = HISTORY_CAPACITY): RingBuffer {
   let buffer = map.get(id)
   if (!buffer) {
-    buffer = new RingBuffer(HISTORY_CAPACITY)
+    buffer = new RingBuffer(capacity)
     map.set(id, buffer)
   }
   return buffer
 }
 
 let lastRecorded = 0
+let lastTemp = 0
 let recorderInstalled = false
 
 // One recorder for the page, installed on first use: every new motors.state
@@ -66,6 +76,12 @@ function installRecorder(): void {
       ring(benchHistory.positions, id).push(frames.motors.positions[id] ?? NaN)
       ring(benchHistory.currents, id).push(frames.motors.currents[id] ?? NaN)
     }
+    if (t / 1000 - lastTemp < TEMP_EVERY_S) return
+    lastTemp = t / 1000
+    tempHistory.time.push(lastTemp)
+    for (const id of new Set([...tempHistory.temps.keys(), ...Object.keys(frames.motors.temps)])) {
+      ring(tempHistory.temps, id, TEMP_CAPACITY).push(frames.motors.temps[id] ?? NaN)
+    }
   })
 }
 
@@ -75,8 +91,9 @@ function installRecorder(): void {
 export function windowColumns(
   rings: ({ snapshot(): Float64Array } | undefined)[],
   windowS: number = HISTORY_S,
+  timeRing: RingBuffer = benchHistory.time,
 ): (number | null)[][] | null {
-  const time = benchHistory.time.snapshot()
+  const time = timeRing.snapshot()
   if (time.length < 2) return null
   const nowS = Date.now() / 1000
   let first = 0

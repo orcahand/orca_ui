@@ -25,6 +25,7 @@ import {
   useFingerStore,
   windowed,
 } from './fingerStore'
+import { NumInput } from '../components/common/NumInput'
 
 // Leave joints out of the pose cycle, or let them back in; an engaged run
 // hears of it at once, so a running cycle lets go of them or picks them up.
@@ -313,8 +314,7 @@ function PosePanel({ engaged, extra, names }: { engaged: boolean; extra: FingerE
           )}
           <label className="stress-field" title="rounds through the poses; 0 keeps going until stopped">
             ×
-            <input
-              type="number"
+            <NumInput
               min={0}
               max={100000}
               step={1}
@@ -328,8 +328,7 @@ function PosePanel({ engaged, extra, names }: { engaged: boolean; extra: FingerE
           </label>
           <label className="stress-field" title="how long each pose is held once every joint has arrived">
             dwell
-            <input
-              type="number"
+            <NumInput
               min={0}
               max={600}
               step={0.1}
@@ -557,7 +556,7 @@ export function FingerControl({ connected }: { connected: boolean }) {
         <h2>Control</h2>
         <label className="stress-field" title="joint speed the sliders are followed at">
           speed
-          <input type="number" min={1} max={2000} step={10} value={settings.speedDegS} onChange={(e) => speed(e.target.value)} />
+          <NumInput min={1} max={2000} step={10} value={settings.speedDegS} onChange={(e) => speed(e.target.value)} />
           °/s
         </label>
         <label
@@ -565,8 +564,7 @@ export function FingerControl({ connected }: { connected: boolean }) {
           title="a joint without a captured range is driven this many joint degrees either way from where it is at Engage — capture its ends in Range to use the real ones"
         >
           window ±
-          <input
-            type="number"
+          <NumInput
             min={WINDOW_DEG.min}
             max={WINDOW_DEG.max}
             step={5}

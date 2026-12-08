@@ -38,3 +38,29 @@ def test_a_pinned_board_never_falls_back_to_another_hand(monkeypatch):
     assert presence.motor_port is None
     assert presence.sensing.tactile is None
     assert presence.sensing.encoder is None
+
+
+def test_the_console_keeps_off_the_bus_while_the_board_runs_alone(monkeypatch):
+    """A board running its stored program owns the motor bus: one byte of
+    bus traffic from here would end the run, so nothing may probe or connect
+    and no operation may take the port."""
+    import pytest
+
+    sup, _ = build("orcahand-right")
+    running = {"port": "/dev/cu.usbmodemRUN", "fw": 4, "capable": True,
+               "state": "active", "motors": []}
+    monkeypatch.setattr(supervisor_mod.boardrun, "survey", lambda ports: running)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("bus access while the board runs alone")
+
+    for name in ("run_detection", "detect_pinned_board", "probe_hardware", "connect_session"):
+        monkeypatch.setattr(supervisor_mod, name, forbidden)
+
+    assert sup._try_connect() == supervisor_mod.BOARD_RUN_POLL_S
+    status = sup.status()
+    assert sup.session is None
+    assert status.state.value == "disconnected"
+    assert status.as_dict()["board_run"]["state"] == "active"
+    with pytest.raises(RuntimeError):
+        sup.enter_maintenance("bus_scan")

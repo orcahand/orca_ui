@@ -73,6 +73,9 @@ class StatusSnapshot:
     # to answer. Rides along for the same reason model_pinned does: the
     # picker shows which policy is in force.
     board_pinned: str | None = None
+    # What the board says about running alone (orca_ui.hand.boardrun.survey),
+    # as last asked while its port was free; None when no board answered.
+    board_run: dict | None = None
 
     def as_dict(self) -> dict:
         caps = None
@@ -97,4 +100,5 @@ class StatusSnapshot:
             "model_pinned": self.model_pinned,
             "released": self.released,
             "board_pinned": self.board_pinned,
+            "board_run": self.board_run,
         }

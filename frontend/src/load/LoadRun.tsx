@@ -181,7 +181,7 @@ export function LoadRun() {
     const live = running ? extra?.live : null
     setLiveLoad(
       live
-        ? { goal: live.load_goal_ma ?? live.load_goal_pct, target: live.dut_setpoint_ma, effort: live.dut_effort_ma }
+        ? { goal: live.load_goal_ma, target: live.dut_setpoint_ma, effort: live.dut_effort_ma }
         : null,
     )
   }, [running, extra])
@@ -499,7 +499,6 @@ export function LoadRun() {
           live={running ? (extra?.live ?? null) : null}
           last={last}
           closed={(extra?.control ?? loadSettings.control) === 'closed'}
-          pwm={extra?.load_drive === 'pwm'}
         />
       )}
 

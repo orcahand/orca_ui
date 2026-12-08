@@ -223,16 +223,6 @@ export function LoadSetup({ connected }: { connected: boolean }) {
               hint="integral gain: removes the steady error; too high and the tension overshoots after each turnaround"
               onChange={(v) => patch({ ki: v })}
             />
-            <NumberField
-              label="PWM limit"
-              unit="% (no current control)"
-              value={s.pwmLimitPct}
-              min={1}
-              max={100}
-              disabled={disabled}
-              hint="only for a pulling motor without current control (e.g. XC430-T240BB), which is driven by PWM"
-              onChange={(v) => patch({ pwmLimitPct: v })}
-            />
             <button
               className="btn btn-secondary"
               disabled={disabled || (s.kp === DEFAULT_SETTINGS.kp && s.ki === DEFAULT_SETTINGS.ki)}

@@ -352,6 +352,147 @@ def build_router(service: HandService, telemetry=None) -> APIRouter:
             return _empty_history(None)
         return operation.history()
 
+    @router.post("/board-run/stop")
+    def board_run_stop():
+        """End the program the board runs alone, erase it, and reconnect."""
+        return guard(service.stop_board_run)
+
+    @router.get("/hang/history")
+    def hang_history():
+        """The current (or last) hanging-weight run's per-cycle history."""
+        from orca_ui.hand.operations.hang import MotorHangOperation, empty_history
+
+        operation = _manager().operation
+        if not isinstance(operation, MotorHangOperation):
+            return empty_history(None)
+        return operation.history()
+
+    @router.get("/hang/calibration")
+    def hang_calibration():
+        """Each motor's own friction per weight, from calibration runs with no
+        tube, and the line a + b × weight (N) fitted through them."""
+        from orca_ui.hand.operations.hang import load_calibration
+
+        return load_calibration(service.settings)
+
+    @router.delete("/hang/calibration/{motor_id}")
+    def hang_calibration_delete(motor_id: int, mass_kg: float | None = None):
+        """Drop a motor's calibration point at ``mass_kg``, or all of its points."""
+        from orca_ui.hand.operations.hang import delete_calibration
+
+        return guard(delete_calibration, service.settings, motor_id, mass_kg)
+
+    # ----- bend bench: campaigns and their runs ------------------------------------
+
+    def _bend_free(campaign_id: str) -> None:
+        """A campaign whose run is going is not moved from under it."""
+        from orca_ui.hand.operations.bend import MotorBendOperation
+
+        manager = _manager()
+        operation = manager.operation
+        if (isinstance(operation, MotorBendOperation) and manager.active()
+                and operation.params["bend"]["campaign"] == campaign_id):
+            raise HTTPException(status_code=409, detail="a run of this campaign is going — stop it first")
+
+    @router.get("/bend/settings")
+    def bend_settings():
+        from orca_ui.hand.operations import bend
+
+        return bend.get_settings(service.settings)
+
+    @router.put("/bend/settings")
+    def bend_settings_save(body: dict):
+        """Where campaigns are kept: ``root``, or empty for the default."""
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.set_root, service.settings, body.get("root"))
+
+    @router.get("/bend/campaigns")
+    def bend_campaigns():
+        from orca_ui.hand.operations import bend
+
+        return {"campaigns": bend.list_campaigns(service.settings), **bend.get_settings(service.settings)}
+
+    @router.post("/bend/campaigns")
+    def bend_campaign_create(body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.create_campaign, service.settings, body)
+
+    @router.get("/bend/campaigns/{campaign_id}")
+    def bend_campaign(campaign_id: str):
+        """A campaign and the summary of every run it has."""
+        from orca_ui.hand.operations import bend
+
+        return {"campaign": guard(bend.load_campaign, service.settings, campaign_id),
+                "runs": guard(bend.list_runs, service.settings, campaign_id)}
+
+    @router.put("/bend/campaigns/{campaign_id}")
+    def bend_campaign_update(campaign_id: str, body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.update_campaign, service.settings, campaign_id, body)
+
+    @router.delete("/bend/campaigns/{campaign_id}")
+    def bend_campaign_delete(campaign_id: str):
+        """Moves the campaign's folder to ``_trash``; nothing is erased."""
+        from orca_ui.hand.operations import bend
+
+        _bend_free(campaign_id)
+        guard(bend.delete_campaign, service.settings, campaign_id)
+        return {"ok": True}
+
+    @router.patch("/bend/campaigns/{campaign_id}/runs/{run_id}")
+    def bend_run_update(campaign_id: str, run_id: str, body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.update_run, service.settings, campaign_id, run_id, body)
+
+    @router.delete("/bend/campaigns/{campaign_id}/runs/{run_id}")
+    def bend_run_delete(campaign_id: str, run_id: str):
+        """Moves the run's files to the campaign's ``trash``; nothing is erased."""
+        from orca_ui.hand.operations import bend
+
+        guard(bend.trash_run, service.settings, campaign_id, run_id)
+        return {"ok": True}
+
+    @router.get("/bend/campaigns/{campaign_id}/files/{name}")
+    def bend_run_file(campaign_id: str, name: str):
+        from fastapi.responses import FileResponse
+
+        from orca_ui.hand.operations import bend
+
+        path = guard(bend.run_file, service.settings, campaign_id, name)
+        return FileResponse(path, media_type="text/csv" if name.endswith(".csv") else "application/json",
+                            filename=name)
+
+    @router.get("/bend/campaigns/{campaign_id}/summary.csv")
+    def bend_campaign_summary(campaign_id: str):
+        from fastapi.responses import Response
+
+        from orca_ui.hand.operations import bend
+
+        text = guard(bend.summary_csv, service.settings, campaign_id)
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{campaign_id}-summary.csv"'})
+
+    @router.get("/bend/campaigns/{campaign_id}/export.zip")
+    def bend_campaign_export(campaign_id: str):
+        from fastapi.responses import Response
+
+        from orca_ui.hand.operations import bend
+
+        data = guard(bend.export_zip, service.settings, campaign_id)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{campaign_id}.zip"'})
+
+    @router.post("/bend/campaigns/{campaign_id}/reveal")
+    def bend_campaign_reveal(campaign_id: str):
+        """Open the campaign's folder on the machine the bench runs on."""
+        from orca_ui.hand.operations import bend
+
+        return {"dir": guard(bend.reveal, service.settings, campaign_id)}
+
     @router.get("/load/setup")
     def load_test_setup():
         """The load page's remembered setup: which motor is under test and

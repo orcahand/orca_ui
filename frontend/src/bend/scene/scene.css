@@ -1,0 +1,49 @@
+/* The bend bench's 3D view. */
+
+.bend-scene {
+  position: relative;
+  border: 1px solid var(--panel-border-strong);
+  background: var(--panel-strong);
+  overflow: hidden;
+}
+
+.bend-scene-note {
+  margin: 0;
+  padding: 12px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.bend-scene-label {
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--muted);
+  background: var(--pop-bg);
+  border: 1px solid var(--panel-border-strong);
+  user-select: none;
+  /* A chip stands off its anchor, above it or on the side the frame loop picks. */
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.bend-scene-label b {
+  color: var(--text-bright);
+  font-size: 11px;
+}
+
+.bend-scene-label span {
+  display: block;
+}
+
+.bend-scene-label[data-side='below'] {
+  transform: translate(-50%, 10px);
+}
+
+.bend-scene-label[data-side='left'] {
+  transform: translate(calc(-100% - 10px), -50%);
+}
+
+.bend-scene-label[data-side='right'] {
+  transform: translate(10px, -50%);
+}

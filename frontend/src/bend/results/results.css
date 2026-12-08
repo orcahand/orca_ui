@@ -1,0 +1,496 @@
+/* Bend results. Layout only — colours come from theme.css tokens and the lanes' own. */
+
+.bend-results .panel-header {
+  gap: 8px 16px;
+}
+
+.bend-sub {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.bend-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.bend-callout {
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: rgb(var(--warn-rgb) / 0.08);
+  border-left: 3px solid var(--warn);
+}
+
+.bend-flags {
+  margin: 8px 0 0;
+  list-style: none;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+
+.bend-flags li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.bend-flags li::before {
+  content: '!';
+  position: absolute;
+  left: 2px;
+  font-weight: 700;
+}
+
+.bend-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px 24px;
+}
+
+.bend-lane,
+.bend-chart-box,
+.bend-split > div {
+  min-width: 0;
+}
+
+.bend-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 0 24px;
+}
+
+.bend-lane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.bend-lane-head b {
+  font-size: 12px;
+  color: var(--text-bright);
+}
+
+.bend-lane-head .warn {
+  color: var(--warn);
+}
+
+.bend-swatch {
+  display: inline-block;
+  flex: none;
+  align-self: center;
+  width: 9px;
+  height: 9px;
+}
+
+/* --- Matrix --- */
+
+.bend-matrix {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-matrix th {
+  padding: 0;
+  font-size: 10px;
+  font-weight: normal;
+  color: var(--dimmer);
+}
+
+.bend-matrix th.corner,
+.bend-matrix th[scope='row'] {
+  width: 42px;
+  padding-right: 6px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bend-matrix td {
+  padding: 0;
+}
+
+.bend-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 42px;
+  padding: 0;
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--dimmer);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.bend-cell:hover,
+.bend-cell:focus-visible {
+  outline: 2px solid var(--text-bright);
+  outline-offset: -2px;
+}
+
+.bend-cell.empty {
+  border: 1px dashed var(--panel-border-strong);
+}
+
+.bend-cell.skipped,
+.bend-cell.failed,
+.bend-cell.nobase {
+  font-size: 10px;
+  font-weight: normal;
+  background: rgb(var(--overlay-rgb) / 0.04);
+}
+
+.bend-cell.failed {
+  color: var(--err);
+}
+
+.bend-cell.nobase {
+  color: var(--warn);
+}
+
+.bend-cell small {
+  position: absolute;
+  right: 4px;
+  bottom: 2px;
+  font-size: 9px;
+  font-weight: normal;
+  opacity: 0.85;
+}
+
+.bend-icon {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.bend-cell .bend-icon {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+
+/* --- Legends --- */
+
+.bend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 6px 0;
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.bend-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bend-ramp-key i {
+  display: inline-block;
+  width: 90px;
+  height: 8px;
+}
+
+.bend-empty-key i {
+  display: inline-block;
+  width: 13px;
+  height: 9px;
+  border: 1px dashed var(--panel-border-strong);
+}
+
+.bend-key .key-data {
+  stroke-width: 2;
+}
+
+.bend-key .key-thin {
+  stroke-width: 1;
+}
+
+.bend-key .key-dash {
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+/* --- Charts --- */
+
+.bend-chart {
+  display: block;
+  font-family: var(--font);
+}
+
+.bend-chart .grid {
+  stroke: rgb(var(--overlay-rgb) / 0.08);
+  stroke-width: 1;
+}
+
+.bend-chart .base {
+  stroke: rgb(var(--overlay-rgb) / 0.3);
+  stroke-width: 1;
+}
+
+.bend-chart .tick {
+  fill: var(--dimmer);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-chart .end-label {
+  fill: var(--text);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-chart .line {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bend-chart .fit,
+.bend-chart .hold {
+  fill: none;
+  stroke-width: 1;
+}
+
+.bend-chart .hold {
+  stroke-dasharray: 4 3;
+}
+
+.bend-chart .model {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.bend-chart .model-mark {
+  fill: var(--pop-bg);
+  stroke: var(--dim);
+  stroke-width: 1.2;
+}
+
+.bend-results .err {
+  fill: none;
+  stroke-width: 1;
+}
+
+/* The ring in the surface colour keeps a marker legible where it crosses a line. */
+.bend-chart .mark {
+  stroke: var(--pop-bg);
+  stroke-width: 1.5;
+}
+
+.bend-results .mark-far {
+  fill: none;
+  stroke: var(--warn);
+  stroke-width: 1.2;
+  stroke-dasharray: 2.5 2;
+}
+
+.bend-chart .mark-hover {
+  fill: none;
+  stroke: var(--text-bright);
+  stroke-width: 1.5;
+}
+
+.bend-results .rug {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1.5;
+}
+
+.bend-results .rug.far {
+  stroke: var(--warn);
+}
+
+.bend-results .rug.hover {
+  stroke: var(--text-bright);
+}
+
+/* --- Lane against lane --- */
+
+.bend-compare .bench-stats {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+}
+
+.bend-compare .bench-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.bend-compare-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-compare-table th:first-child,
+.bend-compare-table td:first-child,
+.bend-mu-table th:first-child,
+.bend-mu-table td:first-child {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.bend-mu-table {
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-compare-table th:last-child,
+.bend-compare-table td:last-child {
+  width: 36%;
+}
+
+.bend-compare-table td.within {
+  color: var(--dimmer);
+}
+
+.bend-compare-table tr.pick {
+  cursor: pointer;
+}
+
+.bend-compare-table tbody tr:hover {
+  background: rgb(var(--overlay-rgb) / 0.05);
+}
+
+.bend-pair-head {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 6px;
+}
+
+.bend-pair {
+  position: relative;
+  height: 14px;
+  margin: 0 6px;
+}
+
+.bend-pair::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  border-top: 1px solid var(--panel-border);
+}
+
+.bend-pair .link {
+  position: absolute;
+  top: calc(50% - 1px);
+  height: 2px;
+  background: var(--dim);
+}
+
+.bend-pair .dot {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--pop-bg);
+}
+
+/* --- Tooltip (rendered on the body) --- */
+
+.bend-tip {
+  position: fixed;
+  z-index: 1000;
+  max-width: 440px;
+  padding: 8px 10px;
+  font-family: var(--font);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--pop-bg);
+  border: 1px solid var(--panel-border-strong);
+  box-shadow: 0 6px 20px var(--pop-shadow-color);
+  pointer-events: none;
+}
+
+.bend-tip-title {
+  margin-bottom: 4px;
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.bend-tip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.bend-tip-row b {
+  min-width: 96px;
+  color: var(--text-bright);
+  white-space: nowrap;
+}
+
+.bend-tip-row span {
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.bend-tip-row.warn span,
+.bend-tip-flag {
+  color: var(--warn);
+}
+
+.bend-tip-flag {
+  margin-top: 4px;
+  font-size: 10px;
+}
+
+.bend-tip-meta {
+  margin-top: 4px;
+  font-size: 9px;
+  color: var(--dimmer);
+}
+
+.bend-tip-runs {
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.bend-tip-runs th {
+  padding: 0 10px 1px 0;
+  font-weight: normal;
+  color: var(--dimmer);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.bend-tip-runs td {
+  padding: 0 10px 0 0;
+  white-space: nowrap;
+}
+
+.bend-tip-runs tr.warn td {
+  color: var(--warn);
+}

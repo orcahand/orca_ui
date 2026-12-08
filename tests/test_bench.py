@@ -325,7 +325,7 @@ def test_load_test_drives_the_load_in_current_control_behind_its_gates(bench):
                  amplitude_ma=1).status_code == 400
     # A load past twice the tendon's pretension would slacken the loop.
     tendon = {"dut_spool_mm": 10, "load_spool_mm": 10, "dut_nm_per_ma": 0.001,
-              "load_nm_per_unit": 0.001, "pretension_n": 2}
+              "load_nm_per_ma": 0.001, "pretension_n": 2}
     assert start(dut=dut, load_id=2, load_ma=50, tendon=tendon).status_code == 400
 
     response = start(dut=dut, load_id=2, load_kind="profile", waveform="sine",

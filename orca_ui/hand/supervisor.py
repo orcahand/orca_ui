@@ -35,6 +35,9 @@ from orca_core.hand_config import (
 )
 from orca_core.utils.utils import read_yaml
 
+from orca_core.hardware.sensing.serial_discovery import oh_board_ports
+
+from orca_ui.hand import boardrun
 from orca_ui.hand.boards import detect_pinned_board
 from orca_ui.hand.detection import (
     names_a_hand,
@@ -81,6 +84,8 @@ def model_name_of(config) -> str:
 
 
 RELEASED_MESSAGE = "disconnected on request — press Reconnect to search again"
+BOARD_RUN_MESSAGE = "the board is running its own program — stop it to connect"
+BOARD_RUN_POLL_S = 2.0
 
 
 class HandBusyError(RuntimeError):
@@ -156,6 +161,11 @@ class HandSupervisor(threading.Thread):
         # for the hand back.
         self._released = False
 
+        # The board's own run, as last surveyed with its port free. While it
+        # reports one running, nothing here opens the motor bus.
+        self._board_run: dict | None = None
+        self._board_io = threading.Lock()
+
     # ----- public API -------------------------------------------------------
 
     @property
@@ -183,6 +193,7 @@ class HandSupervisor(threading.Thread):
                 model_pinned=self._model_pinned,
                 released=self._released,
                 board_pinned=self._board_pinned,
+                board_run=self._board_run,
             )
 
     def set_torque_flag(self, enabled: bool) -> None:
@@ -342,6 +353,8 @@ class HandSupervisor(threading.Thread):
         """Hand the hardware to an operation: the run loop tears the session
         down, suspends health checks and reconnects, and acks. Blocks the
         calling (operation) thread until the hardware is actually free."""
+        if self.board_runs_alone():
+            raise RuntimeError(BOARD_RUN_MESSAGE)
         with self._lock:
             if self._maintenance_kind is not None or self._in_maintenance:
                 raise RuntimeError("maintenance already active")
@@ -366,6 +379,39 @@ class HandSupervisor(threading.Thread):
             except Exception:
                 logger.exception("maintenance port probe failed")
         return MaintenanceLease(kind=kind, presence=presence)
+
+    def board_runs_alone(self) -> bool:
+        run = self._board_run
+        return run is not None and run["state"] in boardrun.RUNNING
+
+    def stop_board_run(self) -> dict:
+        """End the board's own program and erase it, then connect as usual.
+        Returns the program's last status. Motors are released on the way."""
+        run = self._board_run
+        if run is None or run["state"] == "none":
+            raise ValueError("no program is stored on the board")
+        self.disconnect()
+        try:
+            with self._board_io:
+                last = boardrun.stop(run["port"])
+            self._board_run = None
+            return last
+        finally:
+            self.request_reconnect()
+
+    def _survey_board(self) -> bool:
+        """Ask the board, by text only, whether it runs alone. True means
+        hands off: any bus traffic from here would end its run."""
+        ports = [self._board_pinned] if self._board_pinned else oh_board_ports()
+        with self._board_io:
+            self._board_run = boardrun.survey(ports)
+        if not self.board_runs_alone():
+            return False
+        if self._message != BOARD_RUN_MESSAGE:
+            self._set_state(HandState.DISCONNECTED, BOARD_RUN_MESSAGE, ports={})
+        else:
+            self._publish()
+        return True
 
     def _probe_hardware(self):
         """Port probe for a maintenance lease, scoped to the pinned board
@@ -491,6 +537,8 @@ class HandSupervisor(threading.Thread):
         self._publish()
 
     def _try_connect(self) -> float:
+        if not self._settings.mock and self._survey_board():
+            return BOARD_RUN_POLL_S
         pin = self._board_pinned
         self._set_state(HandState.DETECTING,
                         f"searching for board {pin}" if pin
