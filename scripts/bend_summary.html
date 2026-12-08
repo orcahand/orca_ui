@@ -1,0 +1,1484 @@
+<title>Bowden Bend Friction</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a test report read top to bottom: answer and tiles first, one section per factor
+   (angle, radius, weight, lanes), then models, trust, next steps and the raw data. Charts
+   sit two-up and stack on phones. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --ink: #151a21; --ink2: #5a6370; --line: #e2e5ea; --axis: #c2c7cf;
+  --accent: #1f4e79; --accent-wash: #eaf1f8; --wash: rgba(21, 26, 33, 0.04); --band: rgba(21, 26, 33, 0.07);
+  --r10: #257de0; --r20: #f47230; --r30: #00b894; --r50: #f2a600;
+  --a30: #7fb1ec; --a60: #257de0; --a90: #0e3d7e; --straight: #98a1ad;
+  --w125: #b4a2f0; --w25: #8466e0; --w5: #5b3cc4; --w10: #351f86;
+  --heat-lo: #f0f6fd; --heat-hi: #0e3d7e; --div-neg: #257de0; --div-mid: #eef0f3; --div-pos: #f47230;
+  --good: #1d7a3e; --warn: #9a5b00; --bad: #b3261e;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1115; --surface: #161a20; --ink: #e7eaee; --ink2: #9aa3ae; --line: #282e36; --axis: #3a424c;
+    --accent: #8fb8e6; --accent-wash: #18263a; --wash: rgba(255, 255, 255, 0.05); --band: rgba(255, 255, 255, 0.08);
+    --r10: #338ced; --r20: #e76624; --r30: #00a888; --r50: #d28e05;
+    --a30: #2f639f; --a60: #338ced; --a90: #b6d5f8; --straight: #6b7480;
+    --w125: #4a3a8a; --w25: #6f55d4; --w5: #9c86ee; --w10: #d7cdfb;
+    --heat-lo: #172130; --heat-hi: #b6d5f8; --div-neg: #338ced; --div-mid: #262c34; --div-pos: #e76624;
+    --good: #5cc27f; --warn: #f0b44c; --bad: #f2867f;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1115; --surface: #161a20; --ink: #e7eaee; --ink2: #9aa3ae; --line: #282e36; --axis: #3a424c;
+  --accent: #8fb8e6; --accent-wash: #18263a; --wash: rgba(255, 255, 255, 0.05); --band: rgba(255, 255, 255, 0.08);
+  --r10: #338ced; --r20: #e76624; --r30: #00a888; --r50: #d28e05;
+  --a30: #2f639f; --a60: #338ced; --a90: #b6d5f8; --straight: #6b7480;
+  --w125: #4a3a8a; --w25: #6f55d4; --w5: #9c86ee; --w10: #d7cdfb;
+  --heat-lo: #172130; --heat-hi: #b6d5f8; --div-neg: #338ced; --div-mid: #262c34; --div-pos: #e76624;
+  --good: #5cc27f; --warn: #f0b44c; --bad: #f2867f;
+}
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 1120px; margin: 0 auto; padding-block: 28px 64px; display: grid; gap: 20px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(26px, 4vw, 34px); line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; }
+h2 { font-size: 20px; font-weight: 600; }
+h3 { font-size: 14px; font-weight: 600; }
+p { margin: 0; }
+.eyebrow { font: 500 12px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.meta { color: var(--ink2); font-size: 13px; }
+.lede { font-size: 17px; max-width: 72ch; }
+header { display: grid; gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 2px; align-content: start; }
+.tile b { font: 600 28px/1.2 var(--font-body); color: var(--accent); font-variant-numeric: tabular-nums; }
+.tile span { color: var(--ink2); font-size: 13px; }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px; display: grid; gap: 14px; min-width: 0; }
+section > header { gap: 4px; }
+.text { max-width: 78ch; display: grid; gap: 8px; align-content: start; }
+.text p, .text li { color: var(--ink); }
+.muted { color: var(--ink2); font-size: 13px; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 820px) { .two, .three { grid-template-columns: minmax(0, 1fr); } }
+.chart { position: relative; min-width: 0; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font: 11px var(--font-body); fill: var(--ink2); font-variant-numeric: tabular-nums; }
+svg text.strong { fill: var(--ink); font-weight: 500; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+#extrap-legend { display: grid; gap: 6px; }
+.key-row { display: flex; align-items: flex-start; gap: 8px; }
+.key-row > span:last-child { flex: 1; min-width: 0; display: block; }
+.key-row > .k-svg, .key-row > .k-dot { margin-top: 3px; }
+.key-row.colours { align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.key-row.colours > span { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+#extrap-legend .k-dot { display: inline-block; flex: none; }
+.key-row b { color: var(--ink); font-weight: 600; }
+.k-svg { flex: none; }
+.k-line { width: 18px; border-top: 2px solid; }
+.k-dash { width: 18px; border-top: 2px dashed var(--ink); }
+.k-dot { width: 9px; height: 9px; border-radius: 50%; }
+.k-band { width: 18px; height: 10px; background: var(--band); }
+.k-open { width: 9px; height: 9px; border: 1.5px solid var(--ink); }
+.k-tri { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid var(--ink2); }
+.calc { display: grid; gap: 10px; font-size: 13px; max-width: 680px; }
+.calc .inputs { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; color: var(--ink2); }
+.calc input[type=number] { width: 74px; font: inherit; font-variant-numeric: tabular-nums; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.calc table { border-collapse: collapse; width: 100%; }
+.calc th, .calc td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calc th { font-weight: 500; color: var(--ink2); }
+.calc .l { text-align: left; }
+.calc tr.key td { background: var(--accent-wash); font-weight: 600; }
+.calc button.x { border: 0; background: none; color: var(--ink2); cursor: pointer; font-size: 15px; padding: 0 4px; }
+.codebox { position: relative; }
+.codebox pre { margin: 0; background: var(--wash); border-radius: 6px; padding: 12px 14px; font: 12.5px/1.5 var(--font-mono); overflow-x: auto; color: var(--ink); }
+.codebox .copy { position: absolute; top: 8px; right: 8px; padding: 3px 9px; font-size: 12px; }
+.codebox.brief pre { max-height: 440px; overflow: auto; white-space: pre-wrap; padding-top: 44px; }
+.codebox.brief .copy { top: 10px; left: 12px; right: auto; padding: 6px 12px; font: 600 13px var(--font-sans, inherit); border: 0; border-radius: 6px; background: var(--accent); color: var(--surface); cursor: pointer; }
+.codebox.brief .copy:hover { filter: brightness(1.08); }
+label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); cursor: pointer; font-size: 13px; }
+label.check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; padding: 5px 11px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--axis); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.seg button:focus-visible, button.plain:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; color: var(--ink2); }
+button.plain { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+button.plain:hover { background: var(--wash); }
+.heat { display: grid; gap: 6px; min-width: 0; }
+.heat table { border-collapse: separate; border-spacing: 3px; width: 100%; }
+.heat th { font-weight: 500; font-size: 12px; color: var(--ink2); padding: 2px 4px; text-align: center; }
+.heat th.row { text-align: right; }
+.heat td { text-align: center; border-radius: 5px; padding: 10px 2px; font: 500 14px var(--font-mono); font-variant-numeric: tabular-nums; cursor: default; }
+.scroll { overflow-x: auto; }
+table.data { border-collapse: collapse; font-size: 13px; width: 100%; }
+table.data th, table.data td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.data th { font-weight: 500; color: var(--ink2); }
+table.data .l { text-align: left; white-space: normal; }
+table.data tr.key td { background: var(--accent-wash); }
+.chip { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.chip.good { color: var(--good); } .chip.same { color: var(--ink2); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); }
+ul.list { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 82ch; }
+ol.list { margin: 0; padding-left: 22px; display: grid; gap: 8px; max-width: 82ch; }
+.mono { font-family: var(--font-mono); font-size: 13px; }
+h2.divider { margin: 18px 0 -6px; color: var(--ink2); font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; }
+.model-line { font-size: 13px; color: var(--ink2); display: grid; gap: 4px; }
+.model-line .eq { margin: 0; font-size: 13px; color: var(--ink); }
+.chart .sub { font-size: 12px; color: var(--ink2); margin: 0 0 4px; }
+.math { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 36px; background: var(--wash); border-radius: 6px; padding: 14px 18px; margin: 8px 0; overflow-x: auto; color: var(--ink); }
+.math.fitted { background: var(--accent-wash); }
+.math math { font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", math; font-size: 19px; }
+.model-line .math { margin: 0; }
+.eq.fitted { background: var(--accent-wash); }
+#model-eq h3:first-child { margin-top: 0; }
+.eq { font: 14px var(--font-mono); background: var(--wash); border-radius: 6px; padding: 10px 14px; margin: 12px 0 8px; display: grid; gap: 4px; overflow-x: auto; }
+.sym { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 10px; font-size: 13px; }
+.sym dt { font-family: var(--font-mono); font-weight: 600; }
+.sym dd { margin: 0; color: var(--ink2); }
+@page { size: A4 portrait; margin: 10mm 11mm; }
+body.print { background: #fff; padding: 0; font-size: 11.5px; }
+#print .page { break-after: page; display: grid; gap: 8px; align-content: start; border: 0; padding: 0; background: none; }
+#print .page:last-child { break-after: auto; }
+#print h1 { font-size: 22px; }
+#print h2 { font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 4px; }
+#print h2 .legend { font-weight: 400; font-size: 10.5px; gap: 4px 6px; }
+#print header { gap: 2px; }
+#print .meta { font-size: 10.5px; }
+#print .pgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
+#print .phead { font-size: 11px; font-weight: 600; color: var(--ink2); border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+#print ul.short { margin: 0; padding-left: 16px; display: grid; gap: 1px; font-size: 11.5px; }
+#print ul.short { list-style-position: inside; padding-left: 0; }
+#print ul.short li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#print .math { padding: 8px 14px; gap: 6px 30px; margin: 0; }
+#print .math math { font-size: 14px; }
+#print .math { gap: 6px 22px; }
+#print .list { font-size: 10.5px; gap: 2px; max-width: none; }
+#print .muted { font-size: 10.5px; }
+#print code { font-size: 9.5px; }
+#print .calc th, #print .calc td { padding: 2px 8px; }
+#print .codebox pre { font-size: 9.5px; line-height: 1.4; padding: 8px 10px; }
+#print .codebox.brief pre { max-height: none; overflow: visible; white-space: pre-wrap; padding: 6px 10px; font-size: 8.4px; line-height: 1.28; }
+#print .calc { font-size: 11px; }
+#print .page .text, #print .page p { max-width: none; }
+#print .pnote { font-size: 10.5px; color: var(--ink2); }
+#print svg text { font-size: 10px; }
+code { font: 12.5px var(--font-mono); background: var(--wash); padding: 1px 5px; border-radius: 4px; }
+details summary { cursor: pointer; color: var(--ink2); font-size: 13px; }
+#tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); padding: 8px 10px; font-size: 12.5px; max-width: 300px; }
+#tip .t { color: var(--ink2); margin-bottom: 3px; }
+#tip .r { display: flex; justify-content: space-between; gap: 14px; }
+#tip .r b { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; }
+footer { color: var(--ink2); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">Gravity bend bench · campaign report</div>
+    <h1>Bowden friction over bends</h1>
+    <p class="meta" id="meta"></p>
+    <p class="lede" id="lede"></p>
+  </header>
+
+  <section id="measured">
+    <header>
+      <h2>Measured</h2>
+      
+    </header>
+    <div class="controls">
+      <span>show</span>
+      <div class="seg unit-pick" role="group" aria-label="relative or absolute loss">
+        <button type="button" data-v="rel" aria-pressed="true">force lost %</button>
+        <button type="button" data-v="abs" aria-pressed="false">friction force N</button>
+      </div>
+      <label class="check"><input type="checkbox" class="err-pick" checked> error bars</label>
+    </div>
+    <div class="legend" id="m-legend"></div>
+    <div class="three">
+      <div class="chart" id="m-angle"></div>
+      <div class="chart" id="m-radius"></div>
+      <div class="chart" id="m-weight"></div>
+    </div>
+    <p class="muted" id="m-note"></p>
+  </section>
+
+  <section id="extrapolated">
+    <header>
+      <h2>Extrapolated to 10 kg</h2>
+      <p class="muted">The model, run on to 10 kg. Shaded: tested range.</p>
+    </header>
+    <div class="controls">
+      <span>show</span>
+      <div class="seg unit-pick" role="group" aria-label="relative or absolute loss">
+        <button type="button" data-v="rel" aria-pressed="true">force lost %</button>
+        <button type="button" data-v="abs" aria-pressed="false">friction force N</button>
+      </div>
+      <label class="check"><input type="checkbox" class="err-pick" checked> error bars</label>
+    </div>
+    <div class="legend" id="e-legend"></div>
+    <div class="three">
+      <div class="chart" id="e-angle"></div>
+      <div class="chart" id="e-radius"></div>
+      <div class="chart" id="e-weight"></div>
+    </div>
+    <div class="model-line" id="e-model"></div>
+  </section>
+
+  <section id="use">
+    <header>
+      <h2>Using the model</h2>
+      <p class="muted">Paste the brief into an AI agent and describe your routing, or use the calculator.</p>
+    </header>
+    <div class="codebox brief"><button type="button" class="copy" id="copy-brief">Copy brief for an AI agent</button><pre id="use-brief"></pre></div>
+    <h3>Route calculator</h3>
+    <div class="calc" id="calc"></div>
+  </section>
+
+  <h2 class="divider">Details</h2>
+
+  <section id="setup">
+    <header>
+      <h2>How it was measured</h2>
+      <p class="muted">One lane drawn; pick a card.</p>
+    </header>
+    <div class="controls">
+      <span>card</span>
+      <div class="seg" id="setup-pick" role="group" aria-label="card drawn">
+        <button type="button" data-th="0" aria-pressed="false">straight</button>
+        <button type="button" data-th="30" aria-pressed="false">30°</button>
+        <button type="button" data-th="60" aria-pressed="true">60°</button>
+        <button type="button" data-th="90" aria-pressed="false">90°</button>
+      </div>
+    </div>
+    <div class="two">
+      <div class="chart" id="setup-chart"></div>
+      <div class="text" id="setup-text"></div>
+    </div>
+  </section>
+
+  <section id="cards">
+    <header>
+      <h2>Every card</h2>
+      <p class="muted">Hover a cell for both lanes.</p>
+    </header>
+    <div class="controls">
+      <span>show</span>
+      <div class="seg" id="heat-metric" role="group" aria-label="value shown in the cells">
+        <button type="button" data-v="loss" aria-pressed="true">loss %</button>
+        <button type="button" data-v="dN" aria-pressed="false">friction force N</button>
+        <button type="button" data-v="lam" aria-pressed="false">λ</button>
+        <button type="button" data-v="rise" aria-pressed="false">rise %/10 cycles</button>
+      </div>
+    </div>
+    <div class="three">
+      <div class="heat" id="heat-125"></div>
+      <div class="heat" id="heat-25"></div>
+      <div class="heat" id="heat-all"></div>
+    </div>
+    <p class="muted" id="heat-note"></p>
+  </section>
+
+  <section id="weight">
+    <header>
+      <h2>Findings</h2>
+    </header>
+    <ul class="list" id="findings"></ul>
+    <h3>Same card, two weights · same card, two lanes</h3>
+    
+    <div class="legend" id="pair-legend"></div>
+    <div class="two">
+      <div class="chart" id="pair-weight"></div>
+      <div class="chart" id="pair-lane"></div>
+    </div>
+  </section>
+
+  <section id="models">
+    <header>
+      <h2>Models</h2>
+      <p class="muted">ΔAICc against the plain capstan: below −2 better, above +2 worse.</p>
+    </header>
+    <div class="scroll"><table class="data" id="model-table"></table></div>
+    <div class="controls">
+      <span>curves</span>
+      <div class="seg" id="model-pick" role="group" aria-label="models drawn"></div>
+    </div>
+    <div class="two">
+      <div>
+        <div class="legend" id="model-legend"></div>
+        <div class="chart" id="model-chart"></div>
+      </div>
+      <div class="text" id="model-text"></div>
+    </div>
+  </section>
+
+  <section id="model">
+    <header>
+      <h2>The model</h2>
+      <p class="muted">Every “Model” line on the page.</p>
+    </header>
+    <div class="two">
+      <div id="model-eq"></div>
+      <div class="text" id="model-notes"></div>
+    </div>
+    <h3>How well each k fits</h3>
+    <div class="two">
+      <div class="chart" id="k-chart"></div>
+      <div class="text" id="k-text"></div>
+    </div>
+    <h3>At 10 kg</h3>
+    <p class="text" id="extrap-text"></p>
+    <div class="scroll"><table class="data" id="extrap-table"></table></div>
+  </section>
+
+  <section id="trust">
+    <header>
+      <h2>How far to trust it</h2>
+      
+    </header>
+    <div class="two">
+      <div>
+        <h3>Run order</h3>
+        <div class="legend" id="time-legend"></div>
+        <div class="chart" id="time-chart"></div>
+      </div>
+      <div>
+        <h3>Within a run at 2.5 kg</h3>
+        <div class="legend" id="rise-legend"></div>
+        <div class="chart" id="rise-chart"></div>
+      </div>
+    </div>
+    <h3>What limits these numbers</h3>
+    <ul class="list" id="limits"></ul>
+    <div class="two">
+      <div>
+        <h3>Straight runs (the zero line)</h3>
+        <div class="scroll"><table class="data" id="zero-table"></table></div>
+      </div>
+      <div>
+        <h3>Current against weight on the straight runs</h3>
+        <div class="scroll"><table class="data" id="calib-table"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="next">
+    <header><h2>Next steps</h2></header>
+    <ol class="list" id="steps"></ol>
+  </section>
+
+  <section id="choices">
+    <header>
+      <h2>Analysis choices</h2>
+      
+    </header>
+    <div class="scroll"><table class="data" id="sens-table"></table></div>
+  </section>
+
+  <section id="data">
+    <header>
+      <h2>Method and data</h2>
+    </header>
+    <div class="text" id="method"></div>
+    <div class="controls">
+      <button type="button" class="plain" id="copy-csv">Copy results as CSV</button>
+      <span id="copy-state" class="muted" aria-live="polite"></span>
+    </div>
+    <div class="scroll"><table class="data" id="points-table"></table></div>
+    <details>
+      <summary id="excluded-summary"></summary>
+      <div class="scroll"><table class="data" id="excluded-table"></table></div>
+    </details>
+  </section>
+
+  <footer id="footer"></footer>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+const DATA = /*__DATA__*/null
+// Set when the page is built for printing: three A4 portrait pages, the six charts in % and N, findings and the model.
+const PRINT = /*__PRINT__*/false
+// Chart height in the print layout: taller on the measured page, which has the room.
+let printH = 214
+const NS = 'http://www.w3.org/2000/svg'
+const WEIGHTS = [1.25, 2.5]
+const ANGLES = [30, 60, 90]
+const RADII = [10, 20, 30, 50]
+const $ = (s) => document.querySelector(s)
+const fx = (v, d = 2) => (v === null || v === undefined || !isFinite(v) ? '—' : v.toFixed(d).replace('-', '−'))
+const sx = (v, d = 1) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(d)
+const pct = (lam) => 100 * (1 - Math.exp(-lam))
+const model = (key) => DATA.models.find((m) => m.key === key)
+const cell = (W, R, th) => DATA.cells.find((c) => c.W === W && c.R === R && c.th === th)
+const wkey = (W) => (W === 1.25 ? '125' : '25')
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+const time = (iso) => iso.slice(11, 16)
+
+// ------------------------------------------------------------ svg helpers
+function add(parent, tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'style') e.style.cssText = v
+    else e.setAttribute(k, v)
+  }
+  if (text !== undefined) e.textContent = text
+  parent.appendChild(e)
+  return e
+}
+function lin(d0, d1, r0, r1) {
+  const k = (r1 - r0) / (d1 - d0)
+  return (v) => r0 + (v - d0) * k
+}
+function nice(lo, hi, n = 5) {
+  const raw = (hi - lo) / n
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const e = raw / mag
+  const step = (e >= 7.5 ? 10 : e >= 3.5 ? 5 : e >= 1.5 ? 2 : 1) * mag
+  const out = []
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10))
+  return out
+}
+function widthOf(el) { return Math.max(PRINT ? 240 : 300, Math.min(640, el.clientWidth || 520)) }
+
+/** An empty plot: grid, axes and labels. Returns the svg and its scales. */
+function plot(el, o) {
+  el.replaceChildren()
+  const w = widthOf(el)
+  const h = o.h ?? Math.round(Math.min(330, Math.max(240, w * 0.6)))
+  const m = { l: 50, r: 16, t: o.title ? 26 : 10, b: o.xlabel ? 44 : 26, ...(o.m || {}) }
+  const s = add(el, 'svg', { viewBox: `0 0 ${w} ${h}`, width: w, height: h, role: 'img', 'aria-label': o.aria || o.title || '' })
+  const x = lin(o.x[0], o.x[1], m.l, w - m.r)
+  const y = lin(o.y[0], o.y[1], h - m.b, m.t)
+  for (const v of o.yt ?? nice(o.y[0], o.y[1])) {
+    add(s, 'line', { x1: m.l, x2: w - m.r, y1: y(v), y2: y(v), style: 'stroke: var(--line); stroke-width: 1' })
+    add(s, 'text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, (o.yfmt ?? ((t) => t))(v))
+  }
+  add(s, 'line', { x1: m.l, x2: w - m.r, y1: h - m.b, y2: h - m.b, style: 'stroke: var(--axis); stroke-width: 1' })
+  for (const t of o.xt ?? nice(o.x[0], o.x[1]).map((v) => ({ v, label: String(v) }))) {
+    const lines = String(t.label).split('\n')
+    lines.forEach((line, i) => add(s, 'text', { x: x(t.v), y: h - m.b + 15 + i * 13, 'text-anchor': 'middle' }, line))
+  }
+  if (o.xlabel) add(s, 'text', { x: (m.l + w - m.r) / 2, y: h - 6, 'text-anchor': 'middle' }, o.xlabel)
+  if (o.ylabel) add(s, 'text', { x: -(m.t + h - m.b) / 2, y: 13, transform: 'rotate(-90)', 'text-anchor': 'middle' }, o.ylabel)
+  if (o.title) add(s, 'text', { x: m.l, y: 15, class: 'strong' }, o.title)
+  return { s, x, y, w, h, m }
+}
+
+// ------------------------------------------------------------ tooltip
+const tip = $('#tip')
+function placeTip(e) {
+  const r = tip.getBoundingClientRect()
+  let left = e.clientX + 14
+  let top = e.clientY + 14
+  if (left + r.width > innerWidth - 8) left = e.clientX - r.width - 14
+  if (top + r.height > innerHeight - 8) top = e.clientY - r.height - 14
+  tip.style.left = `${Math.max(8, left)}px`
+  tip.style.top = `${Math.max(8, top)}px`
+}
+function hover(target, html) {
+  target.setAttribute('tabindex', '0')
+  const show = (e) => { tip.innerHTML = html(); tip.hidden = false; placeTip(e) }
+  target.addEventListener('pointerenter', show)
+  target.addEventListener('pointermove', placeTip)
+  target.addEventListener('pointerleave', () => { tip.hidden = true })
+  target.addEventListener('focus', () => {
+    const b = target.getBoundingClientRect()
+    show({ clientX: b.right, clientY: b.bottom })
+  })
+  target.addEventListener('blur', () => { tip.hidden = true })
+}
+const row = (name, value) => `<div class="r"><span>${name}</span><b>${value}</b></div>`
+
+// ------------------------------------------------------------ colours
+function token(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() }
+function rgb(hex) {
+  const h = hex.replace('#', '')
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))
+}
+function mix(a, b, t) {
+  const A = rgb(a), B = rgb(b)
+  return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`
+}
+function inkOn(color) {
+  const [r, g, b] = color.match(/\d+/g).map(Number).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  const L = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return L > 0.25 ? '#151a21' : '#ffffff'
+}
+
+// ------------------------------------------------------------ header
+function renderHeader() {
+  const c = DATA.campaign
+  const span = `${day(DATA.span.first)} – ${day(DATA.span.last)} ${DATA.span.last.slice(0, 4)}`
+  const tube = c.lanes[0]?.tube || 'tube'
+  $('#meta').textContent = `${span} · ${DATA.counts.runs_used} runs, two tubes pooled · cards R 10–50 mm × 30–90°, 1.25 and 2.5 kg`
+  const a = DATA.by_angle
+  const cap = model('capstan').free.params[0]
+  $('#lede').textContent = ledeText()
+}
+function ledeText() {
+  return `Wrap angle sets the friction: about ${DATA.by_angle['90'].loss.toFixed(0)} % of the motor force is lost in a 90° bend. Radius and weight barely matter in the tested range; the two tubes differ more than any bend.`
+}
+
+// ------------------------------------------------------------ loss against angle
+function cardTip(c) {
+  const lanes = Object.entries(c.lanes).map(([k, l]) => row(`lane ${k}`, `${fx(pct(l.lam), 1)} %`)).join('')
+  return `<div class="t">R ${c.R} mm · ${c.th}° · ${c.W} kg</div>${row('force lost, lanes pooled', `${fx(c.loss, 1)} %`)}${lanes}${row('friction force', `${fx(c.dN, 1)} N`)}${row('λ', fx(c.lam, 3))}${c.rise !== null ? row('rise per 10 cycles', `${fx(c.rise, 1)} %`) : ''}`
+}
+
+// ------------------------------------------------------------ heat maps
+let heatMetric = 'loss'
+const METRICS = {
+  loss: { of: (c) => c.loss, fmt: (v) => v.toFixed(0), note: 'share of the motor force lost to friction, %' },
+  dN: { of: (c) => c.dN, fmt: (v) => v.toFixed(1), note: 'friction force in the bend on top of the weight, N = W·g·(e^λ − 1)' },
+  lam: { of: (c) => c.lam, fmt: (v) => v.toFixed(2), note: 'λ = ln(card / straight)' },
+  rise: { of: (c) => c.rise, fmt: (v) => v.toFixed(1), note: 'how fast the lift current climbs within the run, % per 10 cycles (cycles 1–50)' },
+}
+function pooledCell(R, th) {
+  const cs = WEIGHTS.map((W) => cell(W, R, th)).filter(Boolean)
+  if (!cs.length) return null
+  const avg = (f) => { const v = cs.map(f).filter((x) => x !== null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null }
+  return { R, th, W: 'both', lam: avg((c) => c.lam), loss: avg((c) => c.loss), dN: avg((c) => c.dN), rise: avg((c) => c.rise), parts: cs }
+}
+function heat(el, W) {
+  const M = METRICS[heatMetric]
+  const get = (R, th) => (W === 'both' ? pooledCell(R, th) : cell(W, R, th))
+  const all = DATA.cells.map(M.of).filter((v) => v !== null)
+  const lo = Math.min(0, ...all)
+  const hi = Math.max(...all)
+  const a = token('--heat-lo')
+  const b = token('--heat-hi')
+  const title = W === 'both' ? 'both weights' : `${W} kg`
+  const rows = [...ANGLES].reverse().map((th) => {
+    const tds = RADII.map((R) => {
+      const c = get(R, th)
+      const v = c ? M.of(c) : null
+      if (v === null) return '<td style="background: var(--wash)">—</td>'
+      const bg = mix(a, b, Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1))))
+      return `<td data-r="${R}" data-th="${th}" style="background:${bg};color:${inkOn(bg)}">${M.fmt(v)}</td>`
+    }).join('')
+    return `<tr><th class="row" scope="row">${th}°</th>${tds}</tr>`
+  }).join('')
+  el.innerHTML = `<h3>${title}</h3><table aria-label="${title}"><tbody>${rows}<tr><th></th>${RADII.map((R) => `<th scope="col">R ${R}</th>`).join('')}</tr></tbody></table>`
+  el.querySelectorAll('td[data-r]').forEach((td) => {
+    const c = get(Number(td.dataset.r), Number(td.dataset.th))
+    hover(td, () => (W === 'both'
+      ? `<div class="t">R ${c.R} mm · ${c.th}° · both weights</div>${c.parts.map((p) => row(`${p.W} kg`, `${fx(p.loss, 1)} % · ${fx(p.dN, 1)} N`)).join('')}`
+      : cardTip(c)))
+  })
+}
+function renderHeat() {
+  heat($('#heat-125'), 1.25)
+  heat($('#heat-25'), 2.5)
+  heat($('#heat-all'), 'both')
+  $('#heat-note').textContent = ''
+}
+
+// ------------------------------------------------------------ loss against radius
+// ------------------------------------------------------------ pairs: weight and lanes
+function pairChart(el, kind) {
+  const pts = []
+  for (const c of DATA.cells) {
+    if (kind === 'weight' && c.W === 1.25) {
+      const d = cell(2.5, c.R, c.th)
+      if (!d) continue
+      for (const k of Object.keys(c.lanes)) if (d.lanes[k]) pts.push({ a: c.lanes[k].lam, b: d.lanes[k].lam, th: c.th, R: c.R, lane: k })
+    }
+    if (kind === 'lane' && c.lanes.A && c.lanes.B) pts.push({ a: c.lanes.A.lam, b: c.lanes.B.lam, th: c.th, R: c.R, W: c.W })
+  }
+  const lo = Math.min(-0.15, ...pts.flatMap((p) => [p.a, p.b])) - 0.02
+  const hi = Math.max(0.5, ...pts.flatMap((p) => [p.a, p.b])) + 0.02
+  const p = plot(el, {
+    title: kind === 'weight' ? 'λ at 2.5 kg against λ at 1.25 kg' : 'λ lane B against λ lane A',
+    x: [lo, hi], y: [lo, hi], xlabel: kind === 'weight' ? 'λ at 1.25 kg' : 'λ lane A', ylabel: kind === 'weight' ? 'λ at 2.5 kg' : 'λ lane B',
+    yfmt: (v) => fx(v, 1), xt: nice(lo, hi).map((v) => ({ v, label: fx(v, 1) })),
+  })
+  const { s, x, y } = p
+  add(s, 'line', { x1: x(lo), y1: y(lo), x2: x(hi), y2: y(hi), style: 'stroke: var(--straight); stroke-width: 1.5' })
+  for (const q of pts) {
+    add(s, 'circle', { cx: x(q.a), cy: y(q.b), r: 4.5, style: `fill: var(--a${q.th}); stroke: var(--surface); stroke-width: 1.5` })
+    hover(add(s, 'circle', { cx: x(q.a), cy: y(q.b), r: 10, style: 'fill: transparent' }), () => kind === 'weight'
+      ? `<div class="t">R ${q.R} mm · ${q.th}° · lane ${q.lane}</div>${row('1.25 kg', `${fx(pct(q.a), 1)} %`)}${row('2.5 kg', `${fx(pct(q.b), 1)} %`)}`
+      : `<div class="t">R ${q.R} mm · ${q.th}° · ${q.W} kg</div>${row('lane A', `${fx(pct(q.a), 1)} %`)}${row('lane B', `${fx(pct(q.b), 1)} %`)}`)
+  }
+}
+
+// ------------------------------------------------------------ models
+const MODEL_STYLE = {
+  capstan: { col: 'var(--ink)', dash: '6 4', name: 'capstan' },
+  dead: { col: 'var(--r20)', dash: '', name: 'capstan, dead angle' },
+  radius: { col: 'var(--r30)', dash: '2 3', name: 'capstan + radius term' },
+  explorer: { col: 'var(--r10)', dash: '8 3 2 3', name: 'Explorer, tube held' },
+  straighten: { col: 'var(--r50)', dash: '', name: 'Explorer, straightens' },
+}
+const shown = new Set(['capstan', 'dead', 'straighten'])
+function verdict(m) {
+  const d = m.daicc
+  if (m.key === 'capstan') return '<span class="chip same">reference</span>'
+  if (m.group === 'test') {
+    if (d < -2) return `<span class="chip warn">${m.key === 'lane' ? 'lanes differ' : 'differs'}</span>`
+    return `<span class="chip same">no difference</span>`
+  }
+  if (d > 10) return '<span class="chip bad">ruled out</span>'
+  if (d > 4) return '<span class="chip warn">worse</span>'
+  if (d > 2) return '<span class="chip same">no gain</span>'
+  if (d < -2) return '<span class="chip good">better</span>'
+  return '<span class="chip same">as good</span>'
+}
+function paramText(p, key) {
+  const d = p.name.includes('(°)') ? 0 : p.name.includes('(mm)') ? 1 : 2
+  if (key === 'explorer' && p.name === 'k' && DATA.k_upper) return `k ≈ ${fx(DATA.k_guess, 2)} (0–${fx(DATA.k_upper, 2)}, best fit ${fx(p.value, 2)})`
+  return `${esc(p.name)} ${fx(p.value, d)}${p.se ? ` ± ${fx(2 * p.se, d)}` : ' (at its bound)'}`
+}
+function renderModelTable() {
+  const order = ['capstan', 'radius', 'explorer', 'straighten', 'dead', 'angle', 'weight', 'perradius', 'lane']
+  const groups = { physics: 'physics', shape: 'shape of the angle curve', test: 'does μ depend on…' }
+  let last = null
+  const body = order.map((key) => {
+    const m = model(key)
+    const head = m.group !== last ? `<tr><td class="l muted" colspan="6">${groups[m.group]}</td></tr>` : ''
+    last = m.group
+    const first = key === 'angle' ? '—' : fx(m.fixed.params[0].value)
+    return `${head}<tr class="${key === 'capstan' ? 'key' : ''}"><td class="l"><b>${esc(m.name)}</b><br><span class="muted mono">${esc(m.formula)}</span></td><td class="l">${m.free.params.map((q) => paramText(q, key)).join('<br>')}</td><td>${first}</td><td>${sx(m.daicc)}</td><td>${fx(m.free.sd, 3)}</td><td class="l">${verdict(m)}</td></tr>`
+  }).join('')
+  $('#model-table').innerHTML = `<thead><tr><th class="l">model</th><th class="l">parameters, zero line fitted (± 95 %)</th><th>μ, zero line = straight runs</th><th>ΔAICc</th><th>sd of λ</th><th class="l">verdict</th></tr></thead><tbody>${body}</tbody>`
+}
+function renderModelPick() {
+  $('#model-pick').innerHTML = Object.entries(MODEL_STYLE).map(([k, v]) => `<button type="button" data-k="${k}" aria-pressed="${shown.has(k)}">${v.name}</button>`).join('')
+  $('#model-pick').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.k
+    if (shown.has(k)) shown.delete(k); else shown.add(k)
+    b.setAttribute('aria-pressed', shown.has(k))
+    renderModelChart()
+  }))
+}
+function renderModelChart() {
+  const el = $('#model-chart')
+  const z = DATA.zero_sd
+  const p = plot(el, {
+    x: [-4, 98], y: [-0.16, 0.5], xlabel: 'wrap angle', ylabel: 'λ = ln(card / straight)', yfmt: (v) => fx(v, 1),
+    xt: [0, ...ANGLES].map((v) => ({ v, label: v ? `${v}°` : '0' })),
+  })
+  const { s, x, y } = p
+  add(s, 'rect', { x: x(-4), width: x(98) - x(-4), y: y(z), height: y(-z) - y(z), style: 'fill: var(--band)' })
+  add(s, 'line', { x1: x(-4), x2: x(98), y1: y(0), y2: y(0), style: 'stroke: var(--axis)' })
+  for (const key of Object.keys(MODEL_STYLE)) {
+    if (!shown.has(key)) continue
+    const st = MODEL_STYLE[key]
+    const curves = WEIGHTS.flatMap((W) => RADII.map((R) => DATA.curves[key][`${W}|${R}`]))
+    const avg = DATA.grid.map((_, i) => curves.reduce((a, c) => a + c[i], 0) / curves.length)
+    add(s, 'path', { d: DATA.grid.map((t, i) => `${i ? 'L' : 'M'}${x(t)},${y(avg[i])}`).join(''), style: `fill: none; stroke: ${st.col}; stroke-width: 2; stroke-dasharray: ${st.dash || 'none'}` })
+  }
+  for (const W of WEIGHTS) {
+    for (const th of ANGLES) {
+      const a = DATA.by_angle_w[`${W}|${th}`]
+      const px = x(th + (W === 1.25 ? -1.8 : 1.8))
+      add(s, 'line', { x1: px, x2: px, y1: y(a.lo), y2: y(a.hi), style: 'stroke: var(--ink2); stroke-width: 1.2; opacity: 0.6' })
+      if (W === 1.25) add(s, 'circle', { cx: px, cy: y(a.lam), r: 4.5, style: 'fill: var(--ink); stroke: var(--surface); stroke-width: 1.5' })
+      else add(s, 'rect', { x: px - 4, y: y(a.lam) - 4, width: 8, height: 8, style: 'fill: var(--surface); stroke: var(--ink); stroke-width: 1.5' })
+      hover(add(s, 'circle', { cx: px, cy: y(a.lam), r: 11, style: 'fill: transparent' }), () =>
+        `<div class="t">${th}° · ${W} kg · mean of ${a.n} lane results</div>${row('λ', fx(a.lam, 3))}${row('force lost', `${fx(a.loss, 1)} %`)}${row('range', `${fx(a.lo, 2)} … ${fx(a.hi, 2)}`)}${row('model λ (capstan)', fx(DATA.curves.capstan[`${W}|20`][DATA.grid.indexOf(th)], 3))}`)
+    }
+  }
+  $('#model-legend').innerHTML = `<span><i class="k-dot" style="background: var(--ink)"></i>measured, 1.25 kg</span><span><i class="k-open"></i>measured, 2.5 kg</span><span><i class="k-band"></i>straight-run scatter</span>` +
+    [...shown].map((k) => `<span><i class="k-line" style="border-color: ${MODEL_STYLE[k].col}; border-top-style: ${MODEL_STYLE[k].dash ? 'dashed' : 'solid'}"></i>${MODEL_STYLE[k].name}</span>`).join('')
+}
+
+// ------------------------------------------------------------ trust
+function timeChart(el) {
+  const days = DATA.span.days
+  const pos = (iso) => {
+    const d = new Date(iso)
+    return days.indexOf(iso.slice(0, 10)) * 11 + Math.min(10, Math.max(0, d.getHours() + d.getMinutes() / 60 - 8))
+  }
+  const pts = DATA.points.filter((p) => p.kind !== 'repeat' && p.lam !== null)
+  const p = plot(el, {
+    x: [-0.5, days.length * 11 - 0.5], y: [-0.25, 0.62], ylabel: 'λ', yfmt: (v) => fx(v, 1), xt: [], xlabel: 'runs in the order made, 08:00–18:00 per day',
+  })
+  const { s, x, y } = p
+  days.forEach((d, i) => {
+    add(s, 'rect', { x: x(i * 11 - 0.4), width: x(i * 11 + 10.4) - x(i * 11 - 0.4), y: y(0.62), height: y(-0.25) - y(0.62), style: 'fill: var(--wash)' })
+    add(s, 'text', { x: x(i * 11 + 5), y: y(0.62) + 14, 'text-anchor': 'middle' }, day(d))
+  })
+  add(s, 'line', { x1: x(-0.5), x2: x(days.length * 11 - 0.5), y1: y(0), y2: y(0), style: 'stroke: var(--axis)' })
+  for (const q of pts) {
+    const col = q.th === 0 ? 'var(--straight)' : `var(--a${q.th})`
+    const cx = x(pos(q.started) + (q.lane === 'A' ? -0.12 : 0.12))
+    const cy = y(q.lam)
+    if (q.W === 2.5) add(s, 'circle', { cx, cy, r: 4, style: `fill: ${col}; stroke: var(--surface); stroke-width: 1` })
+    else add(s, 'path', { d: `M${cx},${cy - 5}L${cx + 4.5},${cy + 3.5}L${cx - 4.5},${cy + 3.5}Z`, style: `fill: ${col}; stroke: var(--surface); stroke-width: 1` })
+    hover(add(s, 'circle', { cx, cy, r: 9, style: 'fill: transparent' }), () =>
+      `<div class="t">${day(q.started)} ${time(q.started)} · ${esc(q.label)} · ${q.W} kg · lane ${q.lane}</div>${row('λ', fx(q.lam, 3))}${row('lift current', `${fx(q.I, 1)} mA`)}${row('motor at start', `${q.t0 ?? '—'} °C`)}`)
+  }
+  $('#time-legend').innerHTML = `<span><i class="k-dot" style="background: var(--straight)"></i>straight</span>${ANGLES.map((th) => `<span><i class="k-dot" style="background: var(--a${th})"></i>${th}°</span>`).join('')}<span><i class="k-tri"></i>1.25 kg</span><span><i class="k-dot" style="background: var(--ink2)"></i>2.5 kg</span>`
+}
+function riseChart(el) {
+  const all = DATA.traces.flatMap((t) => t.v)
+  const p = plot(el, {
+    x: [0, 61], y: [Math.min(-2, ...all) - 1, Math.max(...all) + 2], ylabel: 'lift current vs cycles 1–10 (%)', xlabel: 'cycle',
+  })
+  const { s, x, y } = p
+  const [w0, w1] = DATA.settings.win
+  add(s, 'rect', { x: x(w0), width: x(w1) - x(w0), y: p.m.t, height: p.h - p.m.b - p.m.t, style: 'fill: var(--accent-wash)' })
+  add(s, 'text', { x: x((w0 + w1) / 2), y: p.m.t + 12, 'text-anchor': 'middle' }, 'read')
+  add(s, 'line', { x1: x(0), x2: x(61), y1: y(0), y2: y(0), style: 'stroke: var(--axis)' })
+  for (const t of [...DATA.traces].sort((a, b) => b.th - a.th)) {
+    const col = t.th === 0 ? 'var(--straight)' : 'var(--a90)'
+    const path = add(s, 'path', { d: t.c.map((c, i) => `${i ? 'L' : 'M'}${x(c)},${y(t.v[i])}`).join(''), style: `fill: none; stroke: ${col}; stroke-width: ${t.th === 0 ? 2.5 : 1.5}; opacity: 0.9` })
+    const hit = add(s, 'path', { d: path.getAttribute('d'), style: 'fill: none; stroke: transparent; stroke-width: 10' })
+    hover(hit, () => `<div class="t">${esc(t.label)} · lane ${t.lane} · 2.5 kg</div>${row(`cycle ${t.c[t.c.length - 1]}`, `${sx(t.v[t.v.length - 1])} %`)}`)
+  }
+  $('#rise-legend').innerHTML = `<span><i class="k-line" style="border-color: var(--a90)"></i>90° cards</span><span><i class="k-line" style="border-color: var(--straight)"></i>straight run</span><span>5-cycle running mean; dips are cooling rests</span>`
+}
+function renderTrustTables() {
+  const z = Object.entries(DATA.zero).sort(([a], [b]) => a.localeCompare(b))
+  $('#zero-table').innerHTML = `<thead><tr><th class="l">lane · weight</th><th class="l">run</th><th>lift current</th><th>against the mean</th></tr></thead><tbody>${
+    z.flatMap(([k, v]) => v.runs.map((r, i) => `<tr><td class="l">${i ? '' : `lane ${k.replace('|', ' · ')} kg`}</td><td class="l">${day(r.started)} ${time(r.started)}</td><td>${fx(r.I, 1)} mA</td><td>${v.n > 1 ? `${sx(100 * (Math.exp(r.lam) - 1), 0)} %` : 'only run'}</td></tr>`)).join('')}</tbody>`
+  const c = DATA.calib
+  $('#calib-table').innerHTML = `<thead><tr><th class="l">lane</th><th>no-load</th><th>1.25 kg</th><th>2.5 kg</th><th>ratio above no-load</th><th>hold ratio</th></tr></thead><tbody>${
+    Object.entries(c).map(([k, v]) => `<tr><td class="l">${k}</td><td>${fx(v.drag, 1)} mA</td><td>${fx(v['1.25']?.I, 1)} mA</td><td>${fx(v['2.5']?.I, 1)} mA</td><td>${fx(v.ratio, 2)}×</td><td>${fx(v.ratio_top, 2)}×</td></tr>`).join('')}</tbody>` +
+    `<caption class="muted" style="caption-side: bottom; text-align: left; padding-top: 6px">Twice the weight should give twice the current above no-load. The lift current grows ${fx(Math.min(...Object.values(c).map((v) => v.ratio)), 1)}–${fx(Math.max(...Object.values(c).map((v) => v.ratio)), 1)}×.</caption>`
+}
+
+// ------------------------------------------------------------ choices, method, data
+function renderSens() {
+  $('#sens-table').innerHTML = `<thead><tr><th class="l">reading</th><th>μ, zero line = straight runs</th><th>μ, zero line fitted</th></tr></thead><tbody>${
+    DATA.sens.map((r, i) => `<tr class="${i === 0 ? 'key' : ''}"><td class="l">${esc(r.label)}</td><td>${fx(r.fixed)}${r.fixed_se ? ` ± ${fx(2 * r.fixed_se)}` : ''}</td><td>${fx(r.free)}${r.free_se ? ` ± ${fx(2 * r.free_se)}` : ''}</td></tr>`).join('')}</tbody>`
+}
+function csv() {
+  const head = ['run', 'started', 'lane', 'kind', 'card', 'radius_mm', 'angle_deg', 'mass_kg', 'lift_ma', 'lambda', 'force_lost_pct', 'rise_pct_per_10', 'cycles']
+  const lines = DATA.points.map((p) => [p.id, p.started, p.lane, p.kind, p.label, p.R || '', p.th, p.W, fx(p.I, 2), p.lam === null ? '' : p.lam.toFixed(4), p.lam === null ? '' : pct(p.lam).toFixed(2), p.rise === null ? '' : p.rise.toFixed(2), p.n].join(','))
+  return [head.join(','), ...lines].join('\n')
+}
+function renderData() {
+  const s = DATA.settings
+  $('#method').innerHTML = `<p>Lift current over cycles ${s.win[0]}–${s.win[1]} minus the no-load current; λ = ln(card / straight); force lost = 1 − e<sup>−λ</sup>.</p><p class="muted">Data: <code>${esc(DATA.campaign.folder)}/runs</code> · rebuild with <code>scripts/bend_summary.py</code></p>`
+  $('#points-table').innerHTML = `<thead><tr><th class="l">run</th><th class="l">card</th><th>weight</th><th class="l">lane</th><th class="l">kind</th><th>lift current</th><th>λ</th><th>force lost</th><th>rise /10 cyc</th><th>cycles</th></tr></thead><tbody>${
+    DATA.points.map((p) => `<tr><td class="l mono">${p.id.slice(5)}</td><td class="l">${esc(p.label)}</td><td>${p.W} kg</td><td class="l">${p.lane}</td><td class="l">${p.kind}</td><td>${fx(p.I, 1)} mA</td><td>${fx(p.lam, 3)}</td><td>${p.lam === null ? '—' : `${fx(pct(p.lam), 1)} %`}</td><td>${p.rise === null ? '—' : `${sx(p.rise)} %`}</td><td>${p.n}</td></tr>`).join('')}</tbody>`
+  $('#excluded-summary').textContent = `${DATA.excluded.length} runs or lanes left out, and why`
+  $('#excluded-table').innerHTML = `<thead><tr><th class="l">run</th><th class="l">card</th><th>weight</th><th class="l">lanes</th><th class="l">why</th></tr></thead><tbody>${
+    DATA.excluded.map((e) => `<tr><td class="l mono">${e.id.slice(5)}</td><td class="l">${esc(e.label)}</td><td>${e.W} kg</td><td class="l">${e.lanes}</td><td class="l">${esc(e.why)}</td></tr>`).join('')}</tbody>`
+  $('#copy-csv').addEventListener('click', () => {
+    const text = csv()
+    const done = (msg) => { $('#copy-state').textContent = msg }
+    try {
+      navigator.clipboard.writeText(text).then(() => done(`Copied ${DATA.points.length} rows.`), () => fallback())
+    } catch (e) { fallback() }
+    function fallback() {
+      const t = document.createElement('textarea')
+      t.value = text
+      t.style.cssText = 'position: fixed; opacity: 0'
+      document.body.appendChild(t)
+      t.select()
+      try { document.execCommand('copy'); done(`Copied ${DATA.points.length} rows.`) } catch (e) { done('Select the table and copy it instead.') }
+      t.remove()
+    }
+  })
+  $('#footer').textContent = `Campaign ${DATA.campaign.id} · ${DATA.counts.cards} card results, ${DATA.counts.straights} straight-run results, ${DATA.counts.repeats} repeats · generated ${DATA.generated.replace('T', ' ')}`
+}
+
+// ------------------------------------------------------------ text blocks
+function renderText() {
+  const T = DATA.texts
+  const f = T.findings
+  $('#findings').innerHTML = shortFindings().map((t) => `<li>${t}</li>`).join('')
+  $('#model-text').innerHTML = `<p class="muted">Curves averaged over radii and weights.</p>`
+  $('#limits').innerHTML = shortLimits().map((t) => `<li>${t}</li>`).join('')
+  $('#steps').innerHTML = shortSteps().map((t) => `<li>${t}</li>`).join('')
+  $('#pair-legend').innerHTML = ANGLES.map((th) => `<span><i class="k-dot" style="background: var(--a${th})"></i>${th}° card</span>`).join('') + '<span><i class="k-line" style="border-color: var(--straight)"></i>equal share</span>'
+}
+
+// ------------------------------------------------------------ setup sketch
+let setupTh = 60
+function setupChart(el) {
+  el.replaceChildren()
+  const w = 590, h = 285
+  const s = add(el, 'svg', { viewBox: `20 18 ${w} ${h}`, width: w, height: h, role: 'img', 'aria-label': 'test setup, top and side view' })
+  const tube = (d) => { add(s, 'path', { d, style: 'fill: none; stroke: var(--axis); stroke-width: 8' }); add(s, 'path', { d, style: 'fill: none; stroke: var(--ink); stroke-width: 1.4' }) }
+  const label = (x, y, t, o = {}) => t.split('\n').forEach((line, i) => add(s, 'text', { x, y: y + i * 13, 'text-anchor': o.anchor || 'start', class: o.strong ? 'strong' : '' }, line))
+  // Top view: spool at the bottom, tendon running up; the far half turns left by θ about the card.
+  const X = 230, Y = 250, bendY = 150, Rd = 40
+  const th = (setupTh * Math.PI) / 180
+  add(s, 'circle', { cx: X + 12, cy: Y, r: 12, style: 'fill: var(--surface); stroke: var(--ink); stroke-width: 1.5' })
+  add(s, 'line', { x1: X, y1: Y, x2: X, y2: Y - 26, style: 'stroke: var(--ink); stroke-width: 1.4' })
+  label(X + 32, Y - 2, 'XC430, 10.5 mm spool\nlift current measured')
+  const cx = X - Rd
+  const ex = cx + Rd * Math.cos(th), ey = bendY - Rd * Math.sin(th)
+  const dx = -Math.sin(th), dy = -Math.cos(th)
+  add(s, 'line', { x1: X, y1: bendY, x2: X, y2: 40, style: 'stroke: var(--straight); stroke-width: 1.2; stroke-dasharray: 5 4' })
+  if (setupTh > 0) {
+    add(s, 'path', { d: `M${X},${bendY} A${Rd},${Rd} 0 0 0 ${ex},${ey}`, style: 'fill: none; stroke: var(--accent-wash); stroke-width: 22' })
+    tube(`M${X},${Y - 26} L${X},${bendY} A${Rd},${Rd} 0 0 0 ${ex},${ey} l${dx * 45},${dy * 45}`)
+    const mx = cx + Rd * Math.cos(th / 2), my = bendY - Rd * Math.sin(th / 2)
+    add(s, 'line', { x1: cx, y1: bendY, x2: mx, y2: my, style: 'stroke: var(--ink2); stroke-width: 1' })
+    label((cx + mx) / 2 - 12, (bendY + my) / 2 + 4, 'R', { strong: true })
+    const a0 = -Math.PI / 2, r0 = 40
+    add(s, 'path', { d: `M${X},${bendY - r0} A${r0},${r0} 0 0 0 ${X - r0 * Math.sin(th)},${bendY - r0 * Math.cos(th)}`, style: 'fill: none; stroke: var(--r10); stroke-width: 1.5' })
+    label(X - 24 * Math.sin(th / 2), bendY - 24 * Math.cos(th / 2) + 4, 'θ', { anchor: 'middle', strong: true })
+    label(cx - 8, bendY + 22, `card: R ${10}–50 mm,\nθ = ${setupTh}° here`, { anchor: 'end' })
+  } else {
+    tube(`M${X},${Y - 26} L${X},${60}`)
+    label(X - 14, bendY + 22, 'straight run:\nno card, θ = 0', { anchor: 'end' })
+  }
+  const fx2 = setupTh > 0 ? ex + dx * 45 : X, fy2 = setupTh > 0 ? ey + dy * 45 : 60
+  const rx = fx2 + (setupTh > 0 ? dx : 0) * 14, ry = fy2 + (setupTh > 0 ? dy : -1) * 14
+  add(s, 'line', { x1: fx2, y1: fy2, x2: rx, y2: ry, style: 'stroke: var(--ink); stroke-width: 1.4' })
+  add(s, 'circle', { cx: rx, cy: ry, r: 7, style: 'fill: var(--surface); stroke: var(--ink); stroke-width: 1.5' })
+  label(rx, ry - 30, 'roller, weight\nhangs below', { anchor: 'middle' })
+  label(X + 10, 200, 'Bowden tube, PTFE liner')
+  label(40, 296, 'top view')
+  // Side view: tube flat, tendon over the roller, weight hanging.
+  const S0 = 410
+  add(s, 'circle', { cx: S0, cy: 120, r: 11, style: 'fill: var(--surface); stroke: var(--ink); stroke-width: 1.5' })
+  add(s, 'line', { x1: S0, y1: 109, x2: S0 + 120, y2: 109, style: 'stroke: var(--axis); stroke-width: 8' })
+  add(s, 'line', { x1: S0, y1: 109, x2: S0 + 140, y2: 109, style: 'stroke: var(--ink); stroke-width: 1.4' })
+  add(s, 'circle', { cx: S0 + 140, cy: 120, r: 11, style: 'fill: var(--surface); stroke: var(--ink); stroke-width: 1.5' })
+  add(s, 'line', { x1: S0 + 151, y1: 120, x2: S0 + 151, y2: 190, style: 'stroke: var(--ink); stroke-width: 1.4' })
+  add(s, 'rect', { x: S0 + 137, y: 190, width: 28, height: 30, rx: 3, style: 'fill: var(--r10)' })
+  add(s, 'text', { x: S0 + 151, y: 210, 'text-anchor': 'middle', style: 'fill: #fff; font-weight: 600' }, 'W')
+  label(S0 + 128, 210, '1.25 or\n2.5 kg', { anchor: 'end' })
+  label(S0, 150, 'motor', { anchor: 'middle' })
+  label(S0 + 70, 94, 'tube; the bend lies flat', { anchor: 'middle' })
+  label(S0 + 166, 116, 'roller')
+  label(S0, 296, 'side view')
+}
+function renderSetupText() {
+  const s = DATA.settings
+  $('#setup-text').innerHTML = `<p>An XC430 lifts a weight through the tube, bent around a printed card (R, θ). Friction = extra lift current against the straight run of the same lane and weight.</p><p class="muted">${s.speed}°/s, 100 cycles per run, both lanes on the same card.</p>`
+  $('#setup-pick').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    setupTh = Number(b.dataset.th)
+    $('#setup-pick').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b))
+    setupChart($('#setup-chart'))
+  }))
+}
+
+// ------------------------------------------------------------ extrapolation
+let lossUnit = 'rel'
+// A friction force at a load, as the share of the motor's pull it takes: dN / (load + dN). At no load, the value at the next load.
+function extrapVals(vals) {
+  if (!vals || lossUnit === 'abs') return vals
+  const L = DATA.extrap.loads
+  const r = vals.map((v, i) => (L[i] > 0 ? (100 * v) / (L[i] + v) : null))
+  return r.map((v, i) => v ?? r[i + 1])
+}
+function renderExtrapTable() {
+  const E = DATA.extrap
+  const i = E.loads.length - 1
+  const rel = lossUnit === 'rel'
+  const unit = rel ? '%' : 'N'
+  const n = (v) => (v ? extrapVals(v)[i].toFixed(0) : '—')
+  const at = (v) => (v ? `${n(v)} ${unit}` : '—')
+  const linear = (r) => (rel ? `${pct(r.lam).toFixed(0)} %` : `${(E.loads[i] * (Math.exp(r.lam) - 1)).toFixed(0)} N`)
+  $('#extrap-table').innerHTML = `<thead><tr><th class="l" style="white-space: nowrap">at ${E.loads[i]} N (${lossUnit === 'rel' ? '%' : 'N'})</th><th>model, R 10 / 50</th><th>range the data allow, R 10</th><th>range, R 50</th><th>linear extrapolation</th><th>dead-angle fit</th><th>if current overstates force</th></tr></thead><tbody>${
+    ANGLES.map((th) => { const r = E.angles[`${th}`]; return `<tr${th === 90 ? ' class="key"' : ''}><td class="l">${th}°</td><td>${n(r.guess)} / ${at(r.guess50)}</td><td>${n(r.band_lo)}–${at(r.band_hi)}</td><td>${n(r.band_lo)}–${at(r.band_hi50)}</td><td>${linear(r)}</td><td>${at(r.dead)}</td><td>${at(r.low)}</td></tr>` }).join('')}</tbody>`
+  const X = DATA.settings.explorer
+  const sym = [
+    ['λ', 'friction exponent, ln(motor-side / load-side force)'],
+    ['θ', 'wrap angle, rad'],
+    ['μ', 'local friction coefficient'],
+    ['μ₀', `base friction coefficient — fitted ${fx(E.mu0_guess, 3)} at the guessed k (${fx(E.mu0, 3)} ± ${fx(2 * E.mu0_se, 3)} at k = 0)`],
+    ['k', `pressure coefficient — educated guess ${fx(E.k_guess, 2)}; the data allow 0 to ${fx(E.k, 2)} (95 %)`],
+    ['p', 'contact pressure, MPa'],
+    ['σ', `reference pressure — ${X.sigma} MPa, fixed`],
+    ['F', 'tendon tension, N — the motor side going in; the load is what is left at the far end'],
+    ['R', 'bend radius, mm'],
+    ['d', `tendon diameter — ${X.d} mm, fixed`],
+    ['12', 'saturation limit of (p/σ)², fixed'],
+  ]
+  $('#extrap-text').innerHTML = ''
+  $('#model-eq').innerHTML = `<h3>General form</h3>` +
+    `<div class="math">${modelMath(false)}</div>` +
+    `<h3>Fitted to this campaign</h3>` +
+    `<div class="math fitted">${modelMath(true)}</div>` +
+    `<dl class="sym">${sym.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`
+  $('#model-notes').innerHTML = `<p>μ₀ is fitted to all runs; σ, d and the cap are fixed inputs. The model overpredicts 30° (${fx(pct(lamE(E.mu0_guess, E.k_guess, 20, 30, 24.53)), 0)} % against ${fx(pct(E.angles['30'].lam), 0)} % measured).</p>`
+}
+
+// ------------------------------------------------------------ model against angle and radius
+// The Friction Explorer, tube held: λ for a card at a load, integrated in 80 steps along the bend.
+// F is the load at the far end; the bend is integrated back up to the motor, whose tension is the model's force going in.
+function lamE(mu0, k, R, th, F) {
+  const X = DATA.settings.explorer
+  const n = 80
+  const dth = (th * Math.PI) / 180 / n
+  let ff = F
+  let lam = 0
+  for (let i = 0; i < n; i++) {
+    const q = ff / (R * X.d) / X.sigma
+    const mu = mu0 * (1 + k * Math.min(12, q * q))
+    ff *= Math.exp(mu * dth)
+    lam += mu * dth
+  }
+  return lam
+}
+// End labels at the right of a chart, pushed apart so they never overlap.
+function endLabels(s, xr, labels, bottom = Infinity) {
+  labels.sort((a, b) => a.y - b.y)
+  for (let i = 1; i < labels.length; i++) labels[i].y = Math.max(labels[i].y, labels[i - 1].y + 13)
+  const n = labels.length - 1
+  if (n >= 0 && labels[n].y > bottom) {
+    labels[n].y = bottom
+    for (let i = n - 1; i >= 0; i--) labels[i].y = Math.min(labels[i].y, labels[i + 1].y - 13)
+  }
+  for (const l of labels) add(s, 'text', { x: xr, y: l.y + 4, ...(l.strong ? { class: 'strong' } : {}) }, l.text)
+}
+const R_MIN = 2
+// The model's equations as MathML: symbols, or with the fitted values put in.
+function modelMath(fitted) {
+  const E = DATA.extrap
+  const X = DATA.settings.explorer
+  const num = (v) => `<mn>${v}</mn>`
+  const unit = (v, u) => `<mrow><mn>${v}</mn><mspace width="0.2em"></mspace><mtext>${u}</mtext></mrow>`
+  const mu0 = fitted ? num(fx(E.mu0_guess, 3)) : '<msub><mi>μ</mi><mn>0</mn></msub>'
+  const k = fitted ? num(fx(E.k_guess, 2)) : '<mi>k</mi>'
+  const sigma = fitted ? unit(X.sigma, 'MPa') : '<mi>σ</mi>'
+  const d = fitted ? unit(X.d, 'mm') : '<mi>d</mi>'
+  const m = (body) => `<math displaystyle="true">${body}</math>`
+  return [
+    m(`<mi>μ</mi><mo>=</mo>${mu0}<mspace width="0.15em"></mspace><mrow><mo>[</mo><mn>1</mn><mo>+</mo>${k}<mo>·</mo><mi>min</mi><mo>&#x2061;</mo><mrow><mo>(</mo><mn>12</mn><mo separator="true">,</mo><msup><mrow><mo>(</mo><mfrac><mi>p</mi>${sigma}</mfrac><mo>)</mo></mrow><mn>2</mn></msup><mo>)</mo></mrow><mo>]</mo></mrow>`),
+    m(`<mi>p</mi><mo>=</mo><mfrac><mi>F</mi><mrow><mi>R</mi><mo>·</mo>${d}</mrow></mfrac>`),
+    m(`<mi>λ</mi><mo>=</mo><msubsup><mo>∫</mo><mn>0</mn><mi>θ</mi></msubsup><mi>μ</mi><mspace width="0.17em"></mspace><mi mathvariant="normal">d</mi><msup><mi>θ</mi><mo>′</mo></msup>`),
+    m(`<mtext>force lost</mtext><mo>=</mo><mn>1</mn><mo>−</mo><msup><mi>e</mi><mrow><mo>−</mo><mi>λ</mi></mrow></msup>`),
+  ].map((x) => `<div>${x}</div>`).join('')
+}
+
+// ------------------------------------------------------------ measured and extrapolated: the six charts
+const G = 9.81
+const W_EXT = [2.5, 5, 10]
+const wcol = (W) => `var(--w${String(W).replace('.', '')})`
+// A loss as shown: share of the motor force (%) or the friction force on top of the load (N).
+const lossOf = (lam, F) => (lossUnit === 'rel' ? pct(lam) : F * (Math.exp(lam) - 1))
+const unitText = () => (lossUnit === 'rel' ? '%' : 'N')
+const yLabel = () => (lossUnit === 'rel' ? 'motor force lost to friction (%)' : 'friction force in the bend (N)')
+const meanOf = (xs) => { const v = xs.filter((x) => x !== null && x !== undefined); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null }
+// λ of the measured cards, pooled over what is left free.
+const lamM = (sel) => meanOf(DATA.cells.filter(sel).map((c) => c.lam))
+// The model, its band (k from 0 to its bound, μ₀ ± 95 %), as λ.
+const MOD = {
+  lam: (R, th, F) => lamE(DATA.extrap.mu0_guess, DATA.extrap.k_guess, R, th, F),
+  lo: (R, th, F) => lamE(Math.max(0, DATA.extrap.mu0 - 2 * DATA.extrap.mu0_se), 0, R, th, F),
+  hi: (R, th, F) => Math.max(lamE(DATA.extrap.mu0 + 2 * DATA.extrap.mu0_se, 0, R, th, F), DATA.extrap.k ? lamE(DATA.extrap.mu0_high, DATA.extrap.k, R, th, F) : 0),
+}
+const upTo = (v, step) => Math.ceil((v * 1.08) / step) * step
+function series(s, x, y, pts, col, width = 2.2, dash) {
+  add(s, 'path', { d: pts.map(([a, b], i) => `${i ? 'L' : 'M'}${x(a)},${y(b)}`).join(''), style: `fill: none; stroke: ${col}; stroke-width: ${width}${dash ? `; stroke-dasharray: ${dash}` : ''}` })
+}
+// The model pooled the way the measured points are: λ averaged over the radii and weights given.
+const lamPool = (th, Ws, Rs, R0) => meanOf(Ws.flatMap((W) => Rs.map((R) => MOD.lam(R0 ?? R, th, W * G))))
+const MDASH = "5 4"
+function bandPath(s, x, y, xs, lo, hi, col) {
+  add(s, 'path', { d: xs.map((a, i) => `${i ? 'L' : 'M'}${x(a)},${y(hi[i])}`).join('') + xs.slice().reverse().map((a, i) => `L${x(a)},${y(lo[xs.length - 1 - i])}`).join('') + 'Z', style: `fill: ${col}; opacity: 0.13` })
+  add(s, 'path', { d: xs.map((a, i) => `${i ? 'L' : 'M'}${x(a)},${y(hi[i])}`).join(''), style: `fill: none; stroke: ${col}; stroke-width: 1; opacity: 0.6` })
+}
+// Standard error of a pooled λ: the scatter of the lane results that go into it, plus the straight-run zero lines
+// they were measured against (each the mean of its straight runs, sd zero_sd).
+function lamErr(sel) {
+  const xs = DATA.cells.filter(sel).flatMap((c) => Object.entries(c.lanes).map(([k, l]) => ({ lam: l.lam, g: `${k}|${c.W}` }))).filter((q) => Number.isFinite(q.lam))
+  const n = xs.length
+  if (n < 2) return null
+  const m = xs.reduce((a, q) => a + q.lam, 0) / n
+  const sd = Math.sqrt(xs.reduce((a, q) => a + (q.lam - m) ** 2, 0) / (n - 1))
+  const counts = {}
+  for (const q of xs) counts[q.g] = (counts[q.g] ?? 0) + 1
+  const zeroVar = Object.entries(counts).reduce((a, [g, k]) => a + (k / n) ** 2 * DATA.zero_sd ** 2 / (DATA.zero[g]?.n ?? 1), 0)
+  return Math.sqrt(sd * sd / n + zeroVar)
+}
+let showErr = true
+// Error bar of ± 2 standard errors (about 95 %) on a pooled point, in the unit shown; returns the range for the tooltip.
+// Top of the error bar, so a chart's y range can hold it; −∞ when bars are hidden.
+function errTop(sel, F) {
+  const lam = lamM(sel)
+  const e = lamErr(sel)
+  return showErr && e !== null && lam !== null ? lossOf(lam + 2 * e, F) : -Infinity
+}
+function errBar(s, x, y, a, sel, F, col, floor = 0) {
+  const lam = lamM(sel)
+  const e = lamErr(sel)
+  if (e === null || lam === null) return null
+  const lo = lossOf(lam - 2 * e, F)
+  const hi = lossOf(lam + 2 * e, F)
+  const range = row('± 2 SE (≈ 95 %)', `${fx(lo, 1)}–${fx(hi, 1)} ${unitText()}`)
+  if (!showErr) return range
+  const bot = Math.max(lo, floor)
+  add(s, 'line', { x1: x(a), x2: x(a), y1: y(bot), y2: y(hi), style: `stroke: ${col}; stroke-width: 1.3` })
+  for (const v of lo < floor ? [hi] : [lo, hi]) add(s, 'line', { x1: x(a) - 3.5, x2: x(a) + 3.5, y1: y(v), y2: y(v), style: `stroke: ${col}; stroke-width: 1.3` })
+  return range
+}
+function dot(s, x, y, a, b, col, tip, hollow) {
+  add(s, 'circle', { cx: x(a), cy: y(b), r: hollow ? 3 : 4.5, style: hollow ? `fill: var(--surface); stroke: ${col}; stroke-width: 1.3; opacity: 0.8` : `fill: ${col}; stroke: var(--surface); stroke-width: 2` })
+  if (tip) hover(add(s, 'circle', { cx: x(a), cy: y(b), r: 10, style: 'fill: transparent' }), tip)
+}
+const tested = (s, x, y, x0, x1, top) => {
+  add(s, 'rect', { x: x(x0), width: x(x1) - x(x0), y: y(top), height: y(0) - y(top), style: 'fill: var(--accent-wash)' })
+  add(s, 'text', { x: (x(x0) + x(x1)) / 2, y: y(top) + 13, 'text-anchor': 'middle' }, 'tested')
+}
+const small = (o) => plot(o.el, { ...o, m: { r: 62, ...(o.m || {}) }, h: o.h ?? (PRINT ? printH : Math.round(Math.min(300, Math.max(230, widthOf(o.el) * 0.78)))) })
+
+// Measured, against wrap angle: one line per weight, radii pooled.
+function mAngle(el) {
+  const pts = WEIGHTS.map((W) => [W, [[0, 0], ...ANGLES.map((th) => [th, lossOf(lamM((c) => c.W === W && c.th === th), W * G)])]])
+  const cards = DATA.cells.map((c) => [c, lossOf(c.lam, c.W * G)])
+  const top = upTo(Math.max(...cards.map(([, v]) => v), ...WEIGHTS.flatMap((W) => ANGLES.map((th) => errTop((c) => c.W === W && c.th === th, W * G)))), 5)
+  const lo = Math.min(0, ...cards.map(([, v]) => v))
+  const mth = Array.from({ length: 46 }, (_, i) => 2 * i)
+  const mod = WEIGHTS.map((W) => [W, mth.map((th) => [th, lossOf(lamPool(th, [W], RADII), W * G)])])
+  const p = small({ el, title: 'against wrap angle', x: [-5, 95], y: [lo, top], xlabel: 'wrap angle', ylabel: yLabel(), xt: [{ v: 0, label: 'straight' }, ...ANGLES.map((th) => ({ v: th, label: `${th}°` }))] })
+  const { s, x, y } = p
+  if (lossUnit === 'rel') {
+    const z = 100 * DATA.zero_sd
+    const zl = Math.max(lo, -z)
+    add(s, 'rect', { x: x(-5), width: x(95) - x(-5), y: y(z), height: y(zl) - y(z), style: 'fill: var(--band)' })
+    add(s, 'text', { x: x(93), y: y(zl) - 4, 'text-anchor': 'end' }, `straight runs ±${z.toFixed(0)} %`)
+  }
+  for (const [W, ps] of mod) series(s, x, y, ps, wcol(W), 1.4, MDASH)
+  for (const [c, v] of cards) dot(s, x, y, c.th + (c.W === 1.25 ? -2 : 2), v, wcol(c.W), () => cardTip(c), true)
+  const labels = []
+  for (const [W, ps] of pts) {
+    series(s, x, y, ps, wcol(W))
+    for (const [th, v] of ps.slice(1)) { const er = errBar(s, x, y, th, (c) => c.W === W && c.th === th, W * G, wcol(W), lo); dot(s, x, y, th, v, wcol(W), () => `<div class="t">${th}° · ${W} kg · radii and lanes pooled</div>${row('measured', `${fx(v, 1)} ${unitText()}`)}${er ?? ''}${row('model', `${fx(lossOf(lamPool(th, [W], RADII), W * G), 1)} ${unitText()}`)}`) }
+    labels.push({ y: y(ps[ps.length - 1][1]), text: `${W} kg`, strong: true })
+  }
+  endLabels(s, x(95) + 4, labels, y(0) - 6)
+}
+// Measured, against radius: one line per wrap angle, weights pooled (N at the 2.5 kg load).
+function mRadius(el) {
+  const pts = ANGLES.map((th) => [th, RADII.map((R) => [R, lossOf(lamM((c) => c.R === R && c.th === th), 2.5 * G)])])
+  const mR = Array.from({ length: 41 }, (_, i) => 10 + i)
+  const mod = ANGLES.map((th) => [th, mR.map((R) => [R, lossOf(lamPool(th, WEIGHTS, [R]), 2.5 * G)])])
+  const top = upTo(Math.max(...pts.flatMap(([, ps]) => ps.map(([, v]) => v)), ...mod.flatMap(([, ps]) => ps.map(([, v]) => v)), ...ANGLES.flatMap((th) => RADII.map((R) => errTop((c) => c.R === R && c.th === th, 2.5 * G)))), 5)
+  const p = small({ el, title: 'against bend radius', x: [5, 55], y: [0, top], xlabel: 'bend radius (mm)', ylabel: yLabel(), xt: RADII.map((R) => ({ v: R, label: `${R}` })) })
+  const { s, x, y } = p
+  const labels = []
+  for (const [th, ps] of mod) series(s, x, y, ps, `var(--a${th})`, 1.4, MDASH)
+  for (const [th, ps] of pts) {
+    series(s, x, y, ps, `var(--a${th})`)
+    for (const [R, v] of ps) { const er = errBar(s, x, y, R, (c) => c.R === R && c.th === th, 2.5 * G, `var(--a${th})`); dot(s, x, y, R, v, `var(--a${th})`, () => `<div class="t">R ${R} mm · ${th}° · weights and lanes pooled</div>${row('measured', `${fx(v, 1)} ${unitText()}`)}${er ?? ''}${row('model', `${fx(lossOf(lamPool(th, WEIGHTS, [R]), 2.5 * G), 1)} ${unitText()}`)}${WEIGHTS.map((W) => { const c = cell(W, R, th); return c ? row(`${W} kg`, `${fx(lossOf(c.lam, lossUnit === 'rel' ? 0 : c.W * G), 1)} ${unitText()}`) : '' }).join('')}`) }
+    labels.push({ y: y(ps[ps.length - 1][1]), text: `${th}°`, strong: true })
+  }
+  endLabels(s, x(55) + 4, labels, y(0) - 6)
+}
+// Measured, against weight: one line per wrap angle, radii pooled.
+function mWeight(el) {
+  const pts = ANGLES.map((th) => [th, WEIGHTS.map((W) => [W, lossOf(lamM((c) => c.W === W && c.th === th), W * G)])])
+  const mW = Array.from({ length: 28 }, (_, i) => 0.25 + i / 10)
+  const mod = ANGLES.map((th) => [th, mW.map((W) => [W, lossOf(lamPool(th, [W], RADII), W * G)])])
+  const top = upTo(Math.max(...pts.flatMap(([, ps]) => ps.map(([, v]) => v)), ...mod.flatMap(([, ps]) => ps.map(([, v]) => v)), ...ANGLES.flatMap((th) => WEIGHTS.map((W) => errTop((c) => c.W === W && c.th === th, W * G)))), 5)
+  const p = small({ el, title: 'against weight', x: [0, 3], y: [0, top], xlabel: 'weight (kg)', ylabel: yLabel(), xt: [0, ...WEIGHTS].map((W) => ({ v: W, label: `${W}` })) })
+  const { s, x, y } = p
+  const labels = []
+  for (const [th, ps] of mod) series(s, x, y, ps, `var(--a${th})`, 1.4, MDASH)
+  for (const [th, ps] of pts) {
+    series(s, x, y, ps, `var(--a${th})`)
+    for (const [W, v] of ps) { const er = errBar(s, x, y, W, (c) => c.W === W && c.th === th, W * G, `var(--a${th})`); dot(s, x, y, W, v, `var(--a${th})`, () => `<div class="t">${th}° · ${W} kg · radii and lanes pooled</div>${row('measured', `${fx(v, 1)} ${unitText()}`)}${er ?? ''}${row('model', `${fx(lossOf(lamPool(th, [W], RADII), W * G), 1)} ${unitText()}`)}`) }
+    labels.push({ y: y(ps[ps.length - 1][1]), text: `${th}°`, strong: true })
+  }
+  endLabels(s, x(3) + 4, labels, y(0) - 6)
+}
+
+// Extrapolated, against wrap angle: one line per weight, R 10 mm; band for 10 kg.
+function eAngle(el) {
+  const ths = Array.from({ length: 46 }, (_, i) => 2 * i)
+  const at = (f, W) => ths.map((th) => lossOf(f(10, th, W * G), W * G))
+  const top = upTo(Math.max(...at(MOD.hi, 10)), lossUnit === 'rel' ? 10 : 20)
+  const p = small({ el, title: 'against wrap angle · R 10 mm', x: [0, 95], y: [0, top], xlabel: 'wrap angle', ylabel: yLabel(), xt: [0, 30, 60, 90].map((v) => ({ v, label: `${v}°` })) })
+  const { s, x, y } = p
+  bandPath(s, x, y, ths, at(MOD.lo, 10), at(MOD.hi, 10), wcol(10))
+  const labels = []
+  for (const W of W_EXT) {
+    const v = at(MOD.lam, W)
+    series(s, x, y, ths.map((th, i) => [th, v[i]]), wcol(W))
+    labels.push({ y: y(v[v.length - 1]), text: `${W} kg${W === 2.5 ? ' (tested)' : ''}`, strong: true })
+  }
+  for (const th of ANGLES) {
+    const lam = lamM((c) => c.W === 2.5 && c.th === th)
+    const er = errBar(s, x, y, th, (c) => c.W === 2.5 && c.th === th, 2.5 * G, wcol(2.5))
+    dot(s, x, y, th, lossOf(lam, 2.5 * G), wcol(2.5), () => `<div class="t">${th}° · 2.5 kg · measured, radii pooled</div>${row('measured', `${fx(lossOf(lam, 2.5 * G), 1)} ${unitText()}`)}${er ?? ''}${row('model, R 10', `${fx(lossOf(MOD.lam(10, th, 2.5 * G), 2.5 * G), 1)} ${unitText()}`)}`)
+  }
+  endLabels(s, x(90) + 6, labels, y(0) - 6)
+}
+// Radii below which the pressure term sits at its cap of 12: lo for the whole bend (load end), hi where a 90° bend first reaches it (motor end).
+function capRadii(F) {
+  const X = DATA.settings.explorer
+  const at = (f) => f / (X.sigma * X.d * Math.sqrt(12))
+  let hi = at(F)
+  for (let i = 0; i < 8; i++) hi = at(F * Math.exp(MOD.lam(hi, 90, F)))
+  return { lo: at(F), hi }
+}
+// Extrapolated, against radius: one line per wrap angle at 10 kg, run down to R 2 mm.
+function eRadius(el) {
+  const F = 10 * G
+  const Rs = Array.from({ length: 97 }, (_, i) => R_MIN + i / 2)
+  const at = (f, th) => Rs.map((R) => lossOf(f(R, th, F), F))
+  const top = upTo(Math.max(...at(MOD.hi, 90)), lossUnit === 'rel' ? 10 : 20)
+  const p = small({ el, title: 'against bend radius · 10 kg', x: [0, 52], y: [0, top], xlabel: 'bend radius (mm)', ylabel: yLabel(), xt: [0, ...RADII].map((R) => ({ v: R, label: `${R}` })) })
+  const { s, x, y } = p
+  tested(s, x, y, 10, 50, top)
+  const { lo: rLoad, hi: rMot } = capRadii(F)
+  add(s, 'rect', { x: x(R_MIN), width: x(rLoad) - x(R_MIN), y: y(top), height: y(0) - y(top), style: 'fill: var(--band)' })
+  add(s, 'text', { x: x(R_MIN) + 2, y: y(top) + 13 }, 'capped')
+  add(s, 'line', { x1: x(rMot), x2: x(rMot), y1: y(top), y2: y(0), style: 'stroke: var(--ink2); stroke-dasharray: 3 3' })
+  add(s, 'text', { x: x(rMot) + 4, y: y(top) + 28 }, 'cap starts (90°)')
+  const labels = []
+  for (const th of ANGLES) {
+    bandPath(s, x, y, Rs, at(MOD.lo, th), at(MOD.hi, th), `var(--a${th})`)
+    const v = at(MOD.lam, th)
+    series(s, x, y, Rs.map((R, i) => [R, v[i]]), `var(--a${th})`)
+    labels.push({ y: y(v[v.length - 1]), text: `${th}°`, strong: true })
+  }
+  for (const th of ANGLES) for (const R of [3, 5, 10, 20, 50]) {
+    const i = Rs.indexOf(R)
+    hover(add(s, 'circle', { cx: x(R), cy: y(at(MOD.lam, th)[i]), r: 9, style: 'fill: transparent' }), () => `<div class="t">${th}° · R ${R} mm · 10 kg</div>${row('model', `${fx(at(MOD.lam, th)[i], 1)} ${unitText()}`)}${row('range the data allow', `${fx(at(MOD.lo, th)[i], 1)}–${fx(at(MOD.hi, th)[i], 1)} ${unitText()}`)}`)
+  }
+  endLabels(s, x(50) + 6, labels, y(0) - 6)
+}
+// Extrapolated, against weight: one line per wrap angle, R 10 mm, to 10 kg.
+function eWeight(el) {
+  const Ws = Array.from({ length: 41 }, (_, i) => i / 4)
+  const at = (f, th) => Ws.map((W) => (W > 0 ? lossOf(f(10, th, W * G), W * G) : lossUnit === 'rel' ? pct(f(10, th, 0.01)) : 0))
+  const top = upTo(Math.max(...at(MOD.hi, 90)), lossUnit === 'rel' ? 10 : 20)
+  const p = small({ el, title: 'against weight · R 10 mm', x: [0, 10], y: [0, top], xlabel: 'weight (kg)', ylabel: yLabel(), xt: [0, 2.5, 5, 7.5, 10].map((v) => ({ v, label: `${v}` })) })
+  const { s, x, y } = p
+  tested(s, x, y, 0, 2.5, top)
+  const labels = []
+  for (const th of ANGLES) {
+    bandPath(s, x, y, Ws, at(MOD.lo, th), at(MOD.hi, th), `var(--a${th})`)
+    const v = at(MOD.lam, th)
+    series(s, x, y, Ws.map((W, i) => [W, v[i]]), `var(--a${th})`)
+    labels.push({ y: y(v[v.length - 1]), text: `${th}°`, strong: true })
+    for (const W of WEIGHTS) {
+      const lam = lamM((c) => c.W === W && c.th === th)
+      const er = errBar(s, x, y, W, (c) => c.W === W && c.th === th, W * G, `var(--a${th})`)
+      dot(s, x, y, W, lossOf(lam, W * G), `var(--a${th})`, () => `<div class="t">${th}° · ${W} kg · measured, radii pooled</div>${row('measured', `${fx(lossOf(lam, W * G), 1)} ${unitText()}`)}${er ?? ''}${row('model, R 10', `${fx(lossOf(MOD.lam(10, th, W * G), W * G), 1)} ${unitText()}`)}`)
+    }
+  }
+  endLabels(s, x(10) + 6, labels, y(0) - 6)
+}
+function renderSix() {
+  mAngle($('#m-angle')); mRadius($('#m-radius')); mWeight($('#m-weight'))
+  eAngle($('#e-angle')); eRadius($('#e-radius')); eWeight($('#e-weight'))
+  $('#m-note').textContent = lossUnit === 'rel'
+    ? 'Force lost: share of the motor’s pull taken by friction in the bend. Hollow points: single cards.'
+    : 'Friction force: what the motor pulls on top of the weight (against radius: at 2.5 kg). Hollow points: single cards.'
+  const E = DATA.extrap
+  const X = DATA.settings.explorer
+  const key = (dash, w) => `<svg class="k-svg" viewBox="0 0 28 12" width="28" height="12" aria-hidden="true"><line x1="1" y1="6" x2="27" y2="6" style="stroke: var(--ink); stroke-width: ${w}${dash ? `; stroke-dasharray: ${dash}` : ''}"/></svg>`
+  $('#m-legend').innerHTML = `<span>${key('', 2.2)}measured</span><span>${key(MDASH, 1.4)}model</span>${showErr ? '<span>error bars ≈ 95 %</span>' : ''}`
+  $('#e-legend').innerHTML = `<span>${key('', 2.2)}model</span><span><i class="k-dot" style="background: var(--ink2)"></i>measured</span><span><i class="k-band"></i>range the data allow</span>`
+  $('#e-model').innerHTML = `<div><b style="color: var(--ink)">Model:</b> capstan friction rising with contact pressure. μ₀ fitted; k = ${fx(E.k_guess, 2)} is a guess (data allow 0–${fx(E.k, 2)}, the bands). Below R ≈ ${fx(capRadii(10 * G).hi, 0)} mm at 10 kg the pressure term is capped: not measured.</div>` +
+    `<div class="math fitted">${modelMath(true)}</div>`
+}
+
+// ------------------------------------------------------------ profile of k
+function kChart(el) {
+  const P = DATA.k_profile
+  const ku = DATA.k_upper
+  const xmax = P[P.length - 1].v
+  const top = Math.ceil(Math.max(...P.map((q) => q.d), 6) / 2) * 2
+  const p = plot(el, { x: [0, xmax], y: [0, top], xlabel: 'pressure coefficient k (held fixed)', ylabel: 'how much worse than the best fit', m: { r: 20 }, xt: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8].filter((v) => v <= xmax + 1e-9).map((v) => ({ v, label: fx(v, 1) })) })
+  const { s, x, y } = p
+  if (ku) {
+    add(s, 'rect', { x: x(0), width: x(ku) - x(0), y: y(top), height: y(0) - y(top), style: 'fill: var(--accent-wash)' })
+    add(s, 'text', { x: x(ku) + 6, y: y(top) + 14 }, `← allowed (95 %): 0–${fx(ku, 2)}`)
+  }
+  add(s, 'line', { x1: x(0), x2: x(xmax), y1: y(3.84), y2: y(3.84), style: 'stroke: var(--ink2); stroke-dasharray: 5 4' })
+  add(s, 'text', { x: x(xmax) - 4, y: y(3.84) - 6, 'text-anchor': 'end' }, '95 % limit')
+  add(s, 'path', { d: P.map((q, i) => `${i ? 'L' : 'M'}${x(q.v)},${y(Math.min(top, q.d))}`).join(''), style: 'fill: none; stroke: var(--accent); stroke-width: 2.2' })
+  for (const q of P) hover(add(s, 'circle', { cx: x(q.v), cy: y(Math.min(top, q.d)), r: 8, style: 'fill: transparent' }), () => `<div class="t">k held at ${fx(q.v, 3)}</div>${row('worse than best by', fx(q.d, 2))}${row('μ₀ refitted', fx(q.others[0], 3))}${row('within 95 %', q.d <= 3.84 ? 'yes' : 'no')}`)
+  const at = (v) => P.reduce((a, b) => (Math.abs(b.v - v) < Math.abs(a.v - v) ? b : a))
+  const kg = DATA.k_guess
+  add(s, 'line', { x1: x(kg), x2: x(kg), y1: y(0), y2: y(top), style: 'stroke: var(--ink); stroke-width: 1.5' })
+  add(s, 'text', { x: x(kg) + 6, y: y(top) + 14, class: 'strong' }, `guess ${fx(kg, 2)}`)
+  const def = at(0.45)
+  add(s, 'circle', { cx: x(def.v), cy: y(Math.min(top, def.d)), r: 4.5, style: 'fill: var(--ink); stroke: var(--surface); stroke-width: 2' })
+  add(s, 'text', { x: x(def.v) - 8, y: y(Math.min(top, def.d)) - 8, 'text-anchor': 'end' }, 'Explorer default 0.45')
+  const E = DATA.extrap
+  const rStar = (F) => F / (DATA.settings.explorer.sigma * DATA.settings.explorer.d)
+  $('#k-text').innerHTML = `<p>The tested loads are too low to show k: anything from 0 to ${fx(ku, 2)} fits (below the dashed line). k = ${fx(kg, 2)} is the fit-weighted average over that range.</p>`
+}
+
+// ------------------------------------------------------------ using the model
+// Parameter sets: the model, and the two ends of what the data allow (k from 0 to its bound, μ₀ ± 2 SE).
+function paramSets() {
+  const E = DATA.extrap
+  const up = [[E.mu0 + 2 * E.mu0_se, 0], [E.mu0_high, E.k]]
+  return { model: [E.mu0_guess, E.k_guess], low: [Math.max(0, E.mu0 - 2 * E.mu0_se), 0], high: up }
+}
+// Tension at the motor for a load and bends ordered from the load to the motor, walking up bend by bend.
+function routeTension(Fload, bends, mu0, k) {
+  let F = Fload
+  for (const [R, th] of bends) F *= Math.exp(lamE(mu0, k, R, th, F))
+  return F
+}
+function routeResult(Fload, bends) {
+  const P = paramSets()
+  const at = ([m, k]) => routeTension(Fload, bends, m, k)
+  return { model: at(P.model), low: at(P.low), high: Math.max(...P.high.map(at)) }
+}
+const EXAMPLE = { kg: 2, spool: 10.5, bends: [[10, 90], [20, 45], [50, 30]] }
+function resultTable(kg, spool, bends) {
+  const F = kg * G
+  const r = routeResult(F, bends)
+  const line = (name, Fm, key) => `<tr${key ? ' class="key"' : ''}><td class="l">${name}</td><td>${fx(Fm, 1)} N</td><td>${fx(Fm - F, 1)} N</td><td>${fx(100 * (1 - F / Fm), 0)} %</td><td>${fx((Fm * spool) / 1000, 2)} N·m</td></tr>`
+  return `<table><thead><tr><th class="l"></th><th>motor tension</th><th>friction</th><th>force lost</th><th>spool torque</th></tr></thead><tbody>` +
+    line('model', r.model, true) + line('low end', r.low) + line('high end (size to this)', r.high) + `</tbody></table>`
+}
+function codeText() {
+  const E = DATA.extrap
+  const X = DATA.settings.explorer
+  const P = paramSets()
+  return `import math
+
+# Bowden bend friction, fitted to the ${DATA.campaign.name.toLowerCase()} (${DATA.campaign.id}).
+MU0, K = ${fx(E.mu0_guess, 3)}, ${fx(E.k_guess, 2)}          # base friction coefficient, pressure coefficient
+SIGMA, D, CAP = ${X.sigma}, ${X.d}, 12.0     # reference pressure (MPa), tendon diameter (mm), cap on (p/σ)²
+HIGH = [(${fx(P.high[0][0], 3)}, 0.0), (${fx(P.high[1][0], 3)}, ${fx(P.high[1][1], 2)})]   # edge of what the data allow: size to the larger
+
+
+def bend_lambda(f_load, r_mm, theta_deg, mu0=MU0, k=K, steps=80):
+    """λ of one bend: f_load is the tension on its load side (N), r_mm the bend radius, theta_deg the wrap angle."""
+    dth = math.radians(theta_deg) / steps
+    f, lam = f_load, 0.0
+    for _ in range(steps):                      # from the load side up to the motor side
+        p = f / (r_mm * D)                      # line pressure of the tendon on the liner, MPa
+        mu = mu0 * (1 + k * min(CAP, (p / SIGMA) ** 2))
+        f *= math.exp(mu * dth)
+        lam += mu * dth
+    return lam
+
+
+def motor_tension(f_load, bends, mu0=MU0, k=K):
+    """Tension the motor pulls; bends = [(r_mm, theta_deg), ...] ordered from the load to the motor."""
+    f = f_load
+    for r_mm, theta_deg in bends:
+        f *= math.exp(bend_lambda(f, r_mm, theta_deg, mu0, k))
+    return f
+
+
+# ${EXAMPLE.kg} kg through ${EXAMPLE.bends.map(([R, t]) => `${t}° at R ${R}`).join(', ')}:
+f = motor_tension(${EXAMPLE.kg} * 9.81, ${JSON.stringify(EXAMPLE.bends).replace(/\[(\d+),(\d+)\]/g, '($1, $2)')})
+f_high = max(motor_tension(${EXAMPLE.kg} * 9.81, ${JSON.stringify(EXAMPLE.bends).replace(/\[(\d+),(\d+)\]/g, '($1, $2)')}, m, k) for m, k in HIGH)
+print(f"motor tension {f:.1f} N (size to {f_high:.1f} N), lost {100 * (1 - ${EXAMPLE.kg} * 9.81 / f):.0f} %")   # ${fx(routeResult(EXAMPLE.kg * G, EXAMPLE.bends).model, 1)} N (${fx(routeResult(EXAMPLE.kg * G, EXAMPLE.bends).high, 1)} N)`
+}
+function briefText() {
+  const E = DATA.extrap
+  const X = DATA.settings.explorer
+  const P = paramSets()
+  const q = (deg) => fx(Math.exp(E.mu0_guess * deg * Math.PI / 180), 2)
+  const r = routeResult(EXAMPLE.kg * G, EXAMPLE.bends)
+  const route = EXAMPLE.bends.map(([R, t]) => `${t}° at R ${R} mm`).join(', ')
+  const lostEx = 100 * (1 - EXAMPLE.kg * G / r.model)
+  return `# Brief: friction of a tendon in bent Bowden tubes (ORCA bend-bench model)
+
+You are helping me estimate friction for tendons pulled through bent Bowden tubes. Use the measured model below, not a textbook capstan guess. When I describe a routing, work out the tension the motor must pull, the friction force, the share of force lost and the spool torque. Run the reference code rather than estimating by hand.
+
+## Model (per bend, motor-side tension)
+Integrate along the wrap angle θ from the load side of the bend to the motor side:
+  dF/dθ = μ(F) · F
+  μ(F) = μ0 · (1 + k · min(12, (p/σ)²)),   p = F / (R · d)
+  λ = ∫ μ dθ,   F_out = F_in · e^λ,   force lost = 1 − e^(−λ)
+
+Symbols and values:
+- μ0 = ${fx(E.mu0_guess, 3)}: base friction coefficient (fitted to all runs)
+- k = ${fx(E.k_guess, 2)}: pressure coefficient (educated guess; the data allow 0–${fx(E.k, 2)})
+- σ = ${X.sigma} MPa: reference pressure (fixed input)
+- d = ${X.d} mm: tendon diameter (${X.d} mm Dyneema in a PTFE-lined tube)
+- cap 12 on (p/σ)² (fixed input)
+- R: bend radius of the tube centreline (mm); θ: wrap angle, the angle the tendon turns through
+- p: line pressure of the tendon on the liner (MPa); F: tendon tension (N)
+
+Uncertainty: low end (μ0, k) = (${fx(P.low[0], 3)}, 0). High end: run (${fx(P.high[0][0], 3)}, 0) and (${fx(P.high[1][0], 3)}, ${fx(P.high[1][1], 2)}) and take the larger. Size hardware to the high end.
+
+## Procedure
+1. List the bends from the load to the motor as (R in mm, θ in degrees). In 3D, θ is the total turning of each arc. Straight runs count as zero.
+2. Start at the load with the tension it needs, F = m·g plus any spring or contact force.
+3. Walk to the motor bend by bend: λ from the model at the tension entering the bend, then F ← F · e^λ. Order matters a little: tight bends at high tension cost more.
+4. Report F_motor, friction = F_motor − F_load, force lost = 1 − F_load/F_motor, spool torque = F_motor · r_spool. Give the model value and the high end.
+5. Add straight-tube, terminal and spool friction separately; the model leaves them out.
+
+Quick check for gentle bends and light loads: F_motor ≈ F_load · e^(${fx(E.mu0_guess, 2)}·θ), θ in rad: ×${q(45)} at 45°, ×${q(90)} at 90°, ×${q(180)} at 180°, ×${q(360)} for a full turn.
+
+## Reference code (Python 3, standard library only)
+\`\`\`python
+${codeText().replace(/\n\n\n/g, '\n\n')}
+\`\`\`
+Check your implementation against it: ${EXAMPLE.kg} kg through ${route} gives ${fx(r.model, 1)} N at the motor (high end ${fx(r.high, 1)} N, low end ${fx(r.low, 1)} N), ${fx(lostEx, 0)} % lost, ${fx(r.model * EXAMPLE.spool / 1000, 2)} N·m at a ${EXAMPLE.spool} mm spool.
+
+## Where it holds (say so when a question goes beyond it)
+- Fitted on one build: ${X.d} mm Dyneema in a PTFE-lined tube, R 10–50 mm, θ 30–90°, loads 12–25 N, ${DATA.settings.speed}°/s, cool tube. Another tendon or liner needs μ0 refitted (one bend card at two angles is enough) and d changed.
+- Bends only. Straight tube, terminals and the spool are not in it.
+- Conservative at small angles: below about 60° it overestimates (30° measured ${fx(pct(E.angles['30'].lam), 0)} % lost, model ${fx(pct(lamE(E.mu0_guess, E.k_guess, 20, 30, 24.53)), 0)} %).
+- Rough for tight bends and heavy loads: k is a guess, and the cap sets the result once R < F / (σ·d·√12), e.g. R ${fx(capRadii(10 * G).lo, 0)} mm at 10 kg. Below R 10 mm or above ~25 N it is extrapolation.
+- Margins: two nominally equal tubes differed ${fx(DATA.lane_mu['μ lane A'] / DATA.lane_mu['μ lane B'], 1)}× in μ; friction rose about 2 % per 10 cycles as the tube warmed; μ comes from motor current and may read up to ~1.75× high until calibrated with a load cell.
+
+## How to answer
+- If the routing is unclear, ask for the bends (R, θ) from load to motor, the load, and the spool radius.
+- State the bends you assumed, show model and high-end numbers, and flag anything outside the tested range.
+- Keep friction in the tube separate from motor or gearbox losses, and give forces in N.
+`
+}
+let calcState = { kg: EXAMPLE.kg, spool: EXAMPLE.spool, bends: EXAMPLE.bends.map((b) => [...b]) }
+function renderCalc() {
+  const st = calcState
+  const num = (cls, v, i, step, min) => `<input type="number" class="${cls}" ${i !== undefined ? `data-i="${i}"` : ''} value="${v}" step="${step}" min="${min}">`
+  $('#calc').innerHTML =
+    `<div class="inputs"><label>load ${num('c-kg', st.kg, undefined, 0.25, 0)} kg</label><label>spool radius ${num('c-spool', st.spool, undefined, 0.5, 1)} mm</label></div>` +
+    `<table><thead><tr><th class="l">bend, from the load</th><th>radius R (mm)</th><th>wrap θ (°)</th><th></th></tr></thead><tbody>${st.bends.map(([R, t], i) => `<tr><td class="l">${i + 1}</td><td>${num('c-r', R, i, 1, 1)}</td><td>${num('c-t', t, i, 5, 0)}</td><td>${st.bends.length > 1 ? `<button type="button" class="x" data-i="${i}" aria-label="remove bend ${i + 1}">×</button>` : ''}</td></tr>`).join('')}</tbody></table>` +
+    `<div><button type="button" class="plain" id="c-add">+ add bend</button></div>` +
+    `<div id="c-out"></div>`
+  const out = () => {
+    const ok = st.kg > 0 && st.bends.every(([R, t]) => R > 0 && t >= 0)
+    $('#c-out').innerHTML = ok ? resultTable(st.kg, st.spool, st.bends) + `<p class="muted">Beyond R 10–50 mm, θ 30–90° or 2.5 kg this is the model, not data.</p>` : '<p class="muted">Enter a load and positive radii.</p>'
+  }
+  $('#calc').querySelectorAll('input').forEach((el) => el.addEventListener('input', () => {
+    const v = Number(el.value)
+    if (el.classList.contains('c-kg')) st.kg = v
+    else if (el.classList.contains('c-spool')) st.spool = v
+    else st.bends[Number(el.dataset.i)][el.classList.contains('c-r') ? 0 : 1] = v
+    out()
+  }))
+  $('#calc').querySelectorAll('button.x').forEach((b) => b.addEventListener('click', () => { st.bends.splice(Number(b.dataset.i), 1); renderCalc() }))
+  $('#c-add').addEventListener('click', () => { st.bends.push([20, 45]); renderCalc() })
+  out()
+}
+function renderUse() {
+  $('#use-brief').textContent = briefText()
+  renderCalc()
+  $('#copy-brief').addEventListener('click', () => {
+    const btn = $('#copy-brief')
+    const done = () => { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy brief for an AI agent' }, 1500) }
+    const select = () => { const rg = document.createRange(); rg.selectNodeContents($('#use-brief')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg) }
+    try { navigator.clipboard.writeText(briefText()).then(done, select) } catch (e) { select() }
+  })
+}
+
+// ------------------------------------------------------------ print: two pages
+// One line per finding, worked out from the data.
+function shortLimits() {
+  return [
+    `<b>Current is not force:</b> μ may read up to ~1.75× high until a load cell calibrates it.`,
+    `<b>Friction drifts within a run</b> at 2.5 kg (about 2 % per 10 cycles); each card is read over cycles 1–10.`,
+    `<b>Weak zero line:</b> straight runs scatter ±9 % between days.`,
+    `<b>Order confounded:</b> angles ran on different days, radii in order.`,
+    `<b>Two tubes, one run per card</b>; the tubes differ ${fx(DATA.lane_mu['μ lane A'] / DATA.lane_mu['μ lane B'], 1)}×.`,
+  ]
+}
+function shortSteps() {
+  return [
+    `<b>Load cell</b> on the tendon to turn current into force.`,
+    `<b>Live reference:</b> straight run on one lane while the other runs the card.`,
+    `<b>Heavier loads</b> (5–10 kg, needs a transmission) and <b>compound bends</b> (S-curves).`,
+    `<b>Tight bends</b> (R 3–5 mm) to pin down k.`,
+    `<b>Randomise order</b> and swap tubes between lanes.`,
+  ]
+}
+function shortFindings() {
+  const a = DATA.by_angle
+  const E = DATA.extrap
+  const rad = model('perradius').free.params
+  const dead = model('dead').free.params
+  const wl = (W) => DATA.by_angle_w[`${W}|90`]
+  const ext = (key, th) => { const r = E.angles[`${th}`]; const i = E.loads.length - 1; return pct(Math.log(1 + r[key][i] / E.loads[i])) }
+  const mA = DATA.lane_mu['μ lane A']
+  const mB = DATA.lane_mu['μ lane B']
+  return [
+    `<b>Wrap angle sets the friction:</b> ${fx(a['30'].loss, 0)} / ${fx(a['60'].loss, 0)} / ${fx(a['90'].loss, 0)} % of the motor force is lost at 30 / 60 / 90°.`,
+    `<b>Loss grows faster than the angle:</b> a capstan with about ${fx(dead[1].value, 0)}° of free wrap fits best; the model overshoots 30° and 60°.`,
+    `<b>Radius 10–50 mm has no effect we can resolve:</b> μ ${fx(Math.min(...rad.map((q) => q.value)), 2)}–${fx(Math.max(...rad.map((q) => q.value)), 2)} per radius, ±${fx(2 * rad[0].se, 2)} each.`,
+    `<b>Doubling the weight keeps the share lost:</b> at 90° the friction force goes from ${fx(wl(1.25).dN, 1)} N to ${fx(wl(2.5).dN, 1)} N.`,
+    `<b>The pressure coefficient k is not measurable at these loads:</b> 0–${fx(E.k, 2)} fits; k = ${fx(E.k_guess, 2)} is used.`,
+    `<b>At 100 N (~10 kg), R 10 mm, model:</b> 90° loses ${fx(ext('guess', 90), 0)} % (${fx(ext('band_lo', 90), 0)}–${fx(ext('band_hi', 90), 0)} %), 60° ${fx(ext('guess', 60), 0)} %, 30° ${fx(ext('guess', 30), 0)} %; at R 50 mm 90° stays near ${fx(ext('guess50', 90), 0)} %.`,
+    `<b>The two lanes differ ${fx(mA / mB, 1)}×</b> (μ ${fx(mA, 2)} vs ${fx(mB, 2)}), more than any card does; tube build or routing.`,
+    `<b>Current is not force:</b> μ may read up to ~1.75× high until a load cell or weight ladder calibrates it.`,
+  ]
+}
+function renderPrint() {
+  document.documentElement.dataset.theme = 'light'
+  document.body.classList.add('print')
+  $('main').hidden = true
+  const c = DATA.campaign
+  const span = `${day(DATA.span.first)} – ${day(DATA.span.last)} ${DATA.span.last.slice(0, 4)}`
+  const E = DATA.extrap
+  const rows = (pre) => `<div class="pgrid"><div class="phead">share of motor force lost (%)</div><div class="phead">friction force (N)</div>${['angle', 'radius', 'weight'].map((k) => ['rel', 'abs'].map((u) => `<div class="chart" id="${pre}-${k}-${u}"></div>`).join('')).join('')}</div>`
+  const key = (dash, w) => `<svg class="k-svg" viewBox="0 0 28 12" width="28" height="12" aria-hidden="true"><line x1="1" y1="6" x2="27" y2="6" style="stroke: var(--ink); stroke-width: ${w}${dash ? `; stroke-dasharray: ${dash}` : ''}"/></svg>`
+  const sheet = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'print' }))
+  sheet.innerHTML =
+    `<section class="page"><header><div class="eyebrow">Gravity bend bench · campaign report</div><h1>Bowden friction over bends</h1>` +
+    `<p class="meta">${span} · ${DATA.counts.runs_used} runs, two tubes pooled · cards R 10–50 mm × 30–90°, 1.25 and 2.5 kg</p><p class="pnote">${ledeText()}</p></header>` +
+    `<h2>Measured <span class="legend">${key('', 2.2)} measured ${key(MDASH, 1.4)} model · error bars ≈ 95 % · friction force against radius at 2.5 kg</span></h2>${rows('m')}</section>` +
+    `<section class="page"><h2>Extrapolated to 10 kg <span class="legend">${key('', 2.2)} model <i class="k-dot" style="background: var(--ink2)"></i> measured <i class="k-band"></i> range the data allow · shaded: tested</span></h2>${rows('e')}` +
+    `<h2>Model</h2><div class="math fitted">${modelMath(true)}</div>` +
+    `<p class="pnote">Capstan friction rising with contact pressure. μ₀ fitted; k = ${fx(E.k_guess, 2)} is a guess (data allow 0–${fx(E.k, 2)}, the bands). Below R ≈ ${fx(capRadii(10 * G).hi, 0)} mm at 10 kg the pressure term is capped: not measured. Force lost = 1 − e<sup>−λ</sup>, λ = ln(card / straight) from lift current.</p>` +
+    `<h2>Findings</h2><ul class="short">${shortFindings().map((t) => `<li>${t}</li>`).join('')}</ul>` + `</section>` +
+    `<section class="page"><h2>Using the model: brief for an AI agent</h2><p class="pnote">Paste this into an AI agent and describe the routing. The interactive page has a copy button and a route calculator.</p><div class="codebox brief"><pre>${esc(briefText())}</pre></div></section>`
+  for (const u of ['rel', 'abs']) {
+    lossUnit = u
+    printH = 262
+    mAngle($(`#m-angle-${u}`)); mRadius($(`#m-radius-${u}`)); mWeight($(`#m-weight-${u}`))
+    printH = 188
+    eAngle($(`#e-angle-${u}`)); eRadius($(`#e-radius-${u}`)); eWeight($(`#e-weight-${u}`))
+  }
+  lossUnit = 'rel'
+}
+
+// ------------------------------------------------------------ boot
+function renderCharts() {
+  pairChart($('#pair-weight'), 'weight')
+  pairChart($('#pair-lane'), 'lane')
+  renderModelChart()
+  setupChart($('#setup-chart'))
+  renderSix()
+  kChart($('#k-chart'))
+  timeChart($('#time-chart'))
+  riseChart($('#rise-chart'))
+  renderHeat()
+}
+function boot() {
+  renderHeader()
+  renderText()
+  renderModelTable()
+  renderModelPick()
+  renderTrustTables()
+  renderSetupText()
+  renderExtrapTable()
+  renderSens()
+  renderData()
+  renderUse()
+  renderCharts()
+  document.querySelectorAll('.unit-pick button').forEach((b) => b.addEventListener('click', () => {
+    lossUnit = b.dataset.v
+    document.querySelectorAll('.unit-pick button').forEach((x) => x.setAttribute('aria-pressed', x.dataset.v === lossUnit))
+    renderSix()
+    renderExtrapTable()
+  }))
+  document.querySelectorAll('.err-pick').forEach((b) => b.addEventListener('change', () => {
+    showErr = b.checked
+    document.querySelectorAll('.err-pick').forEach((x) => { x.checked = showErr })
+    renderSix()
+  }))
+  $('#heat-metric').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    heatMetric = b.dataset.v
+    $('#heat-metric').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b))
+    renderHeat()
+  }))
+  let timer = null
+  let lastW = innerWidth
+  addEventListener('resize', () => {
+    if (Math.abs(innerWidth - lastW) < 20) return
+    lastW = innerWidth
+    clearTimeout(timer)
+    timer = setTimeout(renderCharts, 150)
+  })
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderHeat)
+  new MutationObserver(renderHeat).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+}
+if (PRINT) renderPrint()
+else boot()
+</script>

@@ -1,0 +1,526 @@
+/* Friction model explorer. Layout only: colours are theme.css tokens, and the
+   buttons, stats, group titles and table are the bench's own classes. */
+
+.bend-model {
+  container: bend-model / inline-size;
+}
+
+.bm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+
+.bm-lede {
+  flex: 1 1 280px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.bm-layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+/* --- Parameter rail --- */
+
+.bm-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px;
+  background: var(--panel-strong);
+  border: 1px solid var(--panel-border);
+}
+
+.bm-note {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--muted);
+  background: rgb(var(--accent-rgb) / 0.06);
+  border-left: 3px solid var(--accent);
+}
+
+.bm-note b {
+  color: var(--text-bright);
+}
+
+.bm-note-numbers {
+  display: block;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+}
+
+.bm-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bm-groups .load-group {
+  gap: 8px;
+}
+
+.bm-ctl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 3px 8px;
+  align-items: center;
+}
+
+.bm-ctl label {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bm-ctl label small {
+  font-size: 10px;
+  color: var(--dimmer);
+  white-space: nowrap;
+}
+
+.bm-ctl input[type='range'] {
+  width: 100%;
+  height: 3px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.bm-ctl input[type='number'] {
+  width: 100%;
+  background: var(--panel-strong);
+  color: var(--text);
+  border: 1px solid var(--panel-border-strong);
+  border-radius: 0;
+  font-size: 11px;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  padding: 3px 6px;
+  text-align: right;
+  outline: none;
+}
+
+.bm-ctl input[type='number']:focus {
+  border-color: rgb(var(--accent-rgb) / 0.4);
+}
+
+.bm-bench-weight,
+.bm-reset {
+  align-self: flex-start;
+}
+
+.bm-bench-weight {
+  padding: 3px 8px;
+  font-size: 10px;
+}
+
+/* --- Readout tiles --- */
+
+.bm-main {
+  container: bm-main / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bm-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bm-tile {
+  gap: 2px;
+  min-width: 0;
+}
+
+.bm-tile .bench-stat-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bm-tile .bench-stat-label em {
+  font-style: normal;
+  text-transform: none;
+  color: var(--accent);
+}
+
+.bm-tile-sub {
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Maps --- */
+
+.bm-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.bm-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 10px 8px;
+  background: var(--panel-strong);
+  border: 1px solid var(--panel-border);
+}
+
+.bm-head h3,
+.bm-card h3,
+.bm-notes h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-bright);
+  letter-spacing: 0.3px;
+}
+
+/* Room for the longest caption, so the plots of one row start level. */
+.bm-sub {
+  min-height: 3em;
+  margin: 3px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.bm-plot {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 0.86;
+}
+
+.bm-plot canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bm-over {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.bm-tip {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  padding: 6px 8px;
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--pop-bg);
+  border: 1px solid var(--panel-border-strong);
+  box-shadow: 0 8px 24px var(--pop-shadow-color);
+}
+
+.bm-tip b {
+  color: var(--text-bright);
+}
+
+.bm-tip-measured {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--panel-border-strong);
+}
+
+.bm-tip-measured small {
+  display: block;
+  font-size: 10px;
+  color: var(--warn);
+}
+
+/* A measured point as the maps draw it: value-coloured fill, ink ring. */
+.bm-dot {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 1.5px solid var(--text);
+  border-radius: 50%;
+  background: rgb(var(--accent-rgb) / 0.45);
+}
+
+.bm-dot.small {
+  width: 7px;
+  height: 7px;
+  margin-left: 1.5px;
+}
+
+.bm-legend {
+  display: grid;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.bm-ramp {
+  height: 8px;
+  border: 1px solid var(--panel-border-strong);
+}
+
+.bm-ramp-labels {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.bm-ramp-labels.words {
+  color: var(--dim);
+}
+
+.bm-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.bm-keys:empty {
+  display: none;
+}
+
+.bm-keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bm-keys .bm-dot {
+  margin-right: 0;
+}
+
+.bm-keys svg {
+  flex: none;
+  color: var(--text);
+}
+
+/* --- Model vs. measured --- */
+
+.bm-charts .bm-compare .bm-sub {
+  min-height: 0;
+}
+
+.bm-fit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bm-fit-now {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-fit-now small {
+  display: block;
+  font-size: 10px;
+  color: var(--dimmer);
+}
+
+.bm-compare-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* Stacked beside the scatter; in a row where they have a line to themselves. */
+.bm-compare-stats {
+  flex: 1 1 158px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+.bm-compare-detail {
+  flex: 1 1 300px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bm-scatter {
+  flex: none;
+  font-family: var(--font);
+}
+
+.bm-scatter .grid {
+  stroke: var(--panel-border);
+  stroke-width: 1;
+}
+
+.bm-scatter .match {
+  stroke: var(--dim);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.bm-scatter .tick {
+  fill: var(--dim);
+  font-size: 9px;
+}
+
+.bm-scatter .axis {
+  fill: var(--dim);
+  font-size: 10px;
+}
+
+.bm-compare-table {
+  min-width: 0;
+  max-height: 168px;
+  overflow: auto;
+}
+
+.bm-compare-table .noload-table {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-compare-table th {
+  position: sticky;
+  top: 0;
+  background: var(--pop-bg);
+}
+
+.bm-compare-table th,
+.bm-compare-table td {
+  padding: 3px 4px;
+  white-space: nowrap;
+}
+
+.bm-compare-table th:first-child,
+.bm-compare-table td:first-child,
+.bm-compare-table .bend {
+  text-align: left;
+}
+
+.bm-compare-table td i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.bm-compare-table tr.on td {
+  background: rgb(var(--accent-rgb) / 0.1);
+  color: var(--text-bright);
+}
+
+/* --- Model notes --- */
+
+.bm-notes {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel-strong);
+  border: 1px solid var(--panel-border);
+}
+
+.bm-notes ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 16px;
+  max-width: 95ch;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+
+.bm-notes code {
+  padding: 1px 4px;
+  white-space: nowrap;
+  font-family: var(--font);
+  font-size: 10px;
+  color: var(--text);
+  background: rgb(var(--overlay-rgb) / 0.06);
+}
+
+/* --- Widths: the rail moves on top, the maps go from three across to one --- */
+
+@container bend-model (max-width: 860px) {
+  .bm-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Columns rather than a grid: the groups differ in length and pack by height. */
+  .bm-groups {
+    display: block;
+    columns: 3 200px;
+    column-gap: 20px;
+  }
+
+  .bm-groups .load-group {
+    break-inside: avoid;
+    margin-bottom: 16px;
+  }
+
+  .bm-groups .load-group:last-child {
+    margin-bottom: 0;
+  }
+}
+
+@container bm-main (min-width: 1150px) {
+  .bm-charts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .bm-compare {
+    grid-column: 1 / -1;
+  }
+}
+
+@container bm-main (max-width: 760px) {
+  .bm-compare {
+    grid-column: 1 / -1;
+  }
+
+  .bm-sub {
+    min-height: 4.5em;
+  }
+}
+
+@container bm-main (max-width: 600px) {
+  .bm-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container bm-main (max-width: 720px) {
+  .bm-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

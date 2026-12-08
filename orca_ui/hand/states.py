@@ -98,6 +98,9 @@ class StatusSnapshot:
     # no hand behind it. Views that pose a hand or map joints are meaningless
     # here and the browser hides them.
     bare: bool = False
+    # What the board says about running alone (orca_ui.hand.boardrun.survey),
+    # as last asked while its port was free; None when no board answered.
+    board_run: dict | None = None
 
     def as_dict(self) -> dict:
         caps = None
@@ -130,4 +133,5 @@ class StatusSnapshot:
             "hardware_version": self.hardware_version,
             "hardware_version_override": self.hardware_version_override,
             "board_hardware_version": self.board_hardware_version,
+            "board_run": self.board_run,
         }

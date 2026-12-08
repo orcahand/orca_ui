@@ -24,6 +24,33 @@ export interface Capabilities {
   degraded: boolean
 }
 
+// The program the board runs by itself, as the backend last read it.
+export interface BoardRunMotor {
+  id: number
+  state: string
+  out: boolean
+  cycles: number
+  faults: number
+  temp_c: number | null
+  last_fault: string
+  hw_error: number
+}
+
+export interface BoardRun {
+  port: string
+  fw: number
+  // False on firmware that cannot run alone.
+  capable: boolean
+  // none: nothing stored. armed: stored, starts at the next power-up.
+  // grace/active: the board owns the motor bus. ended: it gave up.
+  state: 'none' | 'armed' | 'grace' | 'active' | 'ended'
+  yielded: boolean
+  run_id: number
+  starts: number
+  up_s: number
+  motors: BoardRunMotor[]
+}
+
 export interface StatusSnapshot {
   state: HandState
   // True from the moment maintenance hands the bus back until a session is
@@ -71,6 +98,8 @@ export interface StatusSnapshot {
   // behind them. Joints are one-to-one stand-ins for motors, so anything that
   // poses a hand or commands a joint is hidden.
   bare?: boolean
+  // Null when no board answered the question.
+  board_run: BoardRun | null
 }
 
 export interface ModelEntry {
@@ -178,6 +207,9 @@ export interface ControlState {
   control_owner: string
   // Raw motor-space control armed: loop writes paused, joint targets 409.
   direct_motor_mode: boolean
+  // Motor ids with torque on: every motor after Enable Torque, the ones held
+  // one by one on the bench otherwise. torque_enabled is "any of these".
+  held_motors?: number[]
   // Which stream the 3D model follows. "auto" tracks the torque state:
   // motor estimate while limp (polled), commanded targets once torqued (no
   // polling, so reads stop competing with commands for the bus).
@@ -296,6 +328,8 @@ export interface HandInfo {
   // The model has a tactile skin (drawn black), connected or not.
   tactile_skin?: boolean
   mock: boolean
+  // Launched with --bench: the config is a few loose motors, not a hand.
+  bench?: boolean
   joints: JointInfo[]
   calibration: CalibrationInfo
   control: ControlState
@@ -688,6 +722,507 @@ export interface MotorChainExtra {
   resets: number[]
 }
 
+// ----- motor_cycle operation extra (orca_ui/hand/operations/bench.py) --------
+// Everything in motor-shaft degrees and mA; nothing here is a joint.
+
+export type CycleEnd = 'from' | 'to' // A | B
+
+export interface MotorCycleMotorReport {
+  id: number
+  from_deg: number
+  to_deg: number
+  start_at: CycleEnd
+  speed_deg_s: number
+  hold_s: number
+  mode: 'glide' | 'step'
+  loop: boolean
+  cycles: number | null // null while nonstop
+  cycle: number // completed
+  state: 'approach' | 'moving' | 'settling' | 'holding' | 'done'
+  heading: CycleEnd | null // which end the motor is going to / sitting at
+  progress: number | null
+  cycle_s: number | null
+  cycles_per_min: number | null
+  eta_s: number | null
+  commanded_span_deg: number
+  // Settled position at each of the motor's own ends; null until reached.
+  reached_from_deg: number | null
+  reached_to_deg: number | null
+  span_deg: number | null
+  shortfall_deg: number | null
+  // Mean current over the dwell at each end — the tension indicator.
+  hold_current_from_ma: number | null
+  hold_current_to_ma: number | null
+  peak_current_ma: number
+  // Commanded shaft travel accumulated over the run (the odometer).
+  travel_deg: number
+  temp_c: number | null
+  temp_max_c: number | null
+  finished_s: number | null // seconds since this motor finished its count
+}
+
+export interface MotorCycleLive {
+  t: number
+  positions: Record<string, number>
+  currents: Record<string, number>
+  velocities: Record<string, number>
+  targets: Record<string, number>
+}
+
+export interface MotorCycleExtra {
+  elapsed_s: number
+  progress: number | null // mean over motors; null while any is nonstop
+  finished: number // motors that completed their count
+  total: number
+  max_temp_c: number | null
+  live: MotorCycleLive
+  motors: MotorCycleMotorReport[]
+  log: { on: boolean; file: string; files: string[]; rows: number }
+}
+
+export interface MotorCycleResult {
+  elapsed_s: number
+  cycles: Record<string, number>
+  motors: MotorCycleMotorReport[]
+  log_file: string | null
+  log_files: string[]
+  log_rows: number
+}
+
+// ----- motor_thermal operation (orca_ui/hand/operations/thermal.py) ----------
+
+export type ThermalWaveform = 'sine' | 'square' | 'constant'
+// coupled: shafts blocked pairwise, Goal Current bounds a far push.
+// free: nothing on the shafts, the servo runs in current control and turns.
+export type ThermalLoad = 'coupled' | 'free'
+export type ThermalMotorState = 'driving' | 'cooling' | 'limit' | 'slipped' | 'done'
+export type ThermalPhase = 'heating' | 'cooldown'
+
+export interface ThermalMotorReport {
+  id: number
+  invert: boolean
+  partner: number | null // the motor it is coupled to, shaft to shaft
+  phase_s: number // the waveform is evaluated at t - phase_s
+  state: ThermalMotorState
+  via_partner: boolean // cut because the partner was
+  stopped_s: number | null
+  goal_ma: number
+  current_ma: number | null
+  current_rms_ma: number | null
+  peak_current_ma: number
+  position_deg: number | null
+  drift_deg: number | null
+  drift_max_deg: number
+  temp_start_c: number | null
+  temp_c: number | null
+  temp_max_c: number | null
+  rise_c: number | null
+  rate_c_per_min: number | null
+  limit_at_s: number | null
+}
+
+export interface ThermalLive {
+  t: number
+  goal_ma: Record<string, number>
+  currents: Record<string, number>
+  positions: Record<string, number>
+  temps: Record<string, number>
+}
+
+export interface ThermalExtra {
+  elapsed_s: number
+  phase: ThermalPhase
+  phase_elapsed_s: number
+  phase_total_s: number | null // null while heating until stopped
+  progress: number | null
+  waveform: ThermalWaveform
+  frequency_hz: number
+  amplitude_ma: number
+  offset_ma: number
+  temp_limit_c: number
+  max_temp_c: number
+  slip_deg: number
+  slip_check: boolean
+  pairs: [number, number][]
+  load: ThermalLoad
+  stagger: boolean
+  driving: number
+  live: ThermalLive
+  motors: ThermalMotorReport[]
+  history_points: number
+  log: { on: boolean; file: string; files: string[]; rows: number }
+}
+
+export interface ThermalResult {
+  elapsed_s: number
+  motors: ThermalMotorReport[]
+  log_file: string | null
+  log_files: string[]
+  log_rows: number
+}
+
+// GET/PUT /api/thermal/setup — the page's remembered setup, kept beside the
+// bench config. Shapes inside are the page's own (frontend/src/thermal).
+export interface ThermalSetupStored {
+  pairs: { a: number; b: number; opposed: boolean; checked?: { at: string; sense: 1 | -1 } }[] | null
+  settings: Record<string, unknown> | null
+  motors: Record<string, { included: boolean }> | null
+}
+
+// ----- finger_control operation (orca_ui/hand/operations/fingers.py) ---------
+
+// GET/PUT /api/fingers/setup — a hand mounted on the bench, kept beside the
+// bench config: tendons (each wound on a motor), joints (each a linear
+// combination of tendons, gain in joint degrees per shaft degree, with two
+// captured ends in joint degrees), and the shaft zeros.
+export interface FingerTendon {
+  name: string
+  motor: number | null
+  // Winding sense of the tendon on its spool: -1 when a positive shaft turn pays the tendon out.
+  direction?: 1 | -1
+}
+
+// The file names tendons; the run takes terms resolved to motors.
+export interface FingerTerm {
+  tendon?: string
+  motor?: number
+  gain: number
+}
+
+export interface FingerJointStored {
+  name: string
+  terms: FingerTerm[]
+  open_deg: number | null
+  closed_deg: number | null
+  group: string
+  // The operator checked this equation on the hand: locked.
+  confirmed?: boolean
+}
+
+// A named pose: a fraction per joint name, 0 open to 1 closed.
+export interface FingerPose {
+  name: string
+  targets: Record<string, number>
+}
+
+export interface FingerSetupStored {
+  tendons: FingerTendon[] | null
+  joints: FingerJointStored[] | null
+  // Shaft degrees per motor id at which every joint reads zero.
+  zeros: Record<string, number> | null
+  settings: Record<string, unknown> | null
+  poses: FingerPose[] | null
+}
+
+// GET /api/fingers/presets — named copies of the setup, kept beside it.
+export interface FingerPresets {
+  presets: { name: string; saved_at: number }[]
+}
+
+export interface FingerJointReport {
+  name: string
+  motors: number[]
+  open_deg: number
+  closed_deg: number
+  target: number // fraction, 0 open .. 1 closed
+  cmd_deg: number
+  position_deg: number | null
+  fraction: number | null
+  current_ma: number | null
+  // Motor id → degrees its shaft is from its goal, once the command has settled.
+  short: Record<string, number>
+}
+
+export interface FingerCycleReport {
+  poses: string[]
+  index: number
+  pose: string
+  phase: 'moving' | 'dwelling'
+  done: number
+  cycles: number // 0: until stopped
+  dwell_s: number
+}
+
+export interface FingerExtra {
+  elapsed_s: number
+  speed_deg_s: number
+  joints: FingerJointReport[]
+  cycle: FingerCycleReport | null
+  // Joints the cycle leaves alone.
+  cycle_skip?: string[]
+}
+
+// ----- pair_discovery operation (orca_ui/hand/operations/pairs.py) -----------
+
+export interface PairDiscoveryExtra {
+  mover: number | null
+  pairs: { a: number; b: number; opposed: boolean; followed_deg: number }[]
+  ambiguous: { motor: number; followers: number[] }[]
+}
+
+export interface PairDiscoveryResult extends PairDiscoveryExtra {
+  unpaired: number[]
+}
+
+// GET /api/thermal/history — the run's decimated traces, for a page that
+// opens mid-run; the live stream appends from there.
+export interface ThermalHistory {
+  run_id: string | null
+  period_s?: number
+  t_s: number[]
+  temps: Record<string, (number | null)[]>
+  currents: Record<string, (number | null)[]>
+}
+
+// ----- motor_load operation (orca_ui/hand/operations/load.py) ---------------
+// One motor (the DUT) cycles in position control while a coupled motor (the
+// load) pushes back in current control.
+
+export type LoadKind = 'constant' | 'profile'
+// open: the operator sets the load's current; closed: the DUT's torque (as
+// its current), and a PI loop sets the load's current to hold it; drag: the
+// load pulls along, sharing the drag with the DUT (the friction baseline).
+export type LoadControl = 'open' | 'closed' | 'drag'
+export type LoadWaveform = 'sine' | 'square' | 'ramp'
+export type LoadDirection = 'fixed' | 'oppose'
+export type LoadStopReason =
+  | 'cycles_done'
+  | 'dut_temp'
+  | 'load_temp'
+  | 'stall'
+  | 'tracking'
+  | 'drift'
+  | 'slip'
+  | 'stopped'
+  | 'estop'
+  | 'error'
+
+// One completed cycle (or, past the history cap, the mean of `stride` cycles).
+export interface LoadCycleRow {
+  cycle: number
+  t_s: number
+  dut_peak_ma: number | null
+  dut_mean_ma: number | null
+  dut_rms_ma: number | null
+  load_mean_ma: number | null
+  // Closed control: mean target and achieved DUT effort, mean |error|, and
+  // the share of samples with the load at its current limit.
+  target_ma: number | null
+  effort_ma: number | null
+  target_err_ma: number | null
+  saturated_pct: number | null
+  track_err_deg: number | null
+  end_err_deg: number | null
+  span_deg: number | null
+  shortfall_deg: number | null
+  hold_from_ma: number | null
+  hold_to_ma: number | null
+  cycle_s: number | null
+  dut_temp_c: number | null
+  load_temp_c: number | null
+  // Tendon bench: mean tension at each spool (positive while the DUT pulls
+  // against the load), and per leg the loop's friction (driving − arriving
+  // tension, N, gearboxes included) and efficiency (arriving / driving).
+  t_dut_n: number | null
+  t_load_n: number | null
+  friction_ab_n: number | null
+  friction_ba_n: number | null
+  eta_ab: number | null
+  eta_ba: number | null
+  // With the motors' no-load drag known: both gearboxes' share of the
+  // friction per leg, and what is left for the tubes.
+  internal_ab_n?: number | null
+  internal_ba_n?: number | null
+  bowden_ab_n?: number | null
+  bowden_ba_n?: number | null
+}
+
+export interface LoadLive {
+  t?: number
+  phase?: number
+  dut_target_deg?: number | null
+  dut_position_deg?: number
+  dut_current_ma?: number
+  load_goal_ma?: number
+  dut_setpoint_ma?: number | null
+  dut_effort_ma?: number | null
+  saturated?: boolean
+  load_current_ma?: number
+  load_position_deg?: number
+  dut_tension_n?: number | null
+  load_tension_n?: number | null
+}
+
+// ----- motor_noload operation (orca_ui/hand/operations/noload.py) -----------
+// One motor with nothing on its shaft strokes between its ends at a series of
+// speeds; the current it draws at constant speed (mA) is its own drag.
+
+export interface NoLoadBin {
+  current: number
+  spread: number
+  speed_deg_s: number
+  samples: number
+}
+
+export interface NoLoadStep {
+  speed_deg_s: number
+  up: NoLoadBin | null
+  down: NoLoadBin | null
+  temp_c: number | null
+}
+
+// current = coulomb + viscous × speed (°/s); viscous null with one speed.
+export interface NoLoadFit {
+  coulomb: number
+  viscous: number | null
+}
+
+export interface NoLoadReport {
+  motor_id: number
+  from_deg: number
+  to_deg: number
+  speeds_deg_s: number[]
+  strokes: number
+  step: number
+  stroke: number
+  steps: NoLoadStep[]
+  fit: { up: NoLoadFit | null; down: NoLoadFit | null }
+  // The reading in the pauses at the ends, shaft still.
+  rest: NoLoadBin | null
+  temp_start_c: number | null
+  temp_c: number | null
+  elapsed_s: number
+  stop_reason: 'done' | 'temp' | 'stopped' | null
+  // -1: the motor reports current against its motion; the readings are turned over.
+  current_sign?: 1 | -1
+  live: { cmd_deg?: number; position_deg?: number; velocity_deg_s?: number; current?: number; cruising?: boolean }
+}
+
+export interface LoadExtra {
+  elapsed_s: number
+  progress: number | null
+  cycle: number
+  cycles: number | null // null: nonstop
+  eta_s: number | null
+  cycles_per_min: number | null
+  dut_state: string
+  dut_id: number
+  load_id: number
+  control?: LoadControl
+  sweep?: { from_ma: number; to_ma: number; steps: number; cycles: number; step: number; target_ma: number } | null
+  load_kind: LoadKind
+  direction: LoadDirection
+  waveform: LoadWaveform
+  peak_ma: number
+  ceiling_ma: number
+  dut_temp_c: number | null
+  load_temp_c: number | null
+  dut_temp_max_c: number | null
+  load_temp_max_c: number | null
+  dut_temp_limit_c: number
+  load_temp_limit_c: number
+  track_err_limit_deg: number
+  drift_pct: number
+  baseline: { dut_peak_ma: number | null; track_err_deg: number | null } | null
+  slip_check: boolean
+  // internal: the motors whose no-load drag is taken out of the friction.
+  tendon?: { dut_spool_mm: number; load_spool_mm: number; pretension_n: number; internal?: ('dut' | 'load')[] } | null
+  stop_reason: LoadStopReason | null
+  stop_detail: string | null
+  live: LoadLive
+  last_cycle: LoadCycleRow | null
+  history_points: number
+  // The history's newest row: last_cycle, or a mean once the history thins.
+  history_last: LoadCycleRow | null
+  log: { on: boolean; file: string; files: string[]; rows: number }
+}
+
+export type LoadSummary = Omit<LoadCycleRow, 'cycle' | 't_s'>
+
+export interface LoadResult {
+  elapsed_s: number
+  cycles: number
+  stop_reason: LoadStopReason
+  stop_detail: string | null
+  first: LoadSummary | null
+  last: LoadSummary | null
+  dut_temp_max_c: number | null
+  load_temp_max_c: number | null
+  log_file: string | null
+  log_files: string[]
+  log_rows: number
+}
+
+// GET /api/load/history — one row per cycle, column-wise.
+export interface LoadHistory {
+  run_id: string | null
+  stride: number
+  rows: { [K in keyof LoadCycleRow]: (LoadCycleRow[K] | null)[] }
+}
+
+// GET/PUT /api/load/setup — kept beside the bench config. `slack` (read
+// only) says whether ORCA_UI_SLACK_WEBHOOK is set on the backend.
+export interface LoadSetupStored {
+  roles: Record<string, unknown> | null
+  coupling: Record<string, unknown> | null
+  dut: Record<string, unknown> | null
+  settings: Record<string, unknown> | null
+  slack?: boolean
+}
+
+// ----- bus_scan operation (orca_ui/hand/operations/scan.py) ------------------
+
+export interface BusScanMotor {
+  id: number
+  model_name: string
+  baud_rate: number
+}
+
+export interface BusScanExtra {
+  port: string | null
+  motor_type: string | null
+  baud_rate: number | null
+  scanned_to: number // highest id pinged so far at this baud rate
+  id_range: [number, number]
+  motors: BusScanMotor[]
+  configured: number[]
+  done: boolean
+}
+
+export interface BusScanResult {
+  port: string | null
+  motor_type: string | null
+  motors: BusScanMotor[]
+  motor_ids: number[]
+  configured: number[]
+  missing: number[] // configured but not on the bus
+  unconfigured: number[] // on the bus but not in the config
+  mixed_baud: boolean
+  baud_rates: number[]
+  simulated?: boolean
+}
+
+// usb.presence: known USB serial devices the PC sees (by vendor id), 1 Hz.
+// "present" is the board being plugged in; a session is the motors answering.
+export interface UsbDevice {
+  device: string
+  description: string
+  kind: string // dynamixel | feetech | oh_board | tactile_sensor | mock
+}
+
+export interface UsbPresence {
+  present: boolean
+  devices: UsbDevice[]
+  motor_port: string | null // the session's motor port, when connected
+}
+
+// motors.state: raw shaft state per motor id, 10 Hz while the motors are read.
+export interface MotorsState {
+  positions: Record<string, number> // degrees
+  velocities: Record<string, number> // degrees/s
+  currents: Record<string, number> // mA
+}
+
 export interface OperationLogLine {
   seq: number
   t: number
@@ -918,6 +1453,8 @@ export const TOPICS = {
   jointsCorrection: 'joints.correction',
   motorsTelemetry: 'motors.telemetry',
   motorsFaults: 'motors.faults',
+  motorsState: 'motors.state',
+  usbPresence: 'usb.presence',
   stats: 'stats',
   sensorsHealth: 'sensors.health',
   teleopState: 'teleop.state',
@@ -1279,4 +1816,128 @@ export interface ChangelogDoc {
   /** True while an indicator file beside the backend dismisses this release. */
   dismissed: boolean
   markdown: string
+}
+
+// Hanging-weight run (motor_hang): stations of one motor and one weight each,
+// one row per station per cycle. Currents are along the lift, positive while
+// the motor carries the weight; forces are tendon N. Hold friction comes from
+// the two holds (after lifting: weight + friction, after lowering: weight −
+// friction); on a tube run less the motor's own from its calibration.
+export interface HangRow {
+  cycle: number
+  t_s: number
+  up_ma: number | null
+  down_ma: number | null
+  hold_top_ma: number | null
+  hold_bottom_ma: number | null
+  up_n: number | null
+  down_n: number | null
+  friction_n: number | null
+  weight_n: number | null
+  weight_pct: number | null
+  loss_pct: number | null
+  peak_ma: number | null
+  temp_c: number | null
+  cycle_s: number | null
+  end_err_deg: number | null
+  hold_friction_n: number | null
+  hold_friction_pct: number | null
+  motor_friction_n: number | null
+  tube_friction_n: number | null
+}
+
+export type HangColumns = { [K in keyof HangRow]: (HangRow[K] | null)[] }
+
+// GET /api/hang/history — per motor id.
+export interface HangHistory {
+  run_id: string | null
+  motors: Record<string, { stride: number; rows: HangColumns }>
+}
+
+export type HangStopReason = 'done' | 'duration' | 'stopped' | 'estop' | 'out' | 'fault' | 'error'
+
+// A tube test, a motor calibration with the weight straight from the spool, or
+// one card of a bend campaign (motor_bend).
+export type HangRunType = 'tube' | 'calibration' | 'bend'
+
+export interface HangStation {
+  motor_id: number
+  label: string
+  bottom_deg: number
+  top_deg: number
+  // PTFE liner in this station's tube; null on calibration runs.
+  ptfe: boolean | null
+  // Angle of the thread between motor and bearing, as set for the run.
+  angle_deg: number | null
+  // This station's own weight.
+  mass_kg: number
+  weight_n: number
+  state: 'active' | 'resting' | 'out'
+  out_reason: 'temp' | 'cooling' | 'stall' | 'fault' | 'swapped' | null
+  out_detail: string | null
+  cycle: number
+  temp_c: number | null
+  temp_start_c: number | null
+  pauses: number
+  paused_s: number
+  current_sign: number
+  // The motor's own friction at this weight, from its calibration (tube runs).
+  motor_friction_n: number | null
+  last: HangRow | null
+  live: { cmd_deg?: number | null; position_deg?: number; velocity_deg_s?: number; current?: number }
+}
+
+export interface HangExtra {
+  run_type: HangRunType
+  mass_kg: number
+  weight_n: number
+  n_per_ma: number
+  cycle: number
+  cycles: number
+  duration_h: number
+  phase: string
+  speed_deg_s: number
+  pause_c: number
+  resume_c: number
+  temp_limit_c: number
+  elapsed_s: number
+  stations: HangStation[]
+  stop_reason: HangStopReason | null
+  stop_detail: string | null
+  log: { file: string; files: string[]; rows: number; dir: string }
+  // Bend runs only: the first cycles left out of the result, and the card.
+  warmup_cycles?: number
+  bend?: BendLive
+}
+
+// What a running (or just ended) bend run says about itself.
+export interface BendLive {
+  campaign: string
+  name: string
+  radius_mm: number | null
+  angle_deg: number
+  cell: string
+  direction: 'left' | 'right' | null
+  run: string
+  lanes: Record<string, string> // motor id → lane key
+}
+
+// One calibration run's result for one motor: median hold friction over the
+// second half of the run, weight hanging straight from the spool.
+export interface HangCalPoint {
+  mass_kg: number
+  weight_n: number
+  friction_n: number
+  friction_pct: number
+  cycles: number
+  speed_deg_s: number
+  temp_c: number | null
+  date: string
+  run_id: string | null
+}
+
+// GET /api/hang/calibration — per motor id; fit is motor friction = a + b × weight (N)
+// from two weights or more.
+export interface HangCalibration {
+  motors: Record<string, { points: HangCalPoint[]; fit: { a: number; b: number; n: number } | null }>
 }

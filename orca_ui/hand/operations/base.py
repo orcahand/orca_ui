@@ -39,6 +39,11 @@ class OpContext:
         self._input_queue = input_queue
         self._torque_off_failed: dict | None = None
 
+    @property
+    def run_id(self) -> str | None:
+        snapshot = self._manager.snapshot() or {}
+        return snapshot.get("run_id")
+
     # ----- snapshot updates ---------------------------------------------------
 
     def set_phase(self, phase: str, detail: str | None = None,

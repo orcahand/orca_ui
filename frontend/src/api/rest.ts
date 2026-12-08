@@ -1,5 +1,6 @@
 // Thin fetch wrappers over the REST API. Errors carry the backend's detail.
 
+import type { BendCampaign, BendCampaignInfo, BendLane, BendPlan, BendRun } from '../bend/bendTypes'
 import type {
   MotorConfigSchema,
   MotorConfigValues,
@@ -10,6 +11,10 @@ import type {
   BoardsInfo,
   DemoEntry,
   DirectMotorSnapshot,
+  FingerPresets,
+  FingerCycleReport,
+  FingerPose,
+  FingerSetupStored,
   HandInfo,
   HandStoreInfo,
   ModelMetadata,
@@ -17,6 +22,12 @@ import type {
   ModelsInfo,
   OperationLogPayload,
   OperationSnapshot,
+  HangCalibration,
+  HangHistory,
+  LoadHistory,
+  LoadSetupStored,
+  ThermalHistory,
+  ThermalSetupStored,
   PortInfo,
   PoseEntry,
   Stats,
@@ -97,8 +108,18 @@ export const api = {
   rescan: () =>
     post<{ ok: boolean; status: StatusSnapshot }>('/api/rescan'),
   reconnect: () => post<{ status: StatusSnapshot }>('/api/reconnect'),
+  // Bench only: adopt a motor set (a bus scan's answer, each bus id with the
+  // number the operator gives it) and reconnect.
+  benchMotors: (motors: { id: number; number: number }[]) =>
+    post<{
+      motors: { id: number; number: number }[]
+      changed: boolean
+      status: StatusSnapshot
+    }>('/api/bench/motors', { motors }),
   // Closes the session and holds the ports free; only reconnect() lifts it.
   disconnect: () => post<{ status: StatusSnapshot }>('/api/disconnect'),
+  // Ends and erases the program the board runs by itself, then reconnects.
+  boardRunStop: () => post<{ status: StatusSnapshot }>('/api/board-run/stop'),
 
   // Scans free serial ports on the backend, so it can take a moment.
   boards: () => request<BoardsInfo>('/api/boards'),
@@ -116,6 +137,12 @@ export const api = {
   boardCalibration: (choice: 'use_board' | 'keep_session' | 'keep_until_change') =>
     post<{ written: string | null }>('/api/hand/calibration/board', { choice }),
   dismissLegacyFiles: () => post<HandStoreInfo>('/api/hand/legacy_files/dismiss'),
+  // Hold (torque on) or release one motor; the torque flag is on while any is held.
+  motorTorque: (id: number, enabled: boolean) =>
+    post<{ motor: number; held: boolean; held_motors: number[] }>(
+      `/api/motors/${id}/torque`,
+      { enabled },
+    ),
   // Clears a latched hardware error. The motor's torque is restored if the hand has torque.
   rebootMotor: (id: number) =>
     post<{
@@ -180,7 +207,82 @@ export const api = {
   operationResume: () => post<{ ok: boolean }>('/api/operation/resume'),
   operationInput: (value: string) =>
     post<{ ok: boolean }>('/api/operation/input', { value }),
+  fingerSetup: () => request<FingerSetupStored>('/api/fingers/setup'),
+  saveFingerSetup: (body: Partial<FingerSetupStored>) =>
+    request<FingerSetupStored>('/api/fingers/setup', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  fingerPresets: () => request<FingerPresets>('/api/fingers/presets'),
+  saveFingerPreset: (name: string) =>
+    request<FingerPresets>(`/api/fingers/presets/${encodeURIComponent(name)}`, { method: 'PUT' }),
+  loadFingerPreset: (name: string) =>
+    post<FingerSetupStored>(`/api/fingers/presets/${encodeURIComponent(name)}/load`),
+  deleteFingerPreset: (name: string) =>
+    request<FingerPresets>(`/api/fingers/presets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  // Only while finger control is engaged (409 otherwise).
+  // Walk the engaged run through poses; a slider target ends the cycle.
+  fingerCycle: (poses: FingerPose[], cycles: number, dwellS: number, speedDegS?: number, skip?: string[]) =>
+    post<FingerCycleReport>('/api/fingers/cycle', {
+      poses,
+      cycles,
+      dwell_s: dwellS,
+      speed_deg_s: speedDegS ?? null,
+      skip: skip ?? null,
+    }),
+  fingerCycleSkip: (joints: string[]) =>
+    put<{ skip: string[] }>('/api/fingers/cycle/skip', { joints }),
+  fingerCycleStop: () => request<{ stopped: boolean }>('/api/fingers/cycle', { method: 'DELETE' }),
+  fingerTargets: (targets: Record<string, number>, speedDegS?: number) =>
+    post<{ targets: Record<string, number>; speed_deg_s: number }>('/api/fingers/targets', {
+      targets,
+      speed_deg_s: speedDegS ?? null,
+    }),
+  loadHistory: () => request<LoadHistory>('/api/load/history'),
+  hangHistory: () => request<HangHistory>('/api/hang/history'),
+  hangCalibration: () => request<HangCalibration>('/api/hang/calibration'),
+  // Without massKg, every point of that motor.
+  deleteHangCalibration: (motorId: number, massKg?: number) =>
+    request<HangCalibration>(
+      `/api/hang/calibration/${motorId}${massKg === undefined ? '' : `?mass_kg=${massKg}`}`,
+      { method: 'DELETE' },
+    ),
+  bendCampaigns: () =>
+    request<{ campaigns: BendCampaignInfo[]; root: string; default_root: string }>('/api/bend/campaigns'),
+  bendCampaign: (id: string) => request<{ campaign: BendCampaign; runs: BendRun[] }>(`/api/bend/campaigns/${id}`),
+  createBendCampaign: (body: { name: string; lanes?: BendLane[]; plan?: Partial<BendPlan>; notes?: string }) =>
+    post<BendCampaign>('/api/bend/campaigns', body),
+  updateBendCampaign: (id: string, body: Partial<Pick<BendCampaign, 'name' | 'notes' | 'lanes' | 'plan' | 'skipped'>>) =>
+    put<BendCampaign>(`/api/bend/campaigns/${id}`, body),
+  // Moves the folder to _trash beside the campaigns; nothing is erased.
+  deleteBendCampaign: (id: string) => del<{ ok: boolean }>(`/api/bend/campaigns/${id}`),
+  updateBendRun: (id: string, runId: string, body: { ignored?: boolean; notes?: string }) =>
+    request<BendRun>(`/api/bend/campaigns/${id}/runs/${runId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteBendRun: (id: string, runId: string) => del<{ ok: boolean }>(`/api/bend/campaigns/${id}/runs/${runId}`),
+  revealBendCampaign: (id: string) => post<{ dir: string }>(`/api/bend/campaigns/${id}/reveal`),
+  setBendRoot: (root: string) => put<{ root: string; default_root: string }>('/api/bend/settings', { root }),
+  loadSetup: () => request<LoadSetupStored>('/api/load/setup'),
+  saveLoadSetup: (body: Partial<LoadSetupStored>) =>
+    request<LoadSetupStored>('/api/load/setup', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  thermalHistory: () => request<ThermalHistory>('/api/thermal/history'),
+  thermalSetup: () => request<ThermalSetupStored>('/api/thermal/setup'),
+  saveThermalSetup: (body: Partial<ThermalSetupStored>) =>
+    request<ThermalSetupStored>('/api/thermal/setup', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   // Never raises server-side; always 200 with a report of what was actioned.
+  quit: () => post<{ ok: boolean }>('/api/quit'),
   estop: () =>
     post<{ ok: boolean; report: Record<string, unknown> }>('/api/estop'),
 

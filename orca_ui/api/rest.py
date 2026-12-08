@@ -3,6 +3,8 @@ FastAPI's threadpool, never on the event loop."""
 
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, HTTPException
 
 from orca_ui.api import schemas
@@ -221,6 +223,295 @@ def build_router(service: HandService) -> APIRouter:
         them, keeping the session up.
         """
         return {"ok": True, "status": service.rescan()}
+    @router.get("/bench/logs/{name}")
+    def bench_log(name: str):
+        """A cycle run's CSV, by the file name the run reported."""
+        from fastapi.responses import FileResponse
+
+        from orca_ui.hand.operations.bench import cycle_log_dir
+
+        if name != os.path.basename(name) or not name.endswith(".csv"):
+            raise HTTPException(status_code=404, detail="no such log")
+        path = os.path.join(cycle_log_dir(service.settings), name)
+        if not os.path.isfile(path):
+            raise HTTPException(status_code=404, detail="no such log")
+        return FileResponse(path, media_type="text/csv", filename=name)
+
+    @router.get("/thermal/history")
+    def thermal_history():
+        """The current (or last) thermal run's temperature history, for a
+        page that opens mid-run or reloads."""
+        from orca_ui.hand.operations.thermal import ThermalTestOperation
+
+        operation = _manager().operation
+        if not isinstance(operation, ThermalTestOperation):
+            return {"run_id": None, "t_s": [], "temps": {}, "currents": {}}
+        return operation.history()
+
+    @router.get("/thermal/setup")
+    def thermal_setup():
+        """The thermal page's remembered setup: coupled pairs (with their
+        last coupling check), waveform settings, which motors are in."""
+        from orca_ui.hand.operations.thermal import load_setup
+
+        return load_setup(service.settings)
+
+    @router.put("/thermal/setup")
+    def thermal_setup_save(body: dict):
+        from orca_ui.hand.operations.thermal import save_setup
+
+        return guard(save_setup, service.settings, body)
+
+    @router.get("/load/history")
+    def load_history():
+        """The current (or last) load run's per-cycle history, for a page
+        that opens mid-run or reloads."""
+        from orca_ui.hand.operations.load import MotorLoadOperation, _empty_history
+
+        operation = _manager().operation
+        if not isinstance(operation, MotorLoadOperation):
+            return _empty_history(None)
+        return operation.history()
+
+    @router.post("/board-run/stop")
+    def board_run_stop():
+        """End the program the board runs alone, erase it, and reconnect."""
+        return guard(service.stop_board_run)
+
+    @router.get("/hang/history")
+    def hang_history():
+        """The current (or last) hanging-weight run's per-cycle history."""
+        from orca_ui.hand.operations.hang import MotorHangOperation, empty_history
+
+        operation = _manager().operation
+        if not isinstance(operation, MotorHangOperation):
+            return empty_history(None)
+        return operation.history()
+
+    @router.get("/hang/calibration")
+    def hang_calibration():
+        """Each motor's own friction per weight, from calibration runs with no
+        tube, and the line a + b × weight (N) fitted through them."""
+        from orca_ui.hand.operations.hang import load_calibration
+
+        return load_calibration(service.settings)
+
+    @router.delete("/hang/calibration/{motor_id}")
+    def hang_calibration_delete(motor_id: int, mass_kg: float | None = None):
+        """Drop a motor's calibration point at ``mass_kg``, or all of its points."""
+        from orca_ui.hand.operations.hang import delete_calibration
+
+        return guard(delete_calibration, service.settings, motor_id, mass_kg)
+
+    # ----- bend bench: campaigns and their runs ------------------------------------
+
+    def _bend_free(campaign_id: str) -> None:
+        """A campaign whose run is going is not moved from under it."""
+        from orca_ui.hand.operations.bend import MotorBendOperation
+
+        manager = _manager()
+        operation = manager.operation
+        if (isinstance(operation, MotorBendOperation) and manager.active()
+                and operation.params["bend"]["campaign"] == campaign_id):
+            raise HTTPException(status_code=409, detail="a run of this campaign is going — stop it first")
+
+    @router.get("/bend/settings")
+    def bend_settings():
+        from orca_ui.hand.operations import bend
+
+        return bend.get_settings(service.settings)
+
+    @router.put("/bend/settings")
+    def bend_settings_save(body: dict):
+        """Where campaigns are kept: ``root``, or empty for the default."""
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.set_root, service.settings, body.get("root"))
+
+    @router.get("/bend/campaigns")
+    def bend_campaigns():
+        from orca_ui.hand.operations import bend
+
+        return {"campaigns": bend.list_campaigns(service.settings), **bend.get_settings(service.settings)}
+
+    @router.post("/bend/campaigns")
+    def bend_campaign_create(body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.create_campaign, service.settings, body)
+
+    @router.get("/bend/campaigns/{campaign_id}")
+    def bend_campaign(campaign_id: str):
+        """A campaign and the summary of every run it has."""
+        from orca_ui.hand.operations import bend
+
+        return {"campaign": guard(bend.load_campaign, service.settings, campaign_id),
+                "runs": guard(bend.list_runs, service.settings, campaign_id)}
+
+    @router.put("/bend/campaigns/{campaign_id}")
+    def bend_campaign_update(campaign_id: str, body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.update_campaign, service.settings, campaign_id, body)
+
+    @router.delete("/bend/campaigns/{campaign_id}")
+    def bend_campaign_delete(campaign_id: str):
+        """Moves the campaign's folder to ``_trash``; nothing is erased."""
+        from orca_ui.hand.operations import bend
+
+        _bend_free(campaign_id)
+        guard(bend.delete_campaign, service.settings, campaign_id)
+        return {"ok": True}
+
+    @router.patch("/bend/campaigns/{campaign_id}/runs/{run_id}")
+    def bend_run_update(campaign_id: str, run_id: str, body: dict):
+        from orca_ui.hand.operations import bend
+
+        return guard(bend.update_run, service.settings, campaign_id, run_id, body)
+
+    @router.delete("/bend/campaigns/{campaign_id}/runs/{run_id}")
+    def bend_run_delete(campaign_id: str, run_id: str):
+        """Moves the run's files to the campaign's ``trash``; nothing is erased."""
+        from orca_ui.hand.operations import bend
+
+        guard(bend.trash_run, service.settings, campaign_id, run_id)
+        return {"ok": True}
+
+    @router.get("/bend/campaigns/{campaign_id}/files/{name}")
+    def bend_run_file(campaign_id: str, name: str):
+        from fastapi.responses import FileResponse
+
+        from orca_ui.hand.operations import bend
+
+        path = guard(bend.run_file, service.settings, campaign_id, name)
+        return FileResponse(path, media_type="text/csv" if name.endswith(".csv") else "application/json",
+                            filename=name)
+
+    @router.get("/bend/campaigns/{campaign_id}/summary.csv")
+    def bend_campaign_summary(campaign_id: str):
+        from fastapi.responses import Response
+
+        from orca_ui.hand.operations import bend
+
+        text = guard(bend.summary_csv, service.settings, campaign_id)
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{campaign_id}-summary.csv"'})
+
+    @router.get("/bend/campaigns/{campaign_id}/export.zip")
+    def bend_campaign_export(campaign_id: str):
+        from fastapi.responses import Response
+
+        from orca_ui.hand.operations import bend
+
+        data = guard(bend.export_zip, service.settings, campaign_id)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{campaign_id}.zip"'})
+
+    @router.post("/bend/campaigns/{campaign_id}/reveal")
+    def bend_campaign_reveal(campaign_id: str):
+        """Open the campaign's folder on the machine the bench runs on."""
+        from orca_ui.hand.operations import bend
+
+        return {"dir": guard(bend.reveal, service.settings, campaign_id)}
+
+    @router.get("/load/setup")
+    def load_test_setup():
+        """The load page's remembered setup: which motor is under test and
+        which loads it, the coupling sense, the DUT's range and the settings.
+        ``slack`` says whether run reports can be posted."""
+        from orca_ui.hand.operations.load import load_setup
+
+        return load_setup(service.settings)
+
+    @router.put("/load/setup")
+    def load_test_setup_save(body: dict):
+        from orca_ui.hand.operations.load import save_setup
+
+        return guard(save_setup, service.settings, body)
+
+    @router.get("/fingers/setup")
+    def finger_setup():
+        """The fingers page's remembered setup: joints (name, motor, the
+        captured open and closed shaft positions, group) and its settings."""
+        from orca_ui.hand.operations.fingers import load_setup
+
+        return load_setup(service.settings)
+
+    @router.put("/fingers/setup")
+    def finger_setup_save(body: dict):
+        from orca_ui.hand.operations.fingers import save_setup
+
+        return guard(save_setup, service.settings, body)
+
+    @router.get("/fingers/presets")
+    def finger_presets():
+        from orca_ui.hand.operations.fingers import list_presets
+
+        return list_presets(service.settings)
+
+    @router.put("/fingers/presets/{name}")
+    def finger_preset_save(name: str):
+        """Keep the setup in force under a name."""
+        from orca_ui.hand.operations.fingers import save_preset
+
+        return guard(save_preset, service.settings, name)
+
+    @router.post("/fingers/presets/{name}/load")
+    def finger_preset_load(name: str):
+        """Make a saved preset the setup in force. 409 while finger control runs."""
+        from orca_ui.hand.operations.fingers import FingerControlOperation, load_preset
+
+        manager = _manager()
+        if isinstance(manager.operation, FingerControlOperation) and manager.active():
+            raise HTTPException(status_code=409, detail="disengage finger control first")
+        return guard(load_preset, service.settings, name)
+
+    @router.delete("/fingers/presets/{name}")
+    def finger_preset_delete(name: str):
+        from orca_ui.hand.operations.fingers import delete_preset
+
+        return guard(delete_preset, service.settings, name)
+
+    @router.post("/fingers/targets")
+    def finger_targets(body: schemas.FingerTargetsRequest):
+        """Joint targets for the engaged finger run: a fraction per joint, 0
+        open to 1 closed. 409 unless finger control is running."""
+        return guard(_finger_run().set_targets, body.targets, body.speed_deg_s)
+
+    def _finger_run():
+        from orca_ui.hand.operations.fingers import FingerControlOperation
+
+        manager = _manager()
+        operation = manager.operation
+        if not isinstance(operation, FingerControlOperation) or not manager.active():
+            raise HTTPException(status_code=409, detail="finger control is not engaged")
+        return operation
+
+    @router.post("/fingers/cycle")
+    def finger_cycle(body: schemas.FingerCycleRequest):
+        """Walk the engaged run through poses, dwell_s at each, cycles times
+        round (0: until stopped). A slider target ends the cycle."""
+        return guard(_finger_run().set_cycle, [p.model_dump() for p in body.poses],
+                     body.cycles, body.dwell_s, body.speed_deg_s, body.skip)
+
+    @router.put("/fingers/cycle/skip")
+    def finger_cycle_skip(body: schemas.FingerCycleSkipRequest):
+        """Joints the cycle leaves alone: they hold, and a slider on one of
+        them does not end the cycle. A joint let back in joins the pose."""
+        return guard(_finger_run().set_cycle_skip, body.joints)
+
+    @router.delete("/fingers/cycle")
+    def finger_cycle_stop():
+        """End the cycle; the joints stay where they are."""
+        return guard(_finger_run().stop_cycle)
+
+    @router.post("/bench/motors")
+    def bench_motors(body: schemas.BenchMotorsRequest):
+        """Adopt a motor set into the bench config and reconnect on it —
+        the step after a bus scan. 409 on a hand model."""
+        motors = ([m.model_dump() for m in body.motors] if body.motors
+                  else list(body.motor_ids or []))
+        return guard(service.set_bench_motors, motors)
 
     @router.post("/reconnect")
     def reconnect():
@@ -430,6 +721,11 @@ def build_router(service: HandService) -> APIRouter:
     def motors_set_profile(motor_id: int, body: schemas.ServoProfileRequest):
         profile = guard(service.set_servo_profile, motor_id, body.model_dump())
         return {"ok": True, "profile": profile}
+
+    @router.post("/motors/{motor_id}/torque")
+    def motor_torque(motor_id: int, body: schemas.HoldMotorRequest):
+        """Hold or release one motor. The torque flag is on while any is held."""
+        return guard(service.hold_motor, motor_id, body.enabled)
 
     @router.post("/motors/{motor_id}/reboot")
     def motor_reboot(motor_id: int):

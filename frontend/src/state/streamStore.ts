@@ -29,7 +29,7 @@ export interface LatestFrames {
     currents: Record<string, number>
     // Raw motor positions in radians, published only in bare motor mode where
     // there is no joint estimate to derive them from.
-    positions: Record<string, number>
+    barePositions: Record<string, number>
     // The motor family's rated max operating temperature (°C), from the
     // backend; null until the first telemetry payload carries it. A datasheet
     // figure: a motor runs past it without stopping.
@@ -40,6 +40,11 @@ export interface LatestFrames {
     shutdownTemps: Record<string, number>
     // Per-motor fault table (bus errors + command adherence), 1 Hz.
     faults: MotorsFaults | null
+    // Raw shaft state (motors.state, opt-in): degrees and degrees/s per
+    // motor id. The bench page's readout; empty until it subscribes.
+    positions: Record<string, number>
+    velocities: Record<string, number>
+    tState: number
   }
   teleop: {
     preview: { jpeg: string; seq: number | null } | null
@@ -60,9 +65,17 @@ export const latest: LatestFrames = {
     tTeleopTarget: 0,
   },
   tactile: { forces: null, taxels: null, tForces: 0, tTaxels: 0 },
-  motors: { temps: {}, currents: {}, positions: {}, maxTempC: null,
-            shutdownTemps: {},
-            faults: null },
+  motors: {
+    temps: {},
+    currents: {},
+    positions: {},
+    barePositions: {},
+    maxTempC: null,
+    shutdownTemps: {},
+    faults: null,
+    velocities: {},
+    tState: 0,
+  },
   teleop: { preview: null },
   stats: null,
   health: null,

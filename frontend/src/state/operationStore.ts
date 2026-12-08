@@ -27,6 +27,16 @@ const OPERATION_LABELS: Record<string, string> = {
   tension_sweep: 'tension sweep',
   run_in: 'run-in',
   number_fingertip: 'fingertip numbering',
+  motor_cycle: 'motor cycle',
+  motor_thermal: 'thermal test',
+  motor_load: 'load test',
+  motor_noload: 'no-load run',
+  motor_hang: 'hanging-weight run',
+  motor_bend: 'bend run',
+  pair_discovery: 'pair discovery',
+  finger_control: 'finger control',
+  bus_scan: 'bus scan',
+  motor_reprogram: 're-programming IDs',
 }
 
 export function operationLabel(kind: string): string {

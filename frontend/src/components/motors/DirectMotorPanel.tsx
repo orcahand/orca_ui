@@ -515,7 +515,7 @@ function BenchMotorRow({
     useState<{ mean: number; peak: number } | null>(null)
 
   useStreamFrame((frames) => {
-    const pos = frames.motors.positions?.[String(motor.id)]
+    const pos = frames.motors.barePositions?.[String(motor.id)]
     const mA = frames.motors.currents?.[String(motor.id)]
     const tempC = frames.motors.temps?.[String(motor.id)]
     if (mA !== undefined) {

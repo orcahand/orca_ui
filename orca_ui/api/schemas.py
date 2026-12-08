@@ -19,6 +19,57 @@ class ChangelogSeenRequest(BaseModel):
     dismissed: bool
 
 
+class HoldMotorRequest(BaseModel):
+    """Hold (true) or release (false) one motor."""
+
+    enabled: bool
+
+
+class BenchMotorAssignment(BaseModel):
+    """One bench motor: its bus id and the number the operator calls it."""
+
+    id: int
+    number: int
+
+
+class BenchMotorsRequest(BaseModel):
+    """The motor set the bench config should name (a bus scan's answer):
+    either explicit assignments, or bare ids that keep their numbers."""
+
+    motors: Optional[list[BenchMotorAssignment]] = None
+    motor_ids: Optional[list[int]] = None
+
+
+class FingerTargetsRequest(BaseModel):
+    """Where the engaged finger run should glide to: fraction per joint name."""
+
+    targets: dict[str, float]
+    speed_deg_s: Optional[float] = None
+
+
+class FingerPose(BaseModel):
+    name: str
+    targets: dict[str, float]
+
+
+class FingerCycleRequest(BaseModel):
+    """Poses the engaged finger run walks through, dwell_s at each once the
+    joints have arrived, cycles times round (0: until stopped)."""
+
+    poses: list[FingerPose]
+    cycles: int = 0
+    dwell_s: float = 0.5
+    speed_deg_s: Optional[float] = None
+    # Joints the cycle leaves where they are; their sliders stay live.
+    skip: Optional[list[str]] = None
+
+
+class FingerCycleSkipRequest(BaseModel):
+    """Joints the cycle leaves alone, replacing the previous set."""
+
+    joints: list[str]
+
+
 class ModelSelectRequest(BaseModel):
     """Which hand config to run. ``name`` null hands the choice back to
     hardware detection; ``version`` defaults to the model's newest."""

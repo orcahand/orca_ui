@@ -14,9 +14,9 @@ import sys
 from orca_ui.settings import UiSettings
 
 
-def parse_args(argv=None, *, prog: str = "orca-ui") -> argparse.Namespace:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog=prog,
+        prog="orca-ui",
         description="Web UI for the ORCA Hand: sensor visualization, motor "
                     "control, and a 3D hand view.",
     )
@@ -73,6 +73,10 @@ def parse_args(argv=None, *, prog: str = "orca-ui") -> argparse.Namespace:
                         help="HTTP port (default: 5001).")
     parser.add_argument("--no-browser", action="store_true",
                         help="Don't automatically open a browser window on startup.")
+    parser.add_argument("--keep-running", action="store_true",
+                        help="Stay up after the browser window is closed. By "
+                             "default the server exits once the last tab has "
+                             "been gone for a few seconds (never during a run).")
     parser.add_argument("--fast-hz", type=float, default=60.0,
                         help="Sampling rate for encoder/tactile telemetry "
                              "(in-memory reads; default 60).")
@@ -197,8 +201,8 @@ def _resolve_bare_config(args) -> str:
     return bare_mode.synthesize_config(scan)
 
 
-def build_settings(argv=None, *, prog: str = "orca-ui") -> UiSettings:
-    args = parse_args(argv, prog=prog)
+def build_settings(argv=None) -> UiSettings:
+    args = parse_args(argv)
     config_path, model_pinned = resolve_config_path(args)
     return UiSettings(
         config_path=config_path,
@@ -212,6 +216,7 @@ def build_settings(argv=None, *, prog: str = "orca-ui") -> UiSettings:
         host=args.host,
         port=args.port,
         open_browser=not args.no_browser,
+        exit_on_close=not args.keep_running,
         fast_hz=args.fast_hz,
         mid_hz=args.mid_hz,
         slow_hz=args.slow_hz,
@@ -232,10 +237,35 @@ def configure_logging() -> None:
     logging.basicConfig(level=logging.WARNING)
 
 
-def main(argv=None, *, product: str = "ORCA UI", prog: str = "orca-ui",
-         page: str = "") -> None:
-    """Serve the console. ``orca-bench`` runs the same stack under its own
-    name and opens its own page (``page``) instead of the console's."""
+def _reachable_ips() -> list[str]:
+    """Non-loopback IPv4s this machine is reachable on, without extra deps:
+    the source address of a routed UDP socket, probed once toward the
+    internet (LAN address) and once toward Tailscale's resolver (tailnet
+    address, when Tailscale is up). Nothing is actually sent."""
+    import socket
+
+    ips: list[str] = []
+    for probe in ("8.8.8.8", "100.100.100.100"):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.connect((probe, 53))
+                ip = sock.getsockname()[0]
+            finally:
+                sock.close()
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+        except OSError:
+            continue
+    return ips
+
+
+def run_server(settings: UiSettings, *, product: str = "ORCA UI",
+               mode: str | None = None) -> None:
+    """Print the banner, build the app, open the browser, serve. Shared by
+    the console (``orca-ui``) and the bench (``orca-bench``), which differ in
+    what they are called and how they are configured, not in what runs
+    underneath."""
     import uvicorn
     from orca_ui.console import install_stdout_dedupe
     from orca_ui.core_source import resolve as resolve_core_source
@@ -243,19 +273,30 @@ def main(argv=None, *, product: str = "ORCA UI", prog: str = "orca-ui",
     from orca_ui.server import create_app
 
     configure_logging()
-    settings = build_settings(argv, prog=prog)
     moved = prepare_ui_home(settings.library_dir)
 
-    mode = "MOCK — no hardware" if settings.mock else "hardware"
-    if settings.mock is False and not settings.motors_enabled:
-        mode += ", sensors only (--no-motors)"
+    if mode is None:
+        mode = "MOCK — no hardware" if settings.mock else "hardware"
+        if settings.mock is False and not settings.motors_enabled:
+            mode += ", sensors only (--no-motors)"
     # Which orca_core is driving the hardware is invisible otherwise: a dev
     # checkout and the release it was cut from carry the same version string.
     core = resolve_core_source()
     rule = "─" * 62
     provisional = "" if settings.model_pinned else "  (re-detected while running)"
+    exposed = settings.host not in ("127.0.0.1", "localhost", "::1")
+    network = ""
+    if exposed:
+        urls = " · ".join(
+            f"http://{ip}:{settings.port}" for ip in _reachable_ips())
+        if urls:
+            network = f"  network   {urls}\n"
+        network += ("  caution   exposed beyond localhost — anyone who can "
+                    "reach the port can move the motors\n")
+    label = f"{product:<9}"
     print(f"\n{rule}\n"
-          f"  {product:<9} http://localhost:{settings.port}{page}\n"
+          f"  {label} http://localhost:{settings.port}\n"
+          f"{network}"
           f"  config    {settings.config_path}{provisional}\n"
           f"  mode      {mode}\n"
           f"  core      {core.summary()}\n"
@@ -272,12 +313,16 @@ def main(argv=None, *, product: str = "ORCA UI", prog: str = "orca-ui",
     if settings.open_browser:
         from orca_ui.browser import launch_after_startup
         # Browser targets localhost even when bound wider.
-        launch_after_startup(f"http://localhost:{settings.port}{page}")
+        launch_after_startup(f"http://localhost:{settings.port}")
 
     # access_log=False: per-request lines (assets, 60 Hz websocket chatter's
     # HTTP siblings) drown the hardware diagnostics that actually matter.
     uvicorn.run(app, host=settings.host, port=settings.port,
                 log_level="info", access_log=False)
+
+
+def main(argv=None) -> None:
+    run_server(build_settings(argv))
 
 
 if __name__ == "__main__":

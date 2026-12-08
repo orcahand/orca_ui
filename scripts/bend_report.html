@@ -1,0 +1,1360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bend friction analysis</title>
+<style>
+:root {
+  color-scheme: light;
+  --plane: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10);
+  --wash: rgba(11, 11, 11, 0.04); --band: rgba(11, 11, 11, 0.07); --note: #8a5a00;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --heat-lo: #cce3fd; --heat-hi: #0e3d7e; --heat-ink-lo: #191919; --heat-ink-hi: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
+    --wash: rgba(255, 255, 255, 0.05); --band: rgba(255, 255, 255, 0.09); --note: #fbb315;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --heat-lo: #1b2c44; --heat-hi: #b6d5f8; --heat-ink-lo: #efefef; --heat-ink-hi: #0b0b0b;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
+  --wash: rgba(255, 255, 255, 0.05); --band: rgba(255, 255, 255, 0.09); --note: #fbb315;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --heat-lo: #1b2c44; --heat-hi: #b6d5f8; --heat-ink-lo: #efefef; --heat-ink-hi: #0b0b0b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 24px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 0 0 2px; }
+h3 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }
+p { margin: 0 0 8px; }
+.sub { color: var(--ink2); margin: 0 0 12px; max-width: 78ch; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-top: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+.tile-label { color: var(--ink2); font-size: 13px; }
+.tile-value { font-size: 28px; font-weight: 600; line-height: 1.25; margin: 2px 0; }
+.tile-note { color: var(--ink2); font-size: 12px; }
+
+.filters { position: sticky; top: 0; z-index: 5; background: var(--plane); padding: 10px 0; margin-top: 12px;
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; border-bottom: 1px solid var(--border); }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink2); }
+.field > span { white-space: nowrap; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; padding: 5px 10px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--axis); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.seg button:hover:not([aria-pressed="true"]) { background: var(--wash); }
+select, input[type="number"] { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 5px 8px; }
+input[type="number"] { width: 68px; font-variant-numeric: tabular-nums; }
+label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink); cursor: pointer; }
+button.plain { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis);
+  border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button.plain:hover { background: var(--wash); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink2); margin: 6px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key-line { width: 18px; height: 0; border-top: 2px solid var(--ink2); }
+.key-dash { width: 18px; height: 0; border-top: 2px dashed var(--ink2); }
+.key-band { width: 18px; height: 10px; background: var(--band); }
+.key-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink2); }
+.key-ring { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--ink2); }
+.key-square { width: 9px; height: 9px; background: var(--ink2); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
+.two.lead { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+@media (max-width: 860px) { .two.lead { grid-template-columns: minmax(0, 1fr); } }
+.panels { display: grid; gap: 12px; }
+.chart { position: relative; }
+.chart svg { display: block; max-width: 100%; height: auto; }
+svg text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink2); font-variant-numeric: tabular-nums; }
+svg text.title { font-size: 12px; fill: var(--ink); font-weight: 600; }
+svg .grid { stroke: var(--grid); stroke-width: 1; }
+svg .axis { stroke: var(--axis); stroke-width: 1; }
+svg .hair { stroke: var(--axis); stroke-width: 1; pointer-events: none; }
+
+table { border-collapse: collapse; font-size: 13px; }
+th, td { padding: 5px 10px; text-align: right; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+th { font-weight: 500; color: var(--ink2); }
+td.l, th.l { text-align: left; }
+.scroll { overflow-x: auto; }
+.matrix td.cell { min-width: 96px; text-align: center; border: 2px solid var(--surface); border-radius: 6px; cursor: default; }
+.matrix td.cell b { font-size: 16px; font-weight: 600; display: block; }
+.matrix td.cell small { font-size: 11px; opacity: 0.85; }
+.matrix td.empty { color: var(--ink2); background: var(--wash); }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+.params { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 16px; margin: 10px 0; }
+.param { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.param .name { min-width: 54px; }
+.param small { color: var(--ink2); }
+.notes { margin: 0; padding-left: 18px; }
+.notes li { margin-bottom: 6px; max-width: 86ch; }
+.flag { color: var(--note); font-weight: 600; }
+details summary { cursor: pointer; color: var(--ink2); margin-top: 8px; }
+#tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); padding: 8px 10px; font-size: 12px; max-width: 320px; display: none; }
+#tip .tip-title { color: var(--ink2); margin-bottom: 4px; }
+#tip .tip-row { display: flex; align-items: center; gap: 8px; }
+#tip .tip-row b { font-variant-numeric: tabular-nums; }
+#tip .tip-row span.name { color: var(--ink2); }
+#tip i { width: 12px; height: 0; border-top: 2px solid var(--ink2); flex: none; }
+footer { color: var(--ink2); font-size: 12px; margin-top: 24px; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--wash); padding: 1px 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bend friction analysis</h1>
+  <p class="sub" id="lede"></p>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="filters" id="filters"></div>
+
+  <section class="card">
+    <h2 id="main-title"></h2>
+    <p class="sub" id="main-sub"></p>
+    <div class="two lead">
+      <div>
+        <h3>By wrap angle, one line per radius</h3>
+        <div class="legend" id="angle-legend"></div>
+        <div class="chart" id="angle-chart"></div>
+      </div>
+      <div>
+        <h3>By radius, one panel per wrap angle</h3>
+        <div class="legend" id="radius-legend"></div>
+        <div class="chart panels" id="radius-chart"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Every card</h2>
+    <p class="sub" id="matrix-sub"></p>
+    <div class="scroll"><table class="matrix" id="matrix"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Model fit</h2>
+    <p class="sub">The model says how much of the tension a bend takes; it is fitted to every card result selected above. Tick a number to let the fit choose it, untick it to hold it at the value in the box.</p>
+    <div class="row">
+      <label class="field"><span>Model</span><select id="model"></select></label>
+      <button class="plain" id="reset-params">Back to the starting values</button>
+    </div>
+    <p class="sub" id="model-note" style="margin-top:8px"></p>
+    <div class="params" id="params"></div>
+    <div class="two">
+      <div>
+        <h3>Result</h3>
+        <div class="scroll"><table id="fit-table"></table></div>
+        <p class="sub" id="fit-note" style="margin-top:8px"></p>
+        <h3 style="margin-top:14px">Each lane and weight on its own</h3>
+        <div class="scroll"><table id="group-table"></table></div>
+      </div>
+      <div>
+        <h3>Measured against the model, one dot per card result</h3>
+        <div class="legend" id="scatter-legend"></div>
+        <div class="chart" id="scatter-chart"></div>
+      </div>
+    </div>
+    <div class="two" style="margin-top:14px">
+      <div>
+        <h3>Which model fits best</h3>
+        <div class="scroll"><table id="compare-table"></table></div>
+        <p class="sub" id="compare-note" style="margin-top:8px"></p>
+      </div>
+      <div>
+        <h3>How much the answer depends on the choices above</h3>
+        <div class="scroll"><table id="sense-table"></table></div>
+        <p class="sub" style="margin-top:8px">The friction coefficient of the plain capstan model, for each way of reading the motor and each zero line. Where these disagree, the data does not settle the number yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>The runs in the order they were made</h2>
+    <p class="sub" id="time-sub"></p>
+    <div class="legend" id="time-legend"></div>
+    <div class="chart panels" id="time-chart"></div>
+  </section>
+
+  <section class="card">
+    <h2>Inside a run</h2>
+    <p class="sub" id="drift-sub"></p>
+    <div class="legend" id="drift-legend"></div>
+    <div class="chart panels" id="drift-chart"></div>
+  </section>
+
+  <section class="card">
+    <h2>What to keep in mind</h2>
+    <ul class="notes" id="notes"></ul>
+  </section>
+
+  <section class="card">
+    <h2>How the numbers are worked out</h2>
+    <ul class="notes">
+      <li><b>Lift current.</b> The current the motor takes while it lifts the weight at constant speed, averaged over the stroke, minus the current it takes to turn with nothing on it. Through a bend the motor has to pull harder by the factor e<sup>λ</sup>, so λ of the bend is the logarithm of the lift current with the card over the lift current of the straight run.</li>
+      <li><b>Hold after lifting.</b> The same ratio, taken from the current that holds the weight still at the top of the stroke.</li>
+      <li><b>Hold ratio.</b> The number the Bend tab shows: half the logarithm of the holding current after lifting over the holding current after lowering, minus the same for the straight run. It assumes the weight pulls the motor back when it is lowered.</li>
+      <li><b>Loss</b> = 1 − e<sup>−λ</sup>, the share of the tension that does not get through the bend. <b>μ</b> = λ / wrap angle in radians.</li>
+      <li><b>Zero line.</b> A bend is whatever a card run shows beyond the straight run of the same lane, weight and speed. It is taken from the straight runs, or fitted together with the model as one offset per lane and weight.</li>
+      <li><b>Run-to-run scatter.</b> The standard deviation between runs that repeat the same card on the same lane with the same weight.</li>
+      <li><b>Intervals.</b> 95 % of 200 refits to the card results drawn again at random. They show how much the scatter of the points moves the fit, not a shift of the zero line as a whole.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>All results</h2>
+    <p class="sub" id="table-sub"></p>
+    <div class="row" style="margin-bottom:8px"><button class="plain" id="download">Download this table (.csv)</button></div>
+    <div class="scroll"><table id="runs-table"></table></div>
+    <details><summary id="skipped-summary"></summary><div class="scroll"><table id="skipped-table"></table></div></details>
+  </section>
+
+  <footer id="footer"></footer>
+</main>
+<div id="tip" role="status"></div>
+
+<script>
+'use strict'
+const DATA = /*__DATA__*/null
+
+// ---------------------------------------------------------------- small tools
+const G = 9.81
+const MIN_CYCLES = 10
+const BOOT = 200
+const BOOT_MS = 600
+const NS = 'http://www.w3.org/2000/svg'
+const $ = (id) => document.getElementById(id)
+const rad = (deg) => (deg * Math.PI) / 180
+const sum = (a) => a.reduce((s, v) => s + v, 0)
+const mean = (a) => (a.length ? sum(a) / a.length : NaN)
+const sdev = (a) => {
+  if (a.length < 2) return NaN
+  const m = mean(a)
+  return Math.sqrt(sum(a.map((v) => (v - m) ** 2)) / (a.length - 1))
+}
+const quantile = (sorted, q) => {
+  const i = (sorted.length - 1) * q
+  const lo = Math.floor(i)
+  const hi = Math.ceil(i)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo)
+}
+const fmt = (v, d = 1) => {
+  if (v === null || !Number.isFinite(v)) return '—'
+  const text = v.toFixed(d)
+  return (Number(text) === 0 ? (0).toFixed(d) : text).replace('-', '−')
+}
+const signed = (v, d = 1) => (Number.isFinite(v) && Number(v.toFixed(d)) > 0 ? '+' : '') + fmt(v, d)
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const dayText = (iso) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`
+const whenText = (iso) => `${dayText(iso)} ${iso.slice(11, 16)}`
+const cardText = (R, th) => (R === null ? 'straight' : `R ${R} mm · ${th}°`)
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+const listText = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`)
+
+function H(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue
+    if (k === 'text') e.textContent = v
+    else if (k === 'class') e.className = v
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v)
+    else if (k === 'style') e.style.cssText = v
+    else e.setAttribute(k, v === true ? '' : v)
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid)
+  return e
+}
+function S(tag, attrs = {}, ...kids) {
+  const e = document.createElementNS(NS, tag)
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) e.setAttribute(k, v)
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) e.append(kid)
+  return e
+}
+const clear = (node) => { node.replaceChildren(); return node }
+
+// ---------------------------------------------------------------- what is in the data
+const MODELS = {
+  capstan: { name: 'Capstan: one friction coefficient', params: ['mu'],
+    note: 'λ = μ·θ. The loss depends on the wrap angle only, not on the radius or the weight.' },
+  radius: { name: 'Capstan with a radius term', params: ['mu', 'R0'],
+    note: 'λ = μ·θ·(1 + R₀/R). R₀ above zero means a tighter bend costs more; below zero, less.' },
+  explorer: { name: 'Friction Explorer model, tube held to the card', params: ['mu0', 'k', 'sigma', 'd'],
+    note: 'The model of the Friction Explorer without straightening: μ rises with the line pressure p = F/(R·d) of the cord on the liner, μ = μ₀·[1 + k·min(12, (p/σ)²)], integrated along the bend.' },
+  explorerFree: { name: 'Friction Explorer model, tube free to straighten', params: ['mu0', 'k', 'sigma', 'd', 'fmin', 'EI'],
+    note: 'The full model of the Friction Explorer: as above, and the tube straightens under load, which leaves the wrap angle θ·[f_min + (1 − f_min)/(1 + β)] with β = F·L²/(π²·EI).' },
+}
+const PARAMS = {
+  mu: { label: 'μ', unit: '', init: 0.1, lo: 0, hi: 2, free: true, digits: 3, step: 0.005 },
+  R0: { label: 'R₀', unit: 'mm', init: 0, lo: -9, hi: 500, free: true, digits: 1, step: 0.5 },
+  mu0: { label: 'μ₀', unit: '', init: 0.075, lo: 0, hi: 2, free: true, digits: 3, step: 0.005 },
+  k: { label: 'k', unit: '', init: 0.45, lo: 0, hi: 50, free: true, digits: 2, step: 0.05 },
+  sigma: { label: 'σ', unit: 'N/mm²', init: 10, lo: 0.1, hi: 1000, free: false, digits: 1, step: 0.5 },
+  d: { label: 'd', unit: 'mm', init: 0.39, lo: 0.05, hi: 5, free: false, digits: 2, step: 0.01, never: true },
+  fmin: { label: 'f_min', unit: '', init: 0.35, lo: 0, hi: 1, free: false, digits: 2, step: 0.05 },
+  EI: { label: 'EI', unit: 'N·mm²', init: 350, lo: 1, hi: 1e6, free: false, digits: 0, step: 10 },
+}
+const READINGS = { lift: 'Lift current', top: 'Hold after lifting', ratio: 'Hold ratio (Bend tab)' }
+const READING_TEXT = { lift: 'lift current', top: 'hold after lifting', ratio: 'hold ratio' }
+const BASES = {
+  mean: 'Straight runs, their mean',
+  nearest: 'Nearest straight run',
+  joint: 'Fitted with the model',
+  cards: 'Fitted, straight runs left out',
+}
+const METRICS = {
+  loss: { label: 'Loss %', axis: 'Tension lost in the bend, %', unit: ' %', digits: 1, of: (lam) => 100 * (1 - Math.exp(-lam)) },
+  lambda: { label: 'λ', axis: 'λ of the bend', unit: '', digits: 3, of: (lam) => lam },
+  mu: { label: 'μ', axis: 'Friction coefficient μ = λ / θ', unit: '', digits: 3, of: (lam, th) => (th > 0 ? lam / rad(th) : NaN) },
+}
+
+const allLanes = [...new Set(DATA.runs.flatMap((r) => r.lanes.filter((l) => l.mass_kg >= DATA.light_kg).map((l) => l.lane)))].sort()
+const allMasses = [...new Set(DATA.runs.flatMap((r) => r.lanes.map((l) => l.mass_kg)).filter((m) => m >= DATA.light_kg))].sort((a, b) => a - b)
+const cardRuns = DATA.runs.filter((r) => r.card.radius_mm !== null)
+const allRadii = [...new Set([...(DATA.campaign.plan.radii_mm ?? []), ...cardRuns.map((r) => r.card.radius_mm)])].sort((a, b) => a - b)
+const allAngles = [...new Set([...(DATA.campaign.plan.angles_deg ?? []), ...cardRuns.map((r) => r.card.angle_deg)])].sort((a, b) => a - b)
+const colorOf = (R) => `var(--s${(Math.max(0, allRadii.indexOf(R)) % 8) + 1})`
+
+function defaultWindow() {
+  // The stretch of cycles nine results in ten reach, so lanes that stopped early are read like the others.
+  const counts = DATA.runs.flatMap((r) => r.lanes.filter((l) => l.mass_kg >= DATA.light_kg && r.valid && !r.ignored).map((l) => l.cycle.length))
+    .filter((n) => n >= MIN_CYCLES).sort((a, b) => a - b)
+  if (counts.length === 0) return [1, 100]
+  const reach = counts[Math.floor(counts.length * 0.1)]
+  return [1, Math.max(20, Math.floor(reach / 10) * 10)]
+}
+
+const state = {
+  est: 'lift',
+  drag: true,
+  dragMa: Object.fromEntries(allLanes.map((k) => [k, DATA.drag[k]?.ma ?? 0])),
+  win: defaultWindow(),
+  base: 'mean',
+  lanes: new Set(allLanes),
+  masses: new Set(allMasses),
+  metric: 'loss',
+  model: 'capstan',
+  params: Object.fromEntries(Object.entries(PARAMS).map(([k, p]) => [k, { v: p.init, free: p.free }])),
+}
+
+// ---------------------------------------------------------------- one number per run and lane
+function excluded(run, lane) {
+  if (run.ignored) return 'set to “don’t count” in the Bend tab'
+  if (lane.mass_kg < DATA.light_kg) return `${lane.mass_kg} kg is too light for the motor to feel`
+  if (!run.valid) return `did not count in the Bend tab (${run.stop_detail ?? run.stop_reason ?? 'ended early'}, ${plural(run.cycles_done, 'cycle')})`
+  if (lane.state === 'out') return `the lane dropped out${lane.why ? `: ${lane.why}` : ''}`
+  return null
+}
+
+/** The reading of each cycle inside the window, as a logarithm, so that bends add up. */
+function cycleValues(lane, est, opts = state) {
+  const out = []
+  const drag = est === 'lift' && opts.drag ? (opts.dragMa[lane.lane] ?? 0) : 0
+  for (let i = 0; i < lane.cycle.length; i++) {
+    const c = lane.cycle[i]
+    if (c < opts.win[0] || c > opts.win[1]) continue
+    const top = lane.top[i]
+    const bot = lane.bot[i]
+    let v = null
+    if (est === 'lift') { if (lane.up[i] - drag > 0) v = Math.log(lane.up[i] - drag) }
+    else if (est === 'top') { if (top > 0) v = Math.log(top) }
+    else if (top > 0 && bot > 0 && top + bot >= 10) v = 0.5 * Math.log(top / bot)
+    if (v !== null) out.push({ c, v })
+  }
+  return out
+}
+
+function points(est) {
+  const pts = []
+  const skipped = []
+  for (const run of DATA.runs) {
+    for (const lane of run.lanes) {
+      const why = excluded(run, lane)
+      if (why) { skipped.push({ run, lane, why }); continue }
+      const vals = cycleValues(lane, est)
+      if (vals.length < MIN_CYCLES) {
+        skipped.push({ run, lane, why: `fewer than ${MIN_CYCLES} cycles with a reading in cycles ${state.win[0]}–${state.win[1]}` })
+        continue
+      }
+      const R = run.card.radius_mm
+      pts.push({
+        run, lane, key: lane.lane, mass: lane.mass_kg, speed: run.speed_deg_s,
+        R, th: R === null ? 0 : run.card.angle_deg, straight: R === null,
+        t: Date.parse(run.started), day: run.started.slice(0, 10), F: lane.mass_kg * G,
+        y: mean(vals.map((x) => x.v)), n: vals.length, g: `${lane.lane}|${lane.mass_kg}|${run.speed_deg_s}`,
+        b: null, s: null, baseNote: null,
+      })
+    }
+  }
+  pts.sort((a, b) => a.t - b.t || a.key.localeCompare(b.key))
+  return { pts, skipped }
+}
+
+/** The straight runs a point is set against: same lane, weight and speed, else any speed. */
+function straightsFor(p, pts) {
+  const same = pts.filter((q) => q.straight && q.key === p.key && q.mass === p.mass)
+  const speed = same.filter((q) => q.speed === p.speed)
+  return speed.length ? { list: speed, otherSpeed: false } : { list: same, otherSpeed: same.length > 0 }
+}
+
+function setStraightBase(pts, mode) {
+  for (const p of pts) {
+    const { list, otherSpeed } = straightsFor(p, pts)
+    p.baseNote = otherSpeed ? 'straight run at another speed' : null
+    if (list.length === 0) { p.b = null; p.s = null; continue }
+    if (mode === 'nearest' && !p.straight) {
+      let before = null
+      let after = null
+      for (const q of list) { if (q.t <= p.t) before = q; else if (after === null) after = q }
+      p.b = before && after ? before.y + ((after.y - before.y) * (p.t - before.t)) / (after.t - before.t) : (before ?? after).y
+    } else if (mode === 'nearest') p.b = p.y
+    else p.b = mean(list.map((q) => q.y))
+    p.s = p.y - p.b
+  }
+}
+
+const selected = (p) => state.lanes.has(p.key) && state.masses.has(p.mass)
+
+/** Scatter between runs that repeat the same card on the same lane, weight and speed. */
+function repeatability(pts) {
+  const sets = new Map()
+  for (const p of pts) {
+    const k = `${p.g}|${p.R}|${p.th}`
+    sets.set(k, [...(sets.get(k) ?? []), p.y])
+  }
+  let ss = 0
+  let df = 0
+  for (const ys of sets.values()) {
+    if (ys.length < 2) continue
+    const m = mean(ys)
+    ss += sum(ys.map((y) => (y - m) ** 2))
+    df += ys.length - 1
+  }
+  return df > 0 ? { sd: Math.sqrt(ss / df), df } : null
+}
+
+/** Card results gathered by card: repeats averaged per lane and weight first. */
+function cellsOf(sel) {
+  const cells = new Map()
+  for (const p of sel) {
+    if (p.straight || p.s === null) continue
+    const k = `${p.R}|${p.th}`
+    if (!cells.has(k)) cells.set(k, { R: p.R, th: p.th, groups: new Map() })
+    const groups = cells.get(k).groups
+    const gk = `${p.key}|${p.mass}`
+    if (!groups.has(gk)) groups.set(gk, { key: p.key, mass: p.mass, list: [] })
+    groups.get(gk).list.push(p)
+  }
+  for (const cell of cells.values()) {
+    cell.vals = [...cell.groups.values()].map((g) => ({ key: g.key, mass: g.mass, s: mean(g.list.map((p) => p.s)), runs: g.list.length }))
+      .sort((a, b) => a.key.localeCompare(b.key) || a.mass - b.mass)
+    cell.mean = mean(cell.vals.map((v) => v.s))
+    cell.sd = sdev(cell.vals.map((v) => v.s))
+  }
+  return cells
+}
+
+// ---------------------------------------------------------------- models
+function explorerLambda(p, R, thDeg, F, deform) {
+  let th = rad(thDeg)
+  let r = R
+  if (deform) {
+    const L = R * th
+    const beta = (F * L * L) / (Math.PI ** 2 * p.EI)
+    const left = th * (p.fmin + (1 - p.fmin) / (1 + beta))
+    if (!(left > 1e-9)) return 0
+    r = L / left
+    th = left
+  }
+  const steps = 80
+  const dth = th / steps
+  let f = F
+  let lam = 0
+  for (let i = 0; i < steps; i++) {
+    const q = f / (r * p.d) / p.sigma
+    const mu = p.mu0 * (1 + p.k * Math.min(12, q * q))
+    f *= Math.exp(-mu * dth)
+    lam += mu * dth
+  }
+  return lam
+}
+
+function lambdaOf(kind, p, R, thDeg, F) {
+  if (!(thDeg > 0)) return 0
+  if (kind === 'capstan') return p.mu * rad(thDeg)
+  if (kind === 'radius') return p.mu * rad(thDeg) * (1 + p.R0 / R)
+  return explorerLambda(p, R, thDeg, F, kind === 'explorerFree')
+}
+
+function solve(A, b) {
+  const n = b.length
+  const M = A.map((row, i) => [...row, b[i]])
+  for (let c = 0; c < n; c++) {
+    let pivot = c
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[pivot][c])) pivot = r
+    if (!(Math.abs(M[pivot][c]) > 1e-300)) return null
+    ;[M[c], M[pivot]] = [M[pivot], M[c]]
+    for (let r = c + 1; r < n; r++) {
+      const f = M[r][c] / M[c][c]
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]
+    }
+  }
+  const x = new Array(n).fill(0)
+  for (let r = n - 1; r >= 0; r--) {
+    let v = M[r][n]
+    for (let k = r + 1; k < n; k++) v -= M[r][k] * x[k]
+    x[r] = v / M[r][r]
+  }
+  return x.every(Number.isFinite) ? x : null
+}
+
+const ssq = (r) => sum(r.map((v) => v * v))
+const dot = (a, b) => sum(a.map((v, i) => v * b[i]))
+
+/** Levenberg–Marquardt inside box bounds, with a numeric Jacobian. */
+function lm(resid, x0, lo, hi, maxIter = 80) {
+  const clamp = (x) => x.map((v, i) => Math.min(hi[i], Math.max(lo[i], v)))
+  let x = clamp(x0)
+  let r = resid(x)
+  let cost = ssq(r)
+  let damping = 1e-3
+  for (let iter = 0; iter < maxIter; iter++) {
+    const J = x.map((_, j) => {
+      const h = Math.max(1e-7, 1e-4 * Math.abs(x[j]))
+      const up = Math.min(hi[j], x[j] + h)
+      const down = Math.max(lo[j], x[j] - h)
+      if (up === down) return r.map(() => 0)
+      const above = resid(x.map((v, i) => (i === j ? up : v)))
+      const below = resid(x.map((v, i) => (i === j ? down : v)))
+      return above.map((v, i) => (v - below[i]) / (up - down))
+    })
+    const normal = J.map((a) => J.map((b) => dot(a, b)))
+    const gradient = J.map((a) => dot(a, r))
+    let improved = false
+    let settled = false
+    for (let attempt = 0; attempt < 20 && !improved; attempt++) {
+      const damped = normal.map((row, i) => row.map((v, j) => (i === j ? v * (1 + damping) + 1e-12 : v)))
+      const step = solve(damped, gradient.map((g) => -g))
+      const next = step ? clamp(x.map((v, i) => v + step[i])) : null
+      const nextR = next ? resid(next) : null
+      const nextCost = nextR ? ssq(nextR) : Infinity
+      if (nextCost < cost) {
+        settled = cost - nextCost <= 1e-13 * (1 + cost)
+        x = next; r = nextR; cost = nextCost
+        damping = Math.max(1e-9, damping / 3)
+        improved = true
+      } else damping *= 4
+    }
+    if (!improved || settled) break
+  }
+  return { x, r, cost }
+}
+
+function mulberry(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * Fits a model to card results. With base 'mean' or 'nearest' it fits the bend
+ * shares the straight runs leave; with 'joint' or 'cards' one offset per lane,
+ * weight and speed is fitted along with it (straight runs included or not).
+ */
+function fitModel(kind, params, rows, base, boot = 0) {
+  const names = MODELS[kind].params
+  const keys = names.filter((k) => params[k].free && !PARAMS[k].never)
+  const fixed = Object.fromEntries(names.map((k) => [k, params[k].v]))
+  const joint = base === 'joint' || base === 'cards'
+  const withCards = new Set(rows.filter((d) => !d.straight).map((d) => d.g))
+  const use = joint
+    ? rows.filter((d) => withCards.has(d.g) && (base === 'joint' || !d.straight))
+    : rows.filter((d) => !d.straight && d.s !== null)
+  const full = (x) => { const p = { ...fixed }; keys.forEach((k, i) => (p[k] = x[i])); return p }
+
+  const run = (data, start, maxIter) => {
+    const lamOf = (x) => { const p = full(x); return data.map((d) => (d.straight ? 0 : lambdaOf(kind, p, d.R, d.th, d.F))) }
+    const offsetsOf = (lam) => {
+      const acc = new Map()
+      data.forEach((d, i) => { const o = acc.get(d.g) ?? { s: 0, n: 0 }; o.s += d.y - lam[i]; o.n++; acc.set(d.g, o) })
+      return new Map([...acc].map(([g, o]) => [g, o.s / o.n]))
+    }
+    const resid = (x) => {
+      const lam = lamOf(x)
+      if (!joint) return data.map((d, i) => d.s - lam[i])
+      const off = offsetsOf(lam)
+      return data.map((d, i) => d.y - lam[i] - off.get(d.g))
+    }
+    const res = keys.length
+      ? lm(resid, start, keys.map((k) => PARAMS[k].lo), keys.map((k) => PARAMS[k].hi), maxIter)
+      : { x: [], r: resid([]), cost: ssq(resid([])) }
+    return { ...res, lam: lamOf(res.x), offsets: joint ? offsetsOf(lamOf(res.x)) : new Map() }
+  }
+
+  const cards = use.filter((d) => !d.straight).length
+  if (cards < Math.max(2, keys.length + 1)) return null
+  const best = run(use, keys.map((k) => fixed[k]))
+  const n = use.length
+  const K = keys.length + best.offsets.size + 1
+  const out = {
+    kind, keys, params: full(best.x), n, cards, K, sse: best.cost, rms: Math.sqrt(best.cost / n),
+    aicc: n - K - 1 > 0 ? n * Math.log(Math.max(best.cost, 1e-300) / n) + 2 * K + (2 * K * (K + 1)) / (n - K - 1) : NaN,
+    offsets: best.offsets, rows: use, lam: best.lam, resid: best.r, ci: {}, refits: 0,
+  }
+  if (boot > 0 && keys.length > 0 && n >= keys.length + 3) {
+    const rng = mulberry(20261204)
+    const draws = keys.map(() => [])
+    // Refits start from the best fit and get a time budget, so a hard model cannot freeze the page.
+    const until = performance.now() + BOOT_MS
+    for (let b = 0; b < boot && performance.now() < until; b++) {
+      const sample = use.map(() => use[Math.floor(rng() * n)])
+      if (sample.filter((d) => !d.straight).length < keys.length + 1) continue
+      const res = run(sample, best.x, 20)
+      res.x.forEach((v, i) => draws[i].push(v))
+    }
+    out.refits = draws[0].length
+    keys.forEach((k, i) => {
+      const sorted = draws[i].sort((a, b) => a - b)
+      if (sorted.length >= 40) out.ci[k] = [quantile(sorted, 0.025), quantile(sorted, 0.975)]
+    })
+  }
+  return out
+}
+
+const defaultParams = (kind) => Object.fromEntries(MODELS[kind].params.map((k) => [k, { v: PARAMS[k].init, free: PARAMS[k].free }]))
+
+// ---------------------------------------------------------------- the whole analysis for the current choices
+let A = null
+
+function analyseFor(est, base, kind, params, boot) {
+  const { pts, skipped } = points(est)
+  setStraightBase(pts, base === 'nearest' ? 'nearest' : 'mean')
+  const sel = pts.filter(selected)
+  const fit = fitModel(kind, params, sel, base, boot)
+  if ((base === 'joint' || base === 'cards') && fit) {
+    for (const p of sel) {
+      if (!fit.offsets.has(p.g)) continue
+      p.b = fit.offsets.get(p.g)
+      p.s = p.y - p.b
+    }
+  }
+  return { pts, skipped, sel, fit }
+}
+
+function analyse() {
+  const main = analyseFor(state.est, state.base, state.model, state.params, BOOT)
+  const cells = cellsOf(main.sel)
+  const rep = repeatability(main.pts)
+  // The plain capstan fit is the headline whatever model is on the screen.
+  const capstan = state.model === 'capstan' ? main.fit : fitModel('capstan', defaultParams('capstan'), main.sel, state.base, BOOT)
+  const compare = Object.keys(MODELS).map((kind) => ({
+    kind,
+    fit: kind === state.model ? main.fit : fitModel(kind, defaultParams(kind), main.sel, state.base, 0),
+  }))
+  const sense = Object.keys(READINGS).map((est) => ({
+    est,
+    cols: Object.keys(BASES).map((base) => {
+      if (est === state.est && base === state.base) return { base, fit: capstan }
+      return { base, fit: analyseFor(est, base, 'capstan', defaultParams('capstan'), 0).fit }
+    }),
+  }))
+  const groups = [...new Set(main.sel.filter((p) => !p.straight).map((p) => `${p.key}|${p.mass}`))].sort().map((gk) => {
+    const [key, mass] = gk.split('|')
+    const rows = main.sel.filter((p) => p.key === key && String(p.mass) === mass)
+    return { key, mass: Number(mass), fit: fitModel(state.model, state.params, rows, state.base, 0) }
+  })
+  A = { ...main, cells, rep, capstan, compare, sense, groups }
+}
+
+const metric = () => METRICS[state.metric]
+const show = (lam, th) => metric().of(lam, th)
+/** The model's λ for a card, averaged over the weights on the screen like the measured cells. */
+function predict(R, th) {
+  if (!A.fit) return NaN
+  const masses = [...state.masses]
+  return mean(masses.map((m) => lambdaOf(A.fit.kind, A.fit.params, R, th, m * G)))
+}
+
+// ---------------------------------------------------------------- chart parts
+function niceScale(lo, hi, count = 5) {
+  if (!(hi > lo)) { hi = lo + 1 }
+  const raw = (hi - lo) / count
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw - 1e-12)
+  const a = Math.floor(lo / step + 1e-9) * step
+  const b = Math.ceil(hi / step - 1e-9) * step
+  const ticks = []
+  for (let v = a; v <= b + step * 1e-6; v += step) ticks.push(Number(v.toPrecision(12)))
+  return { lo: a, hi: b, ticks, step }
+}
+const tickText = (v, step) => fmt(v, step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step) + 0.01)))
+
+function frame(host, o) {
+  const w = Math.max(150, o.w ?? host.clientWidth)
+  const m = { t: 22, r: 14, b: 40, l: 44, ...(o.m ?? {}) }
+  const iw = w - m.l - m.r
+  const ih = o.h - m.t - m.b
+  const svg = S('svg', { viewBox: `0 0 ${w} ${o.h}`, width: w, height: o.h, role: 'img', 'aria-label': o.label })
+  const X = (v) => m.l + ((v - o.x.lo) / (o.x.hi - o.x.lo)) * iw
+  const Y = (v) => m.t + ih - ((v - o.y.lo) / (o.y.hi - o.y.lo)) * ih
+  for (const t of o.y.ticks) {
+    svg.append(S('line', { x1: m.l, x2: m.l + iw, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }))
+    svg.append(S('text', { x: m.l - 8, y: Y(t) + 4, 'text-anchor': 'end' }, tickText(t, o.y.step)))
+  }
+  for (const t of o.x.ticks) svg.append(S('text', { x: X(t), y: m.t + ih + 16, 'text-anchor': 'middle' }, o.x.fmt ? o.x.fmt(t) : String(t)))
+  if (o.x.title) svg.append(S('text', { x: m.l + iw / 2, y: o.h - 6, 'text-anchor': 'middle' }, o.x.title))
+  if (o.y.title) svg.append(S('text', { x: 0, y: 11 }, o.y.title))
+  if (o.title) svg.append(S('text', { x: o.y.title ? m.l + iw : m.l, y: 11, 'text-anchor': o.y.title ? 'end' : 'start', class: 'title' }, o.title))
+  host.append(svg)
+  return { svg, X, Y, m, iw, ih, w, h: o.h }
+}
+
+const dotMark = (x, y, color, r = 4.5) => S('circle', { cx: x, cy: y, r, fill: color, stroke: 'var(--surface)', 'stroke-width': 2 })
+const ringMark = (x, y, color, r = 4) => S('circle', { cx: x, cy: y, r, fill: 'var(--surface)', stroke: color, 'stroke-width': 2 })
+const squareMark = (x, y, color, r = 4.5) => S('rect', { x: x - r, y: y - r, width: 2 * r, height: 2 * r, fill: color, stroke: 'var(--surface)', 'stroke-width': 2 })
+const pathOf = (pairs) => pairs.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('')
+
+const tip = $('tip')
+function tipShow(event, title, rows) {
+  clear(tip)
+  if (title) tip.append(H('div', { class: 'tip-title', text: title }))
+  for (const row of rows) {
+    const line = H('div', { class: 'tip-row' })
+    if (row.color) line.append(H('i', { style: `border-top-color:${row.color}${row.dash ? ';border-top-style:dashed' : ''}` }))
+    line.append(H('b', { text: row.value }), H('span', { class: 'name', text: row.name }))
+    tip.append(line)
+  }
+  tip.style.display = 'block'
+  const box = tip.getBoundingClientRect()
+  const x = event.clientX + 14 + box.width > window.innerWidth ? event.clientX - 14 - box.width : event.clientX + 14
+  const y = Math.min(window.innerHeight - box.height - 8, Math.max(8, event.clientY - box.height / 2))
+  tip.style.left = `${Math.max(8, x)}px`
+  tip.style.top = `${y}px`
+}
+const tipHide = () => { tip.style.display = 'none' }
+
+/** A transparent sheet over the plot that reports where the pointer is, in SVG units. */
+function hover(f, onMove, onLeave) {
+  const sheet = S('rect', { x: f.m.l, y: f.m.t, width: f.iw, height: f.ih, fill: 'transparent' })
+  const at = (event) => {
+    const box = f.svg.getBoundingClientRect()
+    return [((event.clientX - box.left) / box.width) * f.w, ((event.clientY - box.top) / box.height) * f.h]
+  }
+  sheet.addEventListener('pointermove', (event) => onMove(event, ...at(event)))
+  sheet.addEventListener('pointerleave', () => { tipHide(); onLeave?.() })
+  f.svg.append(sheet)
+}
+
+const valueText = (lam, th) => `${fmt(show(lam, th), metric().digits)}${metric().unit}`
+
+/** The y range every chart of the bend share uses, so they can be compared at a glance. */
+function shareDomain() {
+  const values = [0]
+  const band = A.rep ? A.rep.sd : 0
+  for (const cell of A.cells.values()) {
+    const spread = Number.isFinite(cell.sd) ? cell.sd : 0
+    values.push(show(cell.mean - spread, cell.th), show(cell.mean + spread, cell.th))
+    for (const v of cell.vals) values.push(show(v.s, cell.th))
+    const model = predict(cell.R, cell.th)
+    if (Number.isFinite(model)) values.push(show(model, cell.th))
+  }
+  if (state.metric !== 'mu') values.push(show(-band, 1), show(band, 1))
+  const finite = values.filter(Number.isFinite)
+  return niceScale(Math.min(...finite), Math.max(...finite), 6)
+}
+
+// ---------------------------------------------------------------- loss by wrap angle
+function renderAngleChart(domain) {
+  const host = clear($('angle-chart'))
+  const radii = allRadii.filter((R) => [...A.cells.values()].some((c) => c.R === R))
+  const maxAngle = Math.max(90, ...allAngles)
+  const f = frame(host, {
+    h: 340, label: `${metric().axis} against the wrap angle, one line per bend radius`,
+    x: { lo: 0, hi: maxAngle, ticks: [0, ...allAngles], fmt: (t) => `${t}°`, title: 'Wrap angle' },
+    y: { ...domain, title: metric().axis },
+  })
+  if (A.rep && state.metric !== 'mu') {
+    const hi = show(A.rep.sd, 1)
+    const lo = show(-A.rep.sd, 1)
+    f.svg.append(S('rect', { x: f.m.l, y: f.Y(hi), width: f.iw, height: f.Y(lo) - f.Y(hi), fill: 'var(--band)' }))
+  }
+  const from = state.metric === 'mu' ? Math.min(...allAngles) : 0
+  if (A.fit) {
+    const curve = (R) => {
+      const pairs = []
+      for (let th = Math.max(from, 1); th <= maxAngle; th += 1) pairs.push([f.X(th), f.Y(show(predict(R, th), th))])
+      if (from === 0) pairs.unshift([f.X(0), f.Y(0)])
+      return pairs
+    }
+    const perRadius = A.fit.kind !== 'capstan'
+    for (const R of perRadius ? radii : [radii[0] ?? 10]) {
+      f.svg.append(S('path', { d: pathOf(curve(R)), fill: 'none', stroke: perRadius ? colorOf(R) : 'var(--ink2)', 'stroke-width': 1.5, 'stroke-dasharray': '5 4', opacity: perRadius ? 0.8 : 1 }))
+    }
+  }
+  const dodge = (i) => (i - (radii.length - 1) / 2) * 1.3
+  radii.forEach((R, i) => {
+    const cells = [...A.cells.values()].filter((c) => c.R === R).sort((a, b) => a.th - b.th)
+    const pairs = cells.map((c) => [f.X(c.th + dodge(i)), f.Y(show(c.mean, c.th))])
+    if (state.metric !== 'mu') pairs.unshift([f.X(0), f.Y(0)])
+    f.svg.append(S('path', { d: pathOf(pairs), fill: 'none', stroke: colorOf(R), 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }))
+    for (const c of cells) {
+      const x = f.X(c.th + dodge(i))
+      if (Number.isFinite(c.sd)) f.svg.append(S('line', { x1: x, x2: x, y1: f.Y(show(c.mean - c.sd, c.th)), y2: f.Y(show(c.mean + c.sd, c.th)), stroke: colorOf(R), 'stroke-width': 1.25 }))
+      f.svg.append(dotMark(x, f.Y(show(c.mean, c.th)), colorOf(R)))
+    }
+  })
+  if (state.metric !== 'mu') f.svg.append(ringMark(f.X(0), f.Y(0), 'var(--ink2)'))
+
+  const hair = S('line', { class: 'hair', y1: f.m.t, y2: f.m.t + f.ih, visibility: 'hidden' })
+  f.svg.append(hair)
+  const stops = allAngles.filter((th) => [...A.cells.values()].some((c) => c.th === th))
+  hover(f, (event, px) => {
+    if (stops.length === 0) return
+    const th = stops.reduce((best, t) => (Math.abs(f.X(t) - px) < Math.abs(f.X(best) - px) ? t : best))
+    hair.setAttribute('x1', f.X(th)); hair.setAttribute('x2', f.X(th)); hair.setAttribute('visibility', 'visible')
+    const rows = radii.flatMap((R) => {
+      const c = A.cells.get(`${R}|${th}`)
+      if (!c) return []
+      const spread = Number.isFinite(c.sd) ? ` ± ${fmt(Math.abs(show(c.mean + c.sd, th) - show(c.mean, th)), metric().digits)}` : ''
+      return [{ color: colorOf(R), value: `${valueText(c.mean, th)}${spread}`, name: `R ${R} mm · ${plural(c.vals.length, 'result')}` }]
+    })
+    if (A.fit) rows.push({ color: 'var(--ink2)', dash: true, value: A.fit.kind === 'capstan' ? valueText(predict(radii[0], th), th) : radii.map((R) => valueText(predict(R, th), th)).join(' / '), name: 'model' })
+    tipShow(event, `${th}° wrap`, rows)
+  }, () => hair.setAttribute('visibility', 'hidden'))
+
+  const legend = clear($('angle-legend'))
+  for (const R of radii) legend.append(H('span', {}, H('i', { class: 'key-line', style: `border-top-color:${colorOf(R)}` }), `R ${R} mm`))
+  if (A.fit) legend.append(H('span', {}, H('i', { class: 'key-dash' }), 'model'))
+  if (A.rep && state.metric !== 'mu') legend.append(H('span', {}, H('i', { class: 'key-band' }), 'run-to-run scatter'))
+  legend.append(H('span', { text: 'bars: spread between lanes and weights (±1 SD)' }))
+}
+
+// ---------------------------------------------------------------- loss by radius
+function renderRadiusChart(domain) {
+  const host = clear($('radius-chart'))
+  const angles = allAngles.filter((th) => [...A.cells.values()].some((c) => c.th === th))
+  host.style.gridTemplateColumns = `repeat(${Math.max(1, angles.length)}, minmax(0, 1fr))`
+  const lo = Math.min(...allRadii)
+  const hi = Math.max(...allRadii)
+  const pad = (hi - lo) * 0.08 || 5
+  angles.forEach((th, index) => {
+    const cell = H('div', { class: 'chart' })
+    host.append(cell)
+    const f = frame(cell, {
+      h: 340, w: Math.floor((host.clientWidth - 12 * (angles.length - 1)) / angles.length), title: `${th}° wrap`,
+      label: `${metric().axis} against the bend radius at ${th}° wrap`,
+      m: index === 0 ? {} : { l: 14 },
+      x: { lo: lo - pad, hi: hi + pad, ticks: allRadii, fmt: (t) => String(t), title: 'Bend radius, mm' },
+      y: { ...domain, ticks: index === 0 ? domain.ticks : [], title: '' },
+    })
+    if (index > 0) for (const t of domain.ticks) f.svg.prepend(S('line', { x1: f.m.l, x2: f.m.l + f.iw, y1: f.Y(t), y2: f.Y(t), class: t === 0 ? 'axis' : 'grid' }))
+    if (A.fit) {
+      const pairs = []
+      for (let R = lo - pad / 2; R <= hi + pad / 2; R += (hi - lo) / 60 || 1) pairs.push([f.X(R), f.Y(show(predict(R, th), th))])
+      f.svg.append(S('path', { d: pathOf(pairs), fill: 'none', stroke: 'var(--ink2)', 'stroke-width': 1.5, 'stroke-dasharray': '5 4' }))
+    }
+    const cells = allRadii.map((R) => A.cells.get(`${R}|${th}`)).filter(Boolean)
+    for (const c of cells) {
+      for (const v of c.vals) f.svg.append(S('circle', { cx: f.X(c.R) + (v.key === allLanes[0] ? -5 : 5), cy: f.Y(show(v.s, th)), r: 2.5, fill: 'var(--ink2)', opacity: 0.55 }))
+      if (Number.isFinite(c.sd)) f.svg.append(S('line', { x1: f.X(c.R), x2: f.X(c.R), y1: f.Y(show(c.mean - c.sd, th)), y2: f.Y(show(c.mean + c.sd, th)), stroke: colorOf(c.R), 'stroke-width': 1.25 }))
+      f.svg.append(dotMark(f.X(c.R), f.Y(show(c.mean, th)), colorOf(c.R)))
+    }
+    hover(f, (event, px) => {
+      if (cells.length === 0) return
+      const c = cells.reduce((best, x) => (Math.abs(f.X(x.R) - px) < Math.abs(f.X(best.R) - px) ? x : best))
+      const rows = [{ color: colorOf(c.R), value: valueText(c.mean, th), name: 'mean' }]
+      for (const v of c.vals) rows.push({ value: valueText(v.s, th), name: `lane ${v.key} · ${v.mass} kg${v.runs > 1 ? ` · ${v.runs} runs` : ''}` })
+      if (A.fit) rows.push({ color: 'var(--ink2)', dash: true, value: valueText(predict(c.R, th), th), name: 'model' })
+      tipShow(event, cardText(c.R, th), rows)
+    })
+  })
+  const legend = clear($('radius-legend'))
+  legend.append(H('span', { text: 'same scale as on the left' }))
+  legend.append(H('span', {}, H('i', { class: 'key-dot' }), 'mean of the lanes and weights'))
+  legend.append(H('span', {}, H('i', { class: 'key-dot', style: 'width:5px;height:5px;opacity:.55' }), `each lane and weight (lane ${allLanes[0]} left)`))
+  if (A.fit) legend.append(H('span', {}, H('i', { class: 'key-dash' }), 'model'))
+}
+
+// ---------------------------------------------------------------- every card as a table
+function renderMatrix() {
+  const table = clear($('matrix'))
+  const values = [...A.cells.values()].map((c) => show(c.mean, c.th)).filter(Number.isFinite)
+  const top = Math.max(1e-9, ...values)
+  table.append(H('tr', {}, H('th', { class: 'l', text: 'Radius' }), allAngles.map((th) => H('th', { text: `${th}° wrap` }))))
+  for (const R of allRadii) {
+    const row = H('tr', {}, H('th', { class: 'l' }, H('i', { class: 'swatch', style: `background:${colorOf(R)}` }), `R ${R} mm`))
+    for (const th of allAngles) {
+      const c = A.cells.get(`${R}|${th}`)
+      if (!c) { row.append(H('td', { class: 'cell empty', text: 'not run yet' })); continue }
+      const value = show(c.mean, th)
+      const share = Math.max(0, Math.min(1, value / top))
+      const cell = H('td', {
+        class: 'cell', tabindex: 0,
+        style: value > 0 ? `background:color-mix(in oklab, var(--heat-hi) ${(share * 100).toFixed(0)}%, var(--heat-lo));color:var(${share > 0.5 ? '--heat-ink-hi' : '--heat-ink-lo'})` : 'background:var(--wash)',
+      }, H('b', { text: valueText(c.mean, th) }),
+      H('small', { text: `${plural(c.vals.length, 'result')}${Number.isFinite(c.sd) ? ` · ±${fmt(Math.abs(show(c.mean + c.sd, th) - value), metric().digits)}` : ''}` }))
+      const rows = c.vals.map((v) => ({ value: valueText(v.s, th), name: `lane ${v.key} · ${v.mass} kg${v.runs > 1 ? ` · ${v.runs} runs` : ''}` }))
+      if (A.fit) rows.push({ color: 'var(--ink2)', dash: true, value: valueText(predict(R, th), th), name: 'model' })
+      const open = (event) => tipShow(event.clientX ? event : { clientX: cell.getBoundingClientRect().right, clientY: cell.getBoundingClientRect().top + 20 }, cardText(R, th), rows)
+      cell.addEventListener('pointermove', open)
+      cell.addEventListener('pointerleave', tipHide)
+      cell.addEventListener('focus', open)
+      cell.addEventListener('blur', tipHide)
+      row.append(cell)
+    }
+    table.append(row)
+  }
+  $('matrix-sub').textContent = `${metric().axis}: the mean of the lanes and weights selected above, with how many results it rests on and their spread (±1 SD). Point at a cell for each lane and weight.`
+}
+
+// ---------------------------------------------------------------- model fit
+function renderFitControls() {
+  const select = $('model')
+  if (!select.options.length) {
+    for (const [kind, m] of Object.entries(MODELS)) select.append(H('option', { value: kind, text: m.name }))
+    select.addEventListener('change', () => { state.model = select.value; update() })
+    $('reset-params').addEventListener('click', () => {
+      for (const k of MODELS[state.model].params) state.params[k] = { v: PARAMS[k].init, free: PARAMS[k].free }
+      update()
+    })
+  }
+  select.value = state.model
+  $('model-note').textContent = MODELS[state.model].note
+  const box = clear($('params'))
+  for (const k of MODELS[state.model].params) {
+    const def = PARAMS[k]
+    const fitted = A.fit && A.fit.keys.includes(k)
+    const input = H('input', { type: 'number', step: def.step, min: def.lo, max: def.hi, value: Number((fitted ? A.fit.params[k] : state.params[k].v).toFixed(def.digits + 1)), disabled: fitted, 'aria-label': `${def.label} value` })
+    input.addEventListener('change', () => {
+      const v = Number(input.value)
+      if (Number.isFinite(v)) { state.params[k].v = Math.min(def.hi, Math.max(def.lo, v)); update() }
+    })
+    const check = H('input', { type: 'checkbox', checked: state.params[k].free, disabled: def.never })
+    check.addEventListener('change', () => {
+      if (!check.checked && A.fit && A.fit.keys.includes(k)) state.params[k].v = A.fit.params[k]
+      state.params[k].free = check.checked
+      update()
+    })
+    box.append(H('div', { class: 'param' }, H('span', { class: 'name', text: def.label }), input, H('small', { text: def.unit }),
+      def.never ? H('small', { text: 'given' }) : H('label', { class: 'check' }, check, 'fit')))
+  }
+}
+
+function renderFitTables() {
+  const table = clear($('fit-table'))
+  const fit = A.fit
+  if (!fit) {
+    table.append(H('tr', {}, H('td', { class: 'l', text: 'Not enough card results for this fit.' })))
+    $('fit-note').textContent = ''
+  } else {
+    table.append(H('tr', {}, H('th', { class: 'l', text: '' }), H('th', { text: 'value' }), H('th', { text: '95 % interval' }), H('th', { class: 'l', text: '' })))
+    for (const k of MODELS[fit.kind].params) {
+      const def = PARAMS[k]
+      const free = fit.keys.includes(k)
+      const ci = fit.ci[k]
+      table.append(H('tr', {},
+        H('td', { class: 'l', text: `${def.label}${def.unit ? `, ${def.unit}` : ''}` }),
+        H('td', { text: fmt(fit.params[k], def.digits) }),
+        H('td', { text: ci ? `${fmt(ci[0], def.digits)} to ${fmt(ci[1], def.digits)}` : '—' }),
+        H('td', { class: 'l', text: free ? (fit.params[k] <= def.lo + 1e-9 || fit.params[k] >= def.hi - 1e-9 ? 'fitted, at its limit' : 'fitted') : 'held' })))
+    }
+    const angles = allAngles.filter((th) => th > 0)
+    const at = Math.max(...angles)
+    const radii = allRadii.filter((R) => [...A.cells.values()].some((c) => c.R === R))
+    const lossAt = (R) => 100 * (1 - Math.exp(-predict(R, at)))
+    const range = fit.kind === 'capstan' ? `${fmt(lossAt(radii[0] ?? 10), 1)} %` : radii.map((R) => `${fmt(lossAt(R), 1)} % at R ${R}`).join(', ')
+    const zero = fit.offsets.size ? ` The zero line of ${plural(fit.offsets.size, 'lane-and-weight group')} was fitted along with it.` : ''
+    $('fit-note').textContent = `Fitted to ${plural(fit.cards, 'card result')}. The points miss the model by ${fmt(100 * fit.rms, 1)} % of the tension on average (RMS). The model puts the loss of a ${at}° bend at ${range}.${zero}${fit.refits > 0 && fit.refits < BOOT ? ` The intervals rest on ${fit.refits} refits${fit.refits < 40 ? ', too few to give any' : ''}: this fit is slow.` : ''}`
+  }
+
+  const groups = clear($('group-table'))
+  const keys = fit ? fit.keys : []
+  groups.append(H('tr', {}, H('th', { class: 'l', text: 'lane' }), H('th', { text: 'weight' }), H('th', { text: 'card results' }),
+    keys.map((k) => H('th', { text: PARAMS[k].label })), H('th', { text: 'RMS miss' })))
+  for (const g of A.groups) {
+    groups.append(H('tr', {}, H('td', { class: 'l', text: g.key }), H('td', { text: `${g.mass} kg` }), H('td', { text: g.fit ? String(g.fit.cards) : '—' }),
+      keys.map((k) => H('td', { text: g.fit ? fmt(g.fit.params[k], PARAMS[k].digits) : '—' })),
+      H('td', { text: g.fit ? `${fmt(100 * g.fit.rms, 1)} %` : 'too few' })))
+  }
+
+  const compare = clear($('compare-table'))
+  const scored = A.compare.filter((c) => c.fit && Number.isFinite(c.fit.aicc))
+  const best = scored.length ? Math.min(...scored.map((c) => c.fit.aicc)) : NaN
+  compare.append(H('tr', {}, H('th', { class: 'l', text: 'model' }), H('th', { text: 'fitted numbers' }), H('th', { text: 'RMS miss' }), H('th', { text: 'ΔAICc' })))
+  for (const c of A.compare) {
+    compare.append(H('tr', {}, H('td', { class: 'l', text: `${MODELS[c.kind].name}${c.kind === state.model ? ' (shown)' : ''}` }),
+      H('td', { text: c.fit ? c.fit.keys.map((k) => `${PARAMS[k].label} ${fmt(c.fit.params[k], PARAMS[k].digits)}`).join(', ') || 'none' : '—' }),
+      H('td', { text: c.fit ? `${fmt(100 * c.fit.rms, 1)} %` : '—' }),
+      H('td', { text: c.fit && Number.isFinite(c.fit.aicc) ? signed(c.fit.aicc - best, 1) : '—' })))
+  }
+  $('compare-note').textContent = 'ΔAICc sets how well each model fits against how many numbers it needed; 0 is the best, and a model within about 2 of it is as good. The models not shown are fitted from their starting values with their usual free numbers.'
+
+  const sense = clear($('sense-table'))
+  sense.append(H('tr', {}, H('th', { class: 'l', text: 'μ of the capstan model' }), Object.values(BASES).map((name) => H('th', { text: name }))))
+  for (const row of A.sense) {
+    sense.append(H('tr', {}, H('td', { class: 'l', text: READINGS[row.est] }),
+      row.cols.map((c) => H('td', { text: c.fit ? fmt(c.fit.params.mu, 3) : '—', style: row.est === state.est && c.base === state.base ? 'font-weight:600' : null }))))
+  }
+}
+
+function renderScatter() {
+  const host = clear($('scatter-chart'))
+  const legend = clear($('scatter-legend'))
+  const fit = A.fit
+  if (!fit) return
+  const items = fit.rows.map((d, i) => ({ d, i })).filter(({ d }) => !d.straight && d.s !== null && (state.metric !== 'mu' || d.th > 0))
+    .map(({ d, i }) => ({ d, x: show(fit.lam[i], d.th), y: show(d.s, d.th) }))
+  const all = items.flatMap((p) => [p.x, p.y]).filter(Number.isFinite)
+  const domain = niceScale(Math.min(0, ...all), Math.max(...all, 1e-6), 5)
+  const f = frame(host, {
+    h: 340, label: 'Measured bend share against the model, one mark per card result',
+    x: { ...domain, ticks: domain.ticks, fmt: (t) => tickText(t, domain.step), title: `Model: ${metric().axis.toLowerCase()}` },
+    y: { ...domain, title: `Measured: ${metric().axis.toLowerCase()}` },
+  })
+  f.svg.append(S('line', { x1: f.X(domain.lo), y1: f.Y(domain.lo), x2: f.X(domain.hi), y2: f.Y(domain.hi), stroke: 'var(--ink2)', 'stroke-width': 1.5, 'stroke-dasharray': '5 4' }))
+  const marks = []
+  for (const p of items) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue
+    const x = f.X(p.x)
+    const y = f.Y(p.y)
+    f.svg.append(p.d.key === allLanes[0] ? dotMark(x, y, colorOf(p.d.R)) : squareMark(x, y, colorOf(p.d.R), 4))
+    marks.push({ ...p, px: x, py: y })
+  }
+  const ring = S('circle', { r: 8, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 1.5, visibility: 'hidden', 'pointer-events': 'none' })
+  f.svg.append(ring)
+  hover(f, (event, px, py) => {
+    if (marks.length === 0) return
+    const near = marks.reduce((best, m) => (Math.hypot(m.px - px, m.py - py) < Math.hypot(best.px - px, best.py - py) ? m : best))
+    ring.setAttribute('cx', near.px); ring.setAttribute('cy', near.py); ring.setAttribute('visibility', 'visible')
+    tipShow(event, `${cardText(near.d.R, near.d.th)} · lane ${near.d.key} · ${near.d.mass} kg · ${whenText(near.d.run.started)}`, [
+      { color: colorOf(near.d.R), value: `${fmt(near.y, metric().digits)}${metric().unit}`, name: 'measured' },
+      { color: 'var(--ink2)', dash: true, value: `${fmt(near.x, metric().digits)}${metric().unit}`, name: 'model' },
+    ])
+  }, () => ring.setAttribute('visibility', 'hidden'))
+  for (const R of allRadii.filter((r) => items.some((p) => p.d.R === r))) legend.append(H('span', {}, H('i', { class: 'key-dot', style: `background:${colorOf(R)}` }), `R ${R} mm`))
+  if (allLanes.length > 1) legend.append(H('span', {}, H('i', { class: 'key-dot' }), `lane ${allLanes[0]}`), H('span', {}, H('i', { class: 'key-square' }), `lane ${allLanes.slice(1).join(', ')}`))
+  legend.append(H('span', {}, H('i', { class: 'key-dash' }), 'measured = model'))
+}
+
+// ---------------------------------------------------------------- the runs over time
+function renderTimeline() {
+  const host = clear($('time-chart'))
+  const m = state.metric === 'mu' ? METRICS.loss : metric()
+  const groups = [...new Set(A.sel.map((p) => `${p.key}|${p.mass}`))].sort()
+  host.style.gridTemplateColumns = `repeat(${Math.min(2, Math.max(1, groups.length))}, minmax(0, 1fr))`
+  const values = A.sel.filter((p) => p.s !== null).map((p) => m.of(p.s, p.th))
+  const domain = niceScale(Math.min(0, ...values), Math.max(0, ...values), 5)
+  const columns = Math.min(2, Math.max(1, groups.length))
+  groups.forEach((gk) => {
+    const [key, mass] = gk.split('|')
+    const list = A.sel.filter((p) => p.key === key && String(p.mass) === mass && p.s !== null)
+    const cell = H('div', { class: 'chart' })
+    host.append(cell)
+    const f = frame(cell, {
+      h: 230, w: Math.floor((host.clientWidth - 12 * (columns - 1)) / columns), title: `lane ${key} · ${mass} kg`,
+      label: `Lane ${key} at ${mass} kg: each run in the order it was made`, m: { b: 46 },
+      x: { lo: -0.6, hi: Math.max(1, list.length - 0.4), ticks: [] },
+      y: { ...domain, title: m.axis },
+    })
+    let last = null
+    list.forEach((p, i) => {
+      if (p.day !== last) {
+        if (last !== null) f.svg.append(S('line', { class: 'axis', x1: f.X(i - 0.5), x2: f.X(i - 0.5), y1: f.m.t, y2: f.m.t + f.ih + 30 }))
+        f.svg.append(S('text', { x: f.X(i - 0.4), y: f.m.t + f.ih + 40 }, dayText(p.day)))
+        last = p.day
+      }
+    })
+    // One label under each stretch of runs at the same wrap angle.
+    let start = 0
+    for (let i = 1; i <= list.length; i++) {
+      if (i < list.length && list[i].th === list[start].th && list[i].straight === list[start].straight && list[i].day === list[start].day) continue
+      f.svg.append(S('text', { x: f.X((start + i - 1) / 2), y: f.m.t + f.ih + 16, 'text-anchor': 'middle' }, list[start].straight ? 'straight' : `${list[start].th}°`))
+      start = i
+    }
+    const marks = list.map((p, i) => {
+      const x = f.X(i)
+      const y = f.Y(m.of(p.s, p.th))
+      f.svg.append(p.straight ? ringMark(x, y, 'var(--ink)') : dotMark(x, y, colorOf(p.R)))
+      return { p, px: x, py: y }
+    })
+    hover(f, (event, px) => {
+      if (marks.length === 0) return
+      const near = marks.reduce((best, k) => (Math.abs(k.px - px) < Math.abs(best.px - px) ? k : best))
+      tipShow(event, `${cardText(near.p.R, near.p.th)} · ${whenText(near.p.run.started)}`, [
+        { color: near.p.straight ? 'var(--ink)' : colorOf(near.p.R), value: `${signed(m.of(near.p.s, near.p.th), m.digits)}${m.unit}`, name: 'against the zero line' },
+        { value: String(near.p.n), name: `cycles used of ${near.p.lane.cycle.length}` },
+      ])
+    })
+  })
+  const legend = clear($('time-legend'))
+  legend.append(H('span', {}, H('i', { class: 'key-ring' }), 'straight run'))
+  for (const R of allRadii.filter((r) => A.sel.some((p) => p.R === r))) legend.append(H('span', {}, H('i', { class: 'key-dot', style: `background:${colorOf(R)}` }), `R ${R} mm`))
+  $('time-sub').textContent = `Each run against the zero line of its lane and weight, left to right as it was made. A slow drift of the bench shows here as a slope that does not follow the cards.${state.metric === 'mu' ? ' Shown as loss, since a straight run has no μ.' : ''}`
+}
+
+// ---------------------------------------------------------------- inside a run
+function renderDrift() {
+  const host = clear($('drift-chart'))
+  const masses = allMasses.filter((m) => state.masses.has(m))
+  host.style.gridTemplateColumns = `repeat(${Math.max(1, masses.length)}, minmax(0, 1fr))`
+  const wide = { ...state, win: [1, Infinity] }
+  const lines = A.sel.map((p) => {
+    const vals = cycleValues(p.lane, state.est, wide)
+    const head = vals.filter((x) => x.c <= 10).map((x) => x.v)
+    if (head.length < 5) return null
+    const zero = mean(head)
+    // A running mean over five cycles, to see the trend through the steps of the current reading.
+    const smooth = vals.map((x, i) => ({ c: x.c, v: 100 * (Math.exp(mean(vals.slice(Math.max(0, i - 2), i + 3).map((k) => k.v)) - zero) - 1) }))
+    return { p, smooth }
+  }).filter(Boolean)
+  const all = lines.flatMap((l) => l.smooth.map((x) => x.v))
+  const domain = niceScale(Math.min(0, ...all), Math.max(1, ...all), 5)
+  const maxCycle = Math.max(10, ...lines.flatMap((l) => l.smooth.map((x) => x.c)))
+  masses.forEach((mass) => {
+    const mine = lines.filter((l) => l.p.mass === mass)
+    const cell = H('div', { class: 'chart' })
+    host.append(cell)
+    const f = frame(cell, {
+      h: 250, w: Math.floor((host.clientWidth - 12 * (masses.length - 1)) / masses.length), title: `${mass} kg`,
+      label: `Change of the reading during a run at ${mass} kg`,
+      x: { lo: 1, hi: maxCycle, ticks: [1, ...niceScale(0, maxCycle, 5).ticks.filter((t) => t > 1 && t <= maxCycle)], title: 'Cycle of the run' },
+      y: { ...domain, title: 'Change since cycles 1–10, %' },
+    })
+    const a = Math.max(1, state.win[0])
+    const b = Math.min(maxCycle, state.win[1])
+    if (b > a) f.svg.append(S('rect', { x: f.X(a), y: f.m.t, width: f.X(b) - f.X(a), height: f.ih, fill: 'var(--band)' }))
+    for (const l of mine) {
+      f.svg.append(S('path', { d: pathOf(l.smooth.map((x) => [f.X(x.c), f.Y(x.v)])), fill: 'none', stroke: 'var(--ink2)', 'stroke-width': 1, opacity: 0.45 }))
+    }
+    const median = []
+    for (let c = 1; c <= maxCycle; c++) {
+      const at = mine.map((l) => l.smooth.find((x) => x.c === c)?.v).filter((v) => v !== undefined).sort((x, y) => x - y)
+      if (at.length >= Math.max(2, mine.length / 2)) median.push([f.X(c), f.Y(quantile(at, 0.5))])
+    }
+    if (median.length > 1) f.svg.append(S('path', { d: pathOf(median), fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2, 'stroke-linejoin': 'round' }))
+    const pick = S('path', { fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2, visibility: 'hidden', 'pointer-events': 'none' })
+    f.svg.append(pick)
+    hover(f, (event, px, py) => {
+      const c = Math.round(1 + ((px - f.m.l) / f.iw) * (maxCycle - 1))
+      let near = null
+      for (const l of mine) {
+        const x = l.smooth.find((k) => k.c === c)
+        if (x && (near === null || Math.abs(f.Y(x.v) - py) < Math.abs(f.Y(near.x.v) - py))) near = { l, x }
+      }
+      if (!near) return
+      pick.setAttribute('d', pathOf(near.l.smooth.map((k) => [f.X(k.c), f.Y(k.v)]))); pick.setAttribute('visibility', 'visible')
+      tipShow(event, `${cardText(near.l.p.R, near.l.p.th)} · lane ${near.l.p.key} · ${whenText(near.l.p.run.started)}`, [
+        { color: 'var(--ink)', value: `${signed(near.x.v, 1)} %`, name: `at cycle ${c}` },
+        { value: `${near.l.p.lane.temp[near.l.p.lane.cycle.indexOf(c)] ?? '—'} °C`, name: 'motor' },
+      ])
+    }, () => pick.setAttribute('visibility', 'hidden'))
+  })
+  const legend = clear($('drift-legend'))
+  legend.append(H('span', {}, H('i', { class: 'key-line', style: 'border-top-width:1px;opacity:.6' }), 'one run on one lane'),
+    H('span', {}, H('i', { class: 'key-line', style: 'border-top-color:var(--s1)' }), 'median of the runs'),
+    H('span', {}, H('i', { class: 'key-band' }), `cycles used (${state.win[0]}–${state.win[1]})`))
+  const moved = masses.map((mass) => {
+    const ends = lines.filter((l) => l.p.mass === mass)
+      .map((l) => l.smooth.filter((x) => x.c >= state.win[1] - 9 && x.c <= state.win[1]).map((x) => x.v)).filter((v) => v.length).map(mean).sort((x, y) => x - y)
+    return ends.length ? `${signed(quantile(ends, 0.5), 1)} % at ${mass} kg` : null
+  }).filter(Boolean)
+  $('drift-sub').textContent = `How the ${READING_TEXT[state.est]} reading moves from cycle to cycle, against its own first ten cycles (smoothed over five cycles).` +
+    (moved.length ? ` By cycle ${state.win[1]} the median run has moved by ${listText(moved)}. Every run is read over the same cycles, so this creep does not pass for bend friction.` : '')
+}
+
+// ---------------------------------------------------------------- headline, notes, tables
+function renderTiles() {
+  const box = clear($('tiles'))
+  const tile = (label, value, note) => box.append(H('div', { class: 'tile' }, H('div', { class: 'tile-label', text: label }), H('div', { class: 'tile-value', text: value }), H('div', { class: 'tile-note', text: note })))
+  const cap = A.capstan
+  const others = (A.sense.find((row) => row.est === state.est)?.cols ?? []).filter((c) => c.fit).map((c) => c.fit.params.mu)
+  const across = others.length > 1 && Math.max(...others) - Math.min(...others) >= 0.01 ? `${fmt(Math.min(...others), 2)} to ${fmt(Math.max(...others), 2)}` : ''
+  tile('Friction coefficient in the bend', cap ? `μ ≈ ${fmt(cap.params.mu, 2)}` : '—',
+    cap ? `capstan fit to ${plural(cap.cards, 'card result')}${cap.ci.mu ? `, 95 % interval ${fmt(cap.ci.mu[0], 2)} to ${fmt(cap.ci.mu[1], 2)}` : ''}${across ? `; ${across} across the zero lines` : ''}` : 'not enough card results')
+  const cells = [...A.cells.values()].filter((c) => Number.isFinite(c.mean))
+  if (cells.length) {
+    const top = cells.reduce((best, c) => (c.mean > best.mean ? c : best))
+    tile('Largest loss measured', `${fmt(METRICS.loss.of(top.mean), 1)} %`, `${cardText(top.R, top.th)}, mean of ${plural(top.vals.length, 'result')}`)
+  } else tile('Largest loss measured', '—', 'no card result yet')
+  const plain = A.compare.find((c) => c.kind === 'capstan')?.fit
+  const radius = A.compare.find((c) => c.kind === 'radius')?.fit
+  if (plain && radius && Number.isFinite(plain.aicc) && Number.isFinite(radius.aicc)) {
+    const better = radius.aicc - plain.aicc < -2
+    tile('Effect of the radius', better ? (radius.params.R0 > 0 ? 'tighter costs more' : 'tighter costs less') : 'none resolved',
+      better ? `a radius term improves the fit (R₀ = ${fmt(radius.params.R0, 1)} mm, ΔAICc ${signed(radius.aicc - plain.aicc, 1)})`
+        : `a radius term does not improve the fit (ΔAICc ${signed(radius.aicc - plain.aicc, 1)})`)
+  } else tile('Effect of the radius', '—', 'needs more than one radius')
+  tile('Run-to-run scatter', A.rep ? `±${fmt(100 * A.rep.sd, 1)} %` : '—',
+    A.rep ? `of the tension, from ${plural(A.rep.df, 'repeated run')}; smaller differences mean nothing` : 'no card or straight run has been repeated yet')
+}
+
+function renderHeader() {
+  const c = DATA.campaign
+  const used = A.pts.length
+  const runs = new Set(A.pts.map((p) => p.run.id)).size
+  const days = [...new Set(A.pts.map((p) => p.day))].sort()
+  const lanes = c.lanes.filter((l) => l.motor_id !== null).map((l) => `lane ${l.key}: ${l.tube || 'tube not named'}${l.liner ? ' with PTFE liner' : ''}${l.tendon ? `, ${l.tendon} tendon` : ''}`)
+  $('lede').textContent = `Campaign “${c.name}” — ${lanes.join('; ')}. ${plural(used, 'result')} from ${plural(runs, 'run')} between ${dayText(days[0] ?? DATA.generated)} and ${dayText(days[days.length - 1] ?? DATA.generated)}; a run gives one result per lane.`
+  $('main-title').textContent = { loss: 'How much tension a bend takes', lambda: 'λ of the bend', mu: 'Friction coefficient of the bend' }[state.metric]
+  const masses = [...state.masses].sort((a, b) => a - b).map((m) => `${m} kg`)
+  $('main-sub').textContent = `${metric().axis}, read from the ${READING_TEXT[state.est]}, beyond the straight run. Each point is the mean over lane ${listText([...state.lanes].sort())} and ${listText(masses)}.`
+  document.title = `Bend friction — ${c.name}`
+  $('footer').textContent = `Built ${DATA.generated.replace('T', ' ')} from ${DATA.folder}. Run scripts/bend_report.py again to take in new runs.`
+}
+
+function renderNotes() {
+  const list = clear($('notes'))
+  const add = (flag, text) => list.append(H('li', {}, flag ? H('span', { class: 'flag', text: `${flag} ` }) : null, text))
+  const cards = A.sel.filter((p) => !p.straight)
+  const straights = A.sel.filter((p) => p.straight)
+  const straightDays = [...new Set(straights.map((p) => p.day))].sort()
+  const orphanDays = [...new Set(cards.filter((p) => !straights.some((q) => q.day === p.day && q.g === p.g)).map((p) => p.day))].sort()
+  if (straights.length === 0) add('No straight run.', 'Without one there is no zero line; only the “fitted, straight runs left out” zero line gives numbers.')
+  else if (orphanDays.length) {
+    add('Zero line from another day.', `Straight runs were made on ${listText(straightDays.map(dayText))} only. The cards of ${listText(orphanDays.map(dayText))} are set against them, so anything that changed on the bench in between counts as bend friction. A straight run at the start and the end of each session closes this gap.`)
+  }
+  const order = [...new Map(cards.map((p) => [p.run.id, p])).values()].sort((a, b) => a.t - b.t).map((p) => p.th)
+  const angles = [...new Set(order)]
+  if (angles.length > 1 && order.every((th, i) => i === 0 || th >= order[i - 1])) {
+    add('Angle and time go together.', `The wrap angles were run one after the other (${angles.map((th) => `${th}°`).join(', then ')}), never mixed. A slow drift of the bench over the days would look exactly like an effect of the angle. Repeating an early card at the end, or mixing the order, tells the two apart.`)
+  }
+  const mus = A.sense.flatMap((row) => row.cols.filter((c) => c.base === state.base && c.fit).map((c) => ({ est: row.est, mu: c.fit.params.mu })))
+  if (mus.length > 1) {
+    const lo = mus.reduce((a, b) => (b.mu < a.mu ? b : a))
+    const hi = mus.reduce((a, b) => (b.mu > a.mu ? b : a))
+    if (hi.mu - lo.mu > 0.03) {
+      const down = A.sel.map((p) => mean(p.lane.down.map(Math.abs)) / mean(p.lane.up.map(Math.abs))).filter(Number.isFinite).sort((a, b) => a - b)
+      const idle = down.length && quantile(down, 0.5) < 0.1
+      add('The readings disagree.', `With this zero line the capstan fit gives μ = ${fmt(hi.mu, 2)} from the ${READING_TEXT[hi.est]} but ${fmt(lo.mu, 2)} from the ${READING_TEXT[lo.est]}.` +
+        (idle ? ` The hold ratio needs the weight to pull the motor back while it is lowered. Here the motor takes ${fmt(100 * quantile(down, 0.5), 0)} % of its lifting current while lowering, so the motor and the tube hold the weight almost by themselves and the hold after lowering says little about the bend. The lift current is the reading to go by.` : ''))
+    }
+  }
+  const alone = allAngles.filter((th) => { const n = allRadii.filter((R) => A.cells.has(`${R}|${th}`)).length; return n > 0 && n < 2 })
+  if (alone.length) add('Few cards at some angles.', `${listText(alone.map((th) => `${th}°`))} has been run at one radius only, so nothing can be said about the radius there yet.`)
+  const missing = allAngles.flatMap((th) => allRadii.filter((R) => !A.cells.has(`${R}|${th}`)).map((R) => cardText(R, th)))
+  if (missing.length) add('', `Not run yet: ${missing.join('; ')}.`)
+  const short = A.sel.filter((p) => p.lane.cycle.length < p.run.cycles_planned)
+  if (short.length) {
+    const byLane = allLanes.map((k) => `${short.filter((p) => p.key === k).length} on lane ${k}`).join(', ')
+    add('', `${plural(short.length, 'result')} of ${A.sel.length} come from a lane that made fewer cycles than planned (${byLane}): the motor rested to cool down, or the run was stopped. Only cycles ${state.win[0]}–${state.win[1]} are used, which nearly every lane reached.`)
+  }
+  const other = A.sel.filter((p) => p.baseNote)
+  if (other.length) add('', `${plural(other.length, 'result')} had no straight run at the same speed and are set against one at another speed.`)
+  const drags = allLanes.filter((k) => DATA.drag[k])
+  if (state.est === 'lift') {
+    if (drags.length) add('', `The motor’s own current (${drags.map((k) => `lane ${k}: ${fmt(DATA.drag[k].ma, 1)} mA`).join(', ')}) was measured with a ${Math.min(...DATA.runs.flatMap((r) => r.lanes.map((l) => l.mass_kg)))} kg weight at ${listText([...new Set(drags.flatMap((k) => DATA.drag[k].speeds))].map((v) => `${v}°/s`))}; the card runs may run at another speed. Untick “minus the motor’s own current” to see how much it matters.`)
+    else add('', 'No run without a weight is in this campaign, so the motor’s own current is taken as zero; type it in above if you know it.')
+  }
+  add('', 'Forces are not given in newtons: the holding currents do not add up to the weights with the motor’s datasheet torque constant, so everything here is a ratio of two currents of the same motor.')
+}
+
+function renderTables() {
+  const table = clear($('runs-table'))
+  const m = state.metric === 'mu' ? METRICS.loss : metric()
+  const head = ['started', 'card', 'weight', 'lane', 'cycles used', 'lift, mA', 'hold after lifting, mA', 'hold after lowering, mA', 'zero line', `bend: ${m.label}`]
+  table.append(H('tr', {}, head.map((text, i) => H('th', { class: i < 2 ? 'l' : '', text }))))
+  const rows = []
+  for (const p of A.sel) {
+    const inside = p.lane.cycle.map((c, i) => (c >= state.win[0] && c <= state.win[1] ? i : -1)).filter((i) => i >= 0)
+    const avg = (key) => mean(inside.map((i) => p.lane[key][i]))
+    const cells = [whenText(p.run.started), cardText(p.R, p.th), `${p.mass} kg`, p.key, `${p.n} of ${p.lane.cycle.length}`, fmt(avg('up'), 1), fmt(avg('top'), 1), fmt(avg('bot'), 1),
+      p.b === null ? '—' : p.straight ? 'is one' : fmt(state.est === 'ratio' ? p.b : Math.exp(p.b), state.est === 'ratio' ? 3 : 1),
+      p.s === null ? '—' : `${signed(m.of(p.s, p.th), m.digits)}${m.unit}`]
+    rows.push(cells)
+    table.append(H('tr', {}, cells.map((text, i) => H('td', { class: i < 2 ? 'l' : '', text }))))
+  }
+  $('table-sub').textContent = `One row per run and lane, with the mean currents over cycles ${state.win[0]}–${state.win[1]}. The zero line is the straight-run value the row is set against (${state.est === 'ratio' ? 'as λ' : 'in mA'}).`
+  $('download').onclick = () => {
+    const csv = [head, ...rows].map((r) => r.map((c) => `"${String(c).replace('−', '-').replace(/"/g, '""')}"`).join(',')).join('\n')
+    const link = H('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: `${DATA.campaign.id}-analysis.csv` })
+    document.body.append(link); link.click(); link.remove()
+  }
+  const skipped = clear($('skipped-table'))
+  skipped.append(H('tr', {}, ['started', 'card', 'lane', 'why it is left out'].map((text) => H('th', { class: 'l', text }))))
+  for (const s of A.skipped) {
+    skipped.append(H('tr', {}, [whenText(s.run.started), cardText(s.run.card.radius_mm, s.run.card.angle_deg), s.lane.lane, s.why].map((text) => H('td', { class: 'l', text }))))
+  }
+  $('skipped-summary').textContent = `${plural(A.skipped.length, 'result')} left out`
+}
+
+// ---------------------------------------------------------------- the choices at the top
+function renderFilters() {
+  const box = clear($('filters'))
+  const seg = (options, current, pick) => H('div', { class: 'seg', role: 'group' }, Object.entries(options).map(([value, label]) =>
+    H('button', { type: 'button', 'aria-pressed': String(current === value), text: label, onclick: () => { pick(value); update() } })))
+  const chips = (values, set, label) => H('div', { class: 'seg', role: 'group' }, values.map((v) =>
+    H('button', { type: 'button', 'aria-pressed': String(set.has(v)), text: label(v), onclick: () => { if (set.has(v) && set.size > 1) set.delete(v); else set.add(v); update() } })))
+  const num = (value, min, max, onChange, label) => {
+    const input = H('input', { type: 'number', value, min, max, step: 1, 'aria-label': label })
+    input.addEventListener('change', () => { const v = Number(input.value); if (Number.isFinite(v)) { onChange(v); update() } })
+    return input
+  }
+  box.append(H('div', { class: 'field' }, H('span', { text: 'Read the motor by' }), seg(READINGS, state.est, (v) => (state.est = v))))
+  if (state.est === 'lift') {
+    const check = H('input', { type: 'checkbox', checked: state.drag })
+    check.addEventListener('change', () => { state.drag = check.checked; update() })
+    box.append(H('div', { class: 'field' }, H('span', { text: 'Motor’s own current, mA' }), H('div', { class: 'row' },
+      H('label', { class: 'check' }, check, 'minus'),
+      allLanes.map((k) => H('label', { class: 'check' }, k, num(Number((state.dragMa[k] ?? 0).toFixed(1)), 0, 200, (v) => (state.dragMa[k] = Math.max(0, v)), `own current of lane ${k}`))))))
+  }
+  box.append(H('div', { class: 'field' }, H('span', { text: 'Cycles of each run' }), H('div', { class: 'row' },
+    num(state.win[0], 1, 1000, (v) => (state.win = [Math.max(1, Math.round(v)), Math.max(Math.round(v) + MIN_CYCLES - 1, state.win[1])]), 'first cycle used'), 'to',
+    num(state.win[1], 10, 1000, (v) => (state.win = [Math.min(state.win[0], Math.max(1, Math.round(v) - MIN_CYCLES + 1)), Math.max(MIN_CYCLES, Math.round(v))]), 'last cycle used'))))
+  const base = H('select', { 'aria-label': 'zero line' }, Object.entries(BASES).map(([value, text]) => H('option', { value, text })))
+  base.value = state.base
+  base.addEventListener('change', () => { state.base = base.value; update() })
+  box.append(H('div', { class: 'field' }, H('span', { text: 'Zero line (no bend)' }), base))
+  if (allLanes.length > 1) box.append(H('div', { class: 'field' }, H('span', { text: 'Lanes' }), chips(allLanes, state.lanes, (k) => k)))
+  if (allMasses.length > 1) box.append(H('div', { class: 'field' }, H('span', { text: 'Weights' }), chips(allMasses, state.masses, (m) => `${m} kg`)))
+  box.append(H('div', { class: 'field' }, H('span', { text: 'Show as' }), seg(Object.fromEntries(Object.entries(METRICS).map(([k, v]) => [k, v.label])), state.metric, (v) => (state.metric = v))))
+}
+
+function draw() {
+  const domain = shareDomain()
+  renderAngleChart(domain)
+  renderRadiusChart(domain)
+  renderScatter()
+  renderTimeline()
+  renderDrift()
+}
+
+function update() {
+  tipHide()
+  analyse()
+  renderFilters()
+  renderHeader()
+  renderTiles()
+  renderMatrix()
+  renderFitControls()
+  renderFitTables()
+  renderNotes()
+  renderTables()
+  draw()
+}
+
+let resizeTimer = null
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(draw, 150) })
+update()
+</script>
+</body>
+</html>
