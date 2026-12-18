@@ -1,8 +1,11 @@
 // Where the hand stands on the way to a test: one entry per setup stage, in
 // order, and whether the strength tests may run. Strength needs a
-// calibration taken after the last tensioning — tensioning moves the stops.
+// calibration taken after the last recorded tensioning — tensioning moves the
+// stops. Slack test, tensioning and ranges can also be marked done by hand;
+// the calibration cannot, since the joints are driven on it.
 
 import type { HandInfo } from '../api/types'
+import type { ConfirmableStage } from './confirmations'
 
 export type StageState = 'done' | 'next' | 'todo' | 'warn'
 
@@ -12,6 +15,9 @@ export interface Stage {
   state: StageState
   detail: string
   when: string | null
+  // Marked done by the operator rather than recorded by a run.
+  manual: boolean
+  confirmable: boolean
 }
 
 export interface Readiness {
@@ -24,7 +30,10 @@ export interface Readiness {
 
 const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN)
 
-export function readiness(info: HandInfo | null): Readiness {
+export function readiness(
+  info: HandInfo | null,
+  confirmed: Partial<Record<ConfirmableStage, string>> = {},
+): Readiness {
   if (!info) return { stages: [], strength: false, blocker: 'no hand connected', caveat: null }
 
   const mapped = info.joints.filter((j) => j.motor_id !== null)
@@ -38,6 +47,8 @@ export function readiness(info: HandInfo | null): Readiness {
         ? `motor ${absent.join(', ')} did not answer`
         : `${mapped.length} joints on a motor`,
     when: null,
+    manual: false,
+    confirmable: false,
   }
 
   const slackTest = info.slack_test ?? null
@@ -51,6 +62,8 @@ export function readiness(info: HandInfo | null): Readiness {
         ? (slackTest.block ?? 'too much slack')
         : 'slack within half a turn',
     when: slackTest?.recorded_at ?? null,
+    manual: false,
+    confirmable: true,
   }
 
   const last = info.last_tension ?? null
@@ -68,6 +81,8 @@ export function readiness(info: HandInfo | null): Readiness {
         ? 'started, not finished'
         : 'not tensioned',
     when: last?.completed_at ?? null,
+    manual: false,
+    confirmable: true,
   }
 
   const calibration = info.calibration
@@ -86,6 +101,8 @@ export function readiness(info: HandInfo | null): Readiness {
         ? 'older than the last tensioning'
         : 'stops recorded',
     when: calibratedAt,
+    manual: false,
+    confirmable: false,
   }
 
   const ranges = info.hand?.joint_ranges ?? null
@@ -95,7 +112,23 @@ export function readiness(info: HandInfo | null): Readiness {
     state: ranges?.source === 'measured' ? 'done' : calibrated ? 'next' : 'todo',
     detail: ranges?.source === 'measured' ? 'measured on this hand' : "the model's ranges",
     when: ranges?.measured_at ?? null,
+    manual: false,
+    confirmable: true,
   }
+
+  // A manual mark fills in a stage the hand has no good record of. A slack
+  // test that failed is a measured problem, not a missing record: it stays.
+  if (slackTest?.blocked) slack.confirmable = false
+  for (const stage of [slack, tension, range]) {
+    const at = confirmed[stage.key as ConfirmableStage]
+    if (at && stage.confirmable && stage.state !== 'done') {
+      stage.state = 'done'
+      stage.detail = 'marked done by you'
+      stage.when = at
+      stage.manual = true
+    }
+  }
+  if (!calibrated) calibrate.state = tension.state === 'done' ? 'next' : 'todo'
 
   const blocker = absent.length
     ? `motor ${absent.join(', ')} did not answer`
@@ -104,7 +137,7 @@ export function readiness(info: HandInfo | null): Readiness {
       : stale
         ? 'calibrate again: the calibration is older than the last tensioning'
         : null
-  const caveat = !tensioned
+  const caveat = !tensioned && !tension.manual
     ? 'no finished tensioning on record for this hand'
     : !calibratedAt
       ? 'the calibration in force is not from this computer'

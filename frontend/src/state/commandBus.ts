@@ -15,6 +15,20 @@ import { useAppStore } from './appStore'
 const pending = new Map<string, number>()
 let frame: number | null = null
 let restInFlight = false
+const neutralListeners = new Set<() => void>()
+
+export function onNeutral(fn: () => void): () => void {
+  neutralListeners.add(fn)
+  return () => {
+    neutralListeners.delete(fn)
+  }
+}
+
+export async function goNeutral(): Promise<void> {
+  await api.jointsNeutral()
+  useAppStore.getState().setError(null)
+  for (const fn of neutralListeners) fn()
+}
 
 export function sendTarget(joint: string, deg: number): void {
   pending.set(joint, deg)

@@ -3,14 +3,10 @@
 // selection. Identify numbers the motors by where they sit: every motor is
 // released, a slot is armed, the operator turns that motor by hand, and the
 // shaft that moved is the motor in that slot. Saving rewrites the bench's
-// motor numbers so slot NN is motor NN; the servos keep their bus ids. In
-// fingers mode the labels carry each motor's tendon, and a picked motor is
-// given its tendon here.
+// motor numbers so slot NN is motor NN; the servos keep their bus ids.
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/rest'
-import { useFingerStore } from '../../fingers/fingerStore'
-import { TowerTendon } from '../../fingers/TowerTendon'
 import { useAppStore } from '../../state/appStore'
 import { useOperationActive } from '../../state/operationStore'
 import { type BenchMotor, useBenchStore } from '../benchStore'
@@ -192,7 +188,6 @@ export function TowerPanel({ connected }: { connected: boolean }) {
   const toggleSelected = useBenchStore((s) => s.toggleSelected)
   const mode = useBenchStore((s) => s.mode)
   const scan = useBenchStore((s) => s.scan)
-  const tendons = useFingerStore((s) => s.tendons)
   const bench = useAppStore((s) => s.handInfo?.bench ?? false)
   const control = useAppStore((s) => s.control)
   const torque = useAppStore((s) => s.status?.torque_enabled ?? false)
@@ -393,14 +388,7 @@ export function TowerPanel({ connected }: { connected: boolean }) {
     (Object.keys(identify.draft).length !== Object.keys(benchSlots).length ||
       Object.entries(identify.draft).some(([s, id]) => benchSlots[Number(s)] !== id))
   const heldNow = control?.held_motors?.length ?? 0
-  const fingers = mode === 'fingers'
-  const narrows = fingers ? '' : ` · ${mode} shows only these`
-  const tags = useMemo(() => {
-    if (!fingers) return undefined
-    const out: Record<number, string> = {}
-    for (const t of tendons) if (t.motor !== null) out[t.motor] = t.name
-    return out
-  }, [fingers, tendons])
+  const narrows = ` · ${mode} shows only these`
 
   return (
     <section className="panel bench-tower">
@@ -454,7 +442,6 @@ export function TowerPanel({ connected }: { connected: boolean }) {
                 identifying={identify !== null}
                 armed={identify?.armed ?? null}
                 confirmed={identify?.confirmed ?? []}
-                tags={identify ? undefined : tags}
                 onPick={onPick}
               />
             ) : (
@@ -593,17 +580,13 @@ export function TowerPanel({ connected }: { connected: boolean }) {
                 )}
               </div>
             ) : picked.length === 1 ? (
-              <Inspector key={picked[0].id} motor={picked[0]} enabled={canDrive}>
-                {fingers && <TowerTendon motor={picked[0]} />}
-              </Inspector>
+              <Inspector key={picked[0].id} motor={picked[0]} enabled={canDrive} />
             ) : picked.length > 1 ? (
               <SelectionTools picked={picked} enabled={canDrive} />
             ) : (
               <div className="tower-inspector">
                 <p className="tower-note">
-                  {fingers
-                    ? 'Click a motor to give it a tendon — hold and jog it to see which tendon it pulls. A motor glows while its shaft turns.'
-                    : 'Click a motor to select it; shift-click adds more. Cycle and Thermal then show and run only the selection. A motor glows while its shaft turns.'}
+                  Click a motor to select it; shift-click adds more. Cycle and Thermal then show and run only the selection. A motor glows while its shaft turns.
                 </p>
                 {unplaced.length > 0 && (
                   <p className="tower-note">

@@ -264,10 +264,11 @@ class HandService:
             # again. The hardware's own hysteresis is about a degree, which
             # is not enough to actually cool.
             "thermal_clear_margin_c": 10.0,
-            # One hot motor takes the whole hand off torque. On by default:
-            # the motors heat each other, so a motor between driving
-            # neighbours never gets back under the margin on its own.
-            "thermal_hold_all": True,
+            # One hot motor takes the whole hand off torque: the motors heat
+            # each other, so a motor between driving neighbours never gets
+            # back under the margin on its own. Off on the bench, which works
+            # one joint at a time and must not lose the rest to one hot motor.
+            "thermal_hold_all": not settings.bench,
         }
         # What config.yaml asked for — the value "default" restores to, kept
         # separately because set_max_current overwrites the live one.
@@ -444,6 +445,11 @@ class HandService:
                 # Direction the running map assigns: True when flexing the
                 # joint turns the motor the negative way.
                 "inverted": bool(config.joint_inversion_dict.get(joint, False)),
+                # False when the motor's model has no current register to cap.
+                "current_limited": (
+                    config.joint_to_motor_map.get(joint) is None
+                    or self.motor_has_current_limit(abs(int(config.joint_to_motor_map[joint])))
+                ),
                 "encoder_backed": joint in encoder_backed,
                 "encoder_calibrated": (
                     None
@@ -468,6 +474,7 @@ class HandService:
             "mock": self.settings.mock,
             "bench": self.settings.bench,
             "joints": joints,
+            "neutral_customized": bool(hand_store.read_saved_neutral(config)),
             "calibration": self._calibration_state(
                 session, encoder_backed, encoder_calibrated
             ),
@@ -577,6 +584,45 @@ class HandService:
         except (HandBusyError, ModelSelectError) as e:
             raise ServiceError(str(e), status_code=409)
         return self.models()
+
+    def set_bench_target(self, target: str) -> dict:
+        """What the bench drives: ``"motors"`` (its loose motors) or
+        ``"hand"`` (the whole hand, its model left to detection like
+        ``orca-ui`` without flags). Reconnects on a change; refused while an
+        operation runs or anything but manual control holds the joints."""
+        from orca_ui.bench import is_bench_config, materialize_bench_model
+
+        if target not in ("motors", "hand"):
+            raise ServiceError("target is 'motors' or 'hand'")
+        on_bench = is_bench_config(self.supervisor.config)
+        if (target == "motors") == on_bench:
+            return {"target": target, "status": self.status()}
+        manager = self._operation_manager
+        if manager is not None and manager.active():
+            raise ServiceError("an operation is running — stop it first",
+                               status_code=409)
+        self.require_manual_control()
+        if target == "motors":
+            path, pinned = materialize_bench_model(mock=self.settings.mock), True
+        elif self.settings.mock:
+            from orca_ui.mock import materialize_mock_model
+            path, pinned = materialize_mock_model(), True
+        else:
+            from orca_core.hand_config import _resolve_config_path
+            path = _resolve_config_path(
+                None, model_version=self.settings.model_version, model_name=None)
+            pinned = False
+        try:
+            self.supervisor.switch_config(path, pinned)
+        except HandBusyError as e:
+            raise ServiceError(str(e), status_code=409)
+        if target == "hand":
+            # The bench pins the estimate for its loose motors; a hand goes
+            # back to the console's default, the source following torque.
+            with self._state_lock:
+                self._pose_source = POSE_SOURCE_AUTO
+            self._publish_control_state()
+        return {"target": target, "status": self.status()}
 
     def set_bench_motors(self, motors: list) -> dict:
         """Adopt a motor set into the bench config (what a bus scan found)
@@ -1016,7 +1062,9 @@ class HandService:
             self._kept_over_board = False
         self._last_hand_id = hand_id
         if session.caps.motors:
+            self._load_saved_servo_gains(session)
             self._apply_default_profile(session)
+            self._apply_servo_gains(session)
         if session.caps.motors:
             self._recheck_motors_holding(session)
         if session.caps.tactile:
@@ -1488,6 +1536,61 @@ class HandService:
             self._targets.update(neutral)
         self._publish_targets()
 
+    def set_neutral_position(self, angles: dict[str, float] | None = None) -> dict:
+        """Save ``angles`` (or the hand's current live/commanded pose when
+        ``angles`` is None) as this hand's persistent neutral position."""
+        session = self.session
+        if session is None or not session.caps.motors:
+            raise ServiceError("no hand connected", status_code=503)
+        if self.settings.bare:
+            raise ServiceError("bare motor mode has no joints", status_code=409)
+        known = set(session.hand.config.joint_ids)
+
+        if angles is not None:
+            unknown = set(angles) - known
+            if unknown:
+                raise ServiceError(f"unknown joints: {sorted(unknown)}", status_code=400)
+            source = {str(k): float(v) for k, v in angles.items()}
+        else:
+            if not getattr(session.hand, "calibrated", False):
+                raise ServiceError("calibrate the hand first", status_code=409)
+            measured = session.measured_joints() or {}
+            try:
+                with _bus_fence(session.hand):
+                    estimated = session.estimate_joints() or {}
+            except Exception:
+                estimated = {}
+            live = {**estimated, **measured}
+            if self.supervisor.status().torque_enabled:
+                with self._state_lock:
+                    targets = dict(self._targets)
+                # Commanded slider targets win on open-loop torqued joints so
+                # static-friction droop does not shift a 0° slider setting.
+                source = {**live, **targets}
+            else:
+                source = live
+            if not source:
+                raise ServiceError("current joint pose is not available yet", status_code=409)
+
+        saved = hand_store.save_neutral_position(session.hand.config, source)
+        self.supervisor.config.neutral_position.clear()
+        self.supervisor.config.neutral_position.update(saved)
+        return self.hand_info()
+
+    def reset_neutral_position(self) -> dict:
+        """Clear any custom neutral pose saved for this hand and restore the
+        model's default neutral position."""
+        session = self.session
+        if session is None or not session.caps.motors:
+            raise ServiceError("no hand connected", status_code=503)
+        if self.settings.bare:
+            raise ServiceError("bare motor mode has no joints", status_code=409)
+        factory = load_config(session.hand.config.config_path).neutral_position
+        restored = hand_store.clear_neutral_position(session.hand.config, factory)
+        self.supervisor.config.neutral_position.clear()
+        self.supervisor.config.neutral_position.update(restored)
+        return self.hand_info()
+
     def go_zero(self) -> None:
         """Every joint to 0°, gliding like go_neutral."""
         session = self._require_torque()
@@ -1670,6 +1773,25 @@ class HandService:
         self._publish_control_state()
         return budgets
 
+    def motors_off_for_heat(self) -> "dict[int, str]":
+        """Motors that will not drive because of heat, each with the reason.
+
+        A motor cooling after its own thermal shutdown, and every other motor
+        while the whole hand is held off for it.
+        """
+        session = self.session
+        hand = getattr(session, "hand", None)
+        records = getattr(hand, "fault_records", None) or {}
+        cooling = sorted(int(m) for m, r in records.items() if getattr(r, "cooling", False))
+        if not cooling:
+            return {}
+        off = {m: "overheated and is cooling" for m in cooling}
+        if self.fault_budgets()["thermal_hold_all"]:
+            for motor in hand.config.motor_ids:
+                off.setdefault(int(motor), f"is held off while motor {cooling[0]} cools, "
+                               "because one overheated motor stops the whole hand")
+        return off
+
     def fault_policy_config(self):
         """The budgets as orca_core's config object, or None on an older core."""
         try:
@@ -1754,6 +1876,44 @@ class HandService:
         session = self.session
         if session is not None and session.caps.motors:
             self._apply_current_ceiling(session)
+
+    def _load_saved_servo_gains(self, session) -> None:
+        """Seed in-memory servo gains from this physical hand's ``setup.yaml``."""
+        from orca_core.hardware.motor_client import ServoGains
+
+        hand_cfg = getattr(getattr(session, "hand", None), "config", None)
+        if hand_cfg is None or not hand_store.has_folder(hand_cfg):
+            return
+        saved = hand_store.read_saved_servo_gains(hand_cfg)
+        if not saved:
+            return
+        valid_ids = {int(m) for m in hand_cfg.motor_ids}
+        restored = {
+            int(mid): ServoGains(**fields)
+            for mid, fields in saved.items()
+            if int(mid) in valid_ids and fields
+        }
+        if restored:
+            with self._state_lock:
+                self._servo_gains[self.supervisor.model_name] = restored
+
+    def has_saved_servo_gains(self) -> bool:
+        session = self.session
+        hand_cfg = getattr(getattr(session, "hand", None), "config", None)
+        if hand_cfg is not None and hand_store.has_folder(hand_cfg):
+            return bool(hand_store.read_saved_servo_gains(hand_cfg))
+        with self._state_lock:
+            return bool(self._servo_gains.get(self.supervisor.model_name))
+
+    def clear_saved_servo_gains(self) -> None:
+        """Forget remembered/persisted servo gains (live RAM registers stay as
+        they are until power-cycle or an explicit write)."""
+        session = self.session
+        hand_cfg = getattr(getattr(session, "hand", None), "config", None)
+        if hand_cfg is not None and hand_store.has_folder(hand_cfg):
+            hand_store.clear_servo_gains(hand_cfg)
+        with self._state_lock:
+            self._servo_gains.pop(self.supervisor.model_name, None)
 
     def _apply_servo_gains(self, session) -> None:
         """Re-apply the operator's chosen gains.
@@ -1908,38 +2068,81 @@ class HandService:
 
     def set_servo_gains(self, motor_id: int, fields: dict) -> dict:
         """Write the named gain fields on one motor and read the result back."""
+        return self.set_batch_servo_gains([int(motor_id)], fields)
+
+    def set_batch_servo_gains(
+        self, motor_ids: list[int] | None, fields: dict
+    ) -> dict:
+        """Write the named gain fields to ``motor_ids`` (or every motor on the
+        hand when ``motor_ids`` is None) in one sync transaction, read back
+        hardware truth, and persist to this hand's ``setup.yaml``."""
         from orca_core.hardware.motor_client import ServoGains
 
         session = self._require_motors()
-        motor_id = int(motor_id)
-        if motor_id not in set(session.hand.config.motor_ids):
-            raise ServiceError(f"unknown motor {motor_id}", status_code=404)
-        named = {k: v for k, v in fields.items() if v is not None}
+        configured = [int(m) for m in session.hand.config.motor_ids]
+        configured_set = set(configured)
+        if motor_ids is None:
+            targets = configured
+        else:
+            targets = [int(m) for m in motor_ids]
+            if not targets:
+                raise ServiceError("no motor_ids given")
+            unknown = [m for m in targets if m not in configured_set]
+            if unknown:
+                raise ServiceError(f"unknown motor {unknown[0]}", status_code=404)
+
+        named = {k: int(v) for k, v in fields.items() if v is not None}
         if not named:
             raise ServiceError("no gain values given")
+        gain_max = self.servo_gain_max()
+        if gain_max is not None:
+            out_of_range = [k for k, v in named.items() if not 0 <= v <= gain_max]
+            if out_of_range:
+                raise ServiceError(
+                    f"{out_of_range[0]} must be 0..{gain_max}", status_code=422
+                )
+
         entry = ServoGains(**named)
+        payload = {mid: entry for mid in targets}
         try:
             with _bus_fence(session.hand):
-                session.hand.set_servo_gains({motor_id: entry})
+                session.hand.set_servo_gains(payload)
         except Exception as e:
             raise ServiceError(f"gain write failed: {e}", status_code=502)
+
         result = self.read_servo_gains()
-        if result.get(str(motor_id)) is None:
+        accepted = [mid for mid in targets if result.get(str(mid)) is not None]
+        if not accepted:
             raise ServiceError(
                 "this motor family does not expose servo gains", status_code=501
             )
+
         with self._state_lock:
             store = self._servo_gains.setdefault(self.supervisor.model_name, {})
-            previous = store.get(motor_id)
-            merged = (
-                named
-                if previous is None
-                else {
-                    **{k: v for k, v in previous.__dict__.items() if v is not None},
-                    **named,
+            for mid in accepted:
+                previous = store.get(mid)
+                merged = (
+                    named
+                    if previous is None
+                    else {
+                        **{k: v for k, v in previous.__dict__.items() if v is not None},
+                        **named,
+                    }
+                )
+                store[mid] = ServoGains(**merged)
+            to_persist = {
+                int(mid): {
+                    k: int(v) for k, v in g.__dict__.items() if v is not None
                 }
-            )
-            store[motor_id] = ServoGains(**merged)
+                for mid, g in store.items()
+            }
+
+        hand_cfg = getattr(session.hand, "config", None)
+        if hand_cfg is not None and hand_store.has_folder(hand_cfg):
+            try:
+                hand_store.save_servo_gains(hand_cfg, to_persist)
+            except Exception:
+                logger.warning("could not persist servo gains", exc_info=True)
         return result
 
     def set_max_current(self, ma: int) -> None:
@@ -2548,6 +2751,14 @@ class HandService:
         numbers = getattr(client, "_model_numbers", None) or {}
         value = numbers.get(int(motor_id))
         return int(value) if value is not None else None
+
+    def motor_has_current_limit(self, motor_id: int) -> bool:
+        """False only for a motor whose reported model has no current register."""
+        session = self.session
+        if session is None:
+            return True
+        model = motor_models.for_model_number(self._reported_model_number(session, motor_id))
+        return model is None or model.has_current_control
 
     def _declaration(self, session, motor_id: int) -> dict:
         """What is declared for this motor, and whether the servo agrees."""

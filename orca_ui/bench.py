@@ -47,10 +47,6 @@ def is_bench_config(config) -> bool:
     return os.path.basename(os.path.dirname(os.path.abspath(path))) == BENCH_MODEL_NAME
 
 
-def is_bench_config_path(path: str) -> bool:
-    return os.path.basename(os.path.dirname(os.path.abspath(path))) == BENCH_MODEL_NAME
-
-
 def joint_for_number(number: int) -> str:
     """The joint name a bench motor number maps to. The number is what the
     operator calls the motor ("motor 1"); the bus id is whatever the servo
@@ -255,11 +251,6 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="Motor ids on the bus, comma-separated (default "
                              "1,2 on first use; later runs keep the saved set, "
                              "which the page's bus scan can also update).")
-    parser.add_argument("--hand", action="store_true",
-                        help="Connect the whole hand on the bus instead of loose "
-                             "motors, found the way orca-ui finds it (with "
-                             "--mock: the simulated hand). The page then offers "
-                             "Setup (tension, calibrate) and the strength tests.")
     parser.add_argument("--config", type=str, default=None,
                         help="Run over another config.yaml instead of the bench's "
                              "own (a hand's, say — its calibrated motors are then "
@@ -289,7 +280,6 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def build_settings(argv=None) -> UiSettings:
     args = parse_args(argv)
-    model_pinned = True
     if args.config:
         config_path = args.config
         if os.path.isdir(config_path):
@@ -297,12 +287,6 @@ def build_settings(argv=None) -> UiSettings:
         if not os.path.isfile(config_path):
             raise SystemExit(f"Config not found: {config_path}")
         config_path = os.path.abspath(config_path)
-    elif args.hand:
-        from orca_ui.cli import resolve_config_path
-
-        config_path, model_pinned = resolve_config_path(argparse.Namespace(
-            config=None, bare=False, mock=args.mock, model=None, side=None,
-            model_version=None, board=None if args.mock else args.board))
     else:
         motor_ids = None
         if args.motors:
@@ -313,7 +297,7 @@ def build_settings(argv=None) -> UiSettings:
         config_path = materialize_bench_model(motor_ids, mock=args.mock)
     return UiSettings(
         config_path=config_path,
-        model_pinned=model_pinned,
+        model_pinned=True,
         board=None if args.mock else args.board,
         mock=args.mock,
         bench=True,
@@ -332,8 +316,7 @@ def main(argv=None) -> None:
     from orca_ui.cli import run_server
 
     settings = build_settings(argv)
-    mode = ("MOCK — simulated " + ("hand" if not is_bench_config_path(settings.config_path) else "bench")
-            if settings.mock else "hardware")
+    mode = "MOCK — simulated bench" if settings.mock else "hardware"
     mode += ", Slack reports on" if settings.slack_webhook_url else ", Slack off"
     run_server(settings, product=BENCH_PRODUCT, mode=mode)
 

@@ -12,7 +12,7 @@ import { useStreamFrame } from '../../hooks/useStreamFrame'
 import { useAppStore } from '../../state/appStore'
 import { MotorRegisterPanel } from './MotorRegisterPanel'
 import { BusBaudPanel } from './BusBaudPanel'
-import { sendTarget } from '../../state/commandBus'
+import { goNeutral as sendNeutral, onNeutral, sendTarget } from '../../state/commandBus'
 import { useControlGate } from '../../state/operationStore'
 import { Panel } from '../common/Panel'
 import { DirectMotorPanel } from './DirectMotorPanel'
@@ -42,6 +42,7 @@ export function MotorPanel() {
 
   const [values, setValues] = useState<Record<string, number>>({})
   const [busy, setBusy] = useState(false)
+  const [savedFlash, setSavedFlash] = useState(false)
   const [tableOpen, setTableOpen] = useState(false)
   const [baudOpen, setBaudOpen] = useState(false)
   const seeded = useRef(false)
@@ -54,6 +55,17 @@ export function MotorPanel() {
     if (wasLocked.current && gate.manualAllowed) seeded.current = false
     wasLocked.current = !gate.manualAllowed
   }, [gate.manualAllowed])
+
+  useEffect(
+    () =>
+      onNeutral(() => {
+        if (!handInfo) return
+        const neutral: Record<string, number> = {}
+        for (const joint of handInfo.joints) neutral[joint.id] = joint.neutral
+        setValues(seedFromPose(handInfo.joints, neutral))
+      }),
+    [handInfo],
+  )
 
   const caps = status?.capabilities
   const torqueOn = control?.torque_enabled ?? false
@@ -104,12 +116,36 @@ export function MotorPanel() {
 
   const goNeutral = async () => {
     try {
-      await api.jointsNeutral()
-      const neutral: Record<string, number> = {}
-      for (const joint of joints) neutral[joint.id] = joint.neutral
-      setValues(seedFromPose(joints, neutral))
+      await sendNeutral()
     } catch (error) {
       setError(String((error as Error).message ?? error))
+    }
+  }
+
+  const goZero = async () => {
+    try {
+      await api.jointsZero()
+      const zeros: Record<string, number> = {}
+      for (const j of joints) zeros[j.id] = 0
+      setValues(seedFromPose(joints, zeros))
+      setError(null)
+    } catch (error) {
+      setError(String((error as Error).message ?? error))
+    }
+  }
+
+  const saveCurrentAsNeutral = async () => {
+    setBusy(true)
+    try {
+      const updated = await api.saveJointsNeutral(torqueOn ? values : undefined)
+      useAppStore.getState().setHandInfo(updated)
+      setError(null)
+      setSavedFlash(true)
+      window.setTimeout(() => setSavedFlash(false), 2000)
+    } catch (error) {
+      setError(String((error as Error).message ?? error))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -179,6 +215,30 @@ export function MotorPanel() {
       >
         Neutral
       </button>
+      {!bare && (
+        <>
+          <button
+            className="btn btn-secondary"
+            disabled={!torqueOn || locked || uncalibrated}
+            title={uncalibrated ? 'hand is not calibrated' : (lockReason ?? 'glide every joint to 0° flat')}
+            onClick={() => void goZero()}
+          >
+            0° Flat
+          </button>
+          <button
+            className="btn btn-secondary"
+            disabled={busy || locked || uncalibrated}
+            title={
+              uncalibrated
+                ? 'calibrate the hand first'
+                : (lockReason ?? 'save the hand’s current pose as Neutral')
+            }
+            onClick={() => void saveCurrentAsNeutral()}
+          >
+            {savedFlash ? '✓ Neutral saved' : 'Save as Neutral'}
+          </button>
+        </>
+      )}
     </div>
   )
 

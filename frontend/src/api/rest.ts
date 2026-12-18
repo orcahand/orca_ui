@@ -50,6 +50,7 @@ import type {
   ServoProfileMap,
   ControlState,
 } from './types'
+import type { ManualEntry, StrengthCampaign, StrengthPlan, StrengthView, Verdict } from '../strength/types'
 
 export class ApiError extends Error {
   status: number
@@ -116,6 +117,43 @@ export const api = {
       changed: boolean
       status: StatusSnapshot
     }>('/api/bench/motors', { motors }),
+  strengthCampaigns: () =>
+    request<{ campaigns: { id: string; name: string; created: string; hand: StrengthCampaign['hand'] }[] }>(
+      '/api/strength/campaigns',
+    ),
+  createStrengthCampaign: (name: string) => post<StrengthView>('/api/strength/campaigns', { name }),
+  strengthCampaign: (id: string) => request<StrengthView>(`/api/strength/campaigns/${id}`),
+  updateStrengthCampaign: (
+    id: string,
+    body: {
+      name?: string
+      notes?: string
+      plan?: Partial<StrengthPlan>
+      manual?: Record<string, ManualEntry | null>
+      marked?: Record<string, 'done' | 'skipped' | null>
+    },
+  ) => put<StrengthView>(`/api/strength/campaigns/${id}`, body),
+  updateStrengthAttempt: (
+    id: string,
+    attempt: string,
+    body: {
+      verdict?: Verdict | null
+      override?: Verdict | null
+      measured_g?: number | null
+      heat_fail?: boolean
+      confirmed?: boolean
+      note?: string
+      excluded?: boolean
+    },
+  ) =>
+    request<StrengthView>(`/api/strength/campaigns/${id}/attempts/${attempt}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  // Bench only: drive the bench's loose motors or the whole hand; reconnects.
+  benchTarget: (target: 'motors' | 'hand') =>
+    post<{ target: 'motors' | 'hand'; status: StatusSnapshot }>('/api/bench/target', { target }),
   // Closes the session and holds the ports free; only reconnect() lifts it.
   disconnect: () => post<{ status: StatusSnapshot }>('/api/disconnect'),
   // Ends and erases the program the board runs by itself, then reconnects.
@@ -159,12 +197,21 @@ export const api = {
   servoGains: () =>
     // gain_max is the family's register width, reported rather than assumed:
     // X-series gains are two bytes, HLS gains one.
-    request<{ gains: ServoGainsMap; gain_max: number | null }>(
+    request<{ gains: ServoGainsMap; gain_max: number | null; persisted?: boolean }>(
       '/api/motors/gains',
     ),
   // Omitted fields are left alone on the motor.
   setServoGains: (id: number, gains: Partial<ServoGains>) =>
-    post<{ gains: ServoGainsMap }>(`/api/motors/${id}/gains`, gains),
+    post<{ gains: ServoGainsMap; persisted?: boolean }>(`/api/motors/${id}/gains`, gains),
+  setBatchServoGains: (
+    gains: Partial<ServoGains> & { motor_ids?: number[] | null },
+  ) =>
+    post<{ gains: ServoGainsMap; gain_max: number | null; persisted?: boolean }>(
+      '/api/motors/gains',
+      gains,
+    ),
+  clearSavedServoGains: () =>
+    del<{ ok: boolean; persisted: boolean }>('/api/motors/gains'),
 
   servoProfile: () =>
     request<{ profile: ServoProfileMap; limits?: ServoLimits }>(
@@ -294,6 +341,9 @@ export const api = {
   jointsTarget: (angles: Record<string, number>) =>
     post('/api/joints/target', { angles }),
   jointsNeutral: () => post('/api/joints/neutral'),
+  saveJointsNeutral: (angles?: Record<string, number>) =>
+    put<HandInfo>('/api/joints/neutral', angles ? { angles } : {}),
+  resetJointsNeutral: () => del<HandInfo>('/api/joints/neutral'),
   jointsZero: () => post('/api/joints/zero'),
   // joints omitted = every loop-controlled joint; a joint list writes
   // exactly those and leaves the rest as they are.

@@ -18,17 +18,13 @@ export const CYCLE_MODES: { mode: CycleMode; label: string; hint: string }[] = [
   { mode: 'scurve', label: 'S-curve', hint: 'minimum jerk; peak speed = speed' },
   { mode: 'step', label: 'square', hint: 'one command per leg: the motor runs the range at its own speed' },
 ]
-// What the page is for right now: cycling tendons, heating clamped
-// motors, or driving fingers mounted on them — or, with a whole hand
-// connected, getting it ready (setup) and testing it (strength).
-export type BenchMode = 'cycle' | 'thermal' | 'fingers' | 'load' | 'hang' | 'bend' | 'setup' | 'strength'
-export const HAND_MODES: BenchMode[] = ['setup', 'strength']
+// What the page is for right now: cycling tendons, heating clamped motors,
+// lifting weights through tubes, bending them — or the whole hand.
+export type BenchMode = 'cycle' | 'thermal' | 'hang' | 'bend' | 'hand'
 const MODE_KEY = 'orca-ui.bench.mode'
 
 function isBenchMode(value: unknown): value is BenchMode {
-  return ['cycle', 'thermal', 'fingers', 'load', 'hang', 'bend', 'setup', 'strength'].includes(
-    value as string,
-  )
+  return ['cycle', 'thermal', 'hang', 'bend', 'hand'].includes(value as string)
 }
 export type EndName = 'a' | 'b'
 

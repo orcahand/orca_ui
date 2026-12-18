@@ -87,6 +87,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
         RunInOperation,
     )
     from orca_ui.hand.operations.record import RecordOperation
+    from orca_ui.hand.operations.strength import StrengthLiftOperation
     from orca_ui.hand.operations.thermal import ThermalTestOperation
     # Mock mode runs it against orca_core's simulated connector board.
     manager.register(NumberFingertipOperation)
@@ -102,6 +103,7 @@ def build_operation_manager(service, settings, publish_topic) -> OperationManage
     manager.register(MotorBendOperation)
     manager.register(PairDiscoveryOperation)
     manager.register(FingerControlOperation)
+    manager.register(StrengthLiftOperation)
     return manager
 
 

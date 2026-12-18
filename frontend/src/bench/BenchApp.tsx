@@ -1,16 +1,14 @@
-// The motor testbench page: a few motors on a bus, no hand around them.
-// Its modes, switched in the header: *cycle* — hold them (torque), jog
-// them to tension a tendon, capture each motor's range by moving it by hand,
-// then cycle the range and watch the numbers — *thermal* — clamp the shafts,
-// drive a current waveform into the motors and record their temperature —
-// *fingers* — mount a hand: tendons onto motors, the coupling between
-// tendons and joints, each joint's range, then drive the joints — *load*
-// — one motor cycles against a second one that loads it, for hours, with
-// the wear tracked per cycle — *weight* — each motor lifts a hanging weight
-// through its tubes — and *bend* — two lanes lift a weight through tubes a
-// card bends, a campaign of radii and angles. Same backend, same
-// gates, same e-stop as the console — just the controls a bench needs, on
-// one screen.
+// The testbench page. Its modes, switched in the header: *cycle* — hold the
+// bench's motors (torque), jog them to tension a tendon, capture each
+// motor's range by moving it by hand, then cycle the range and watch the
+// numbers — *thermal* — clamp the shafts, drive a current waveform into the
+// motors and record their temperature — *weight* — each motor lifts a
+// hanging weight through its tubes — *bend* — two lanes lift a weight
+// through tubes a card bends, a campaign of radii and angles — and *hand* —
+// the whole hand instead of the loose motors: its setup (tension,
+// calibration, motor map, ranges) and the strength tests. Picking Hand
+// switches the backend to the hand; picking any other tab switches it back.
+// Same backend, same gates, same e-stop as the console.
 
 import { useEffect, useState } from 'react'
 import { api } from '../api/rest'
@@ -23,18 +21,12 @@ import { HandNotices } from '../components/common/HandNotices'
 import { refreshHandInfo } from '../components/hand/handStore'
 import { HandMenu } from '../components/header/HandMenu'
 import { HardwareVersionBadge } from '../components/header/HardwareVersion'
+import { NeutralButton } from '../components/motors/NeutralButton'
 import { TensionDialogs } from '../components/setup/TensionDialogs'
 import { TransportBar } from '../components/transport/TransportBar'
-import { FingerWorkflow } from '../fingers/FingerWorkflow'
-import { LoadRoles } from '../load/LoadRoles'
-import { LoadRun } from '../load/LoadRun'
-import { LoadSetup } from '../load/LoadSetup'
-import { LoadPlan } from '../load/LoadPlan'
-import { NoLoadPanel } from '../load/NoLoadPanel'
 import { BoardRunBanner } from '../hang/BoardRunBanner'
 import { HangPanel } from '../hang/HangPanel'
 import { BendPanel } from '../bend/BendPanel'
-import { useLoadStore } from '../load/loadStore'
 import { useFingerStore } from '../fingers/fingerStore'
 import { EStopButton } from '../components/header/EStopButton'
 import { ThemeToggle } from '../components/header/ThemeToggle'
@@ -44,14 +36,17 @@ import { ThermalMotors } from '../thermal/ThermalMotors'
 import { ThermalRun } from '../thermal/ThermalRun'
 import { ThermalSetup } from '../thermal/ThermalSetup'
 import { useThermalStore } from '../thermal/thermalStore'
-import { type BenchMode, HAND_MODES, selectedOr, useBenchStore } from './benchStore'
+import { type BenchMode, selectedOr, useBenchStore } from './benchStore'
+import { StrengthPanel } from '../strength/StrengthPanel'
 import { BenchSetup } from './BenchSetup'
+import { useHandConfirmed } from './confirmations'
 import { readiness } from './readiness'
 import { BenchLog } from './BenchLog'
 import { BusPanel } from './BusPanel'
 import { CyclePanel } from './CyclePanel'
 import { MotorCard } from './MotorCard'
 import { RunPanel } from './RunPanel'
+import { HandTorqueButton } from './HandTorqueButton'
 import { TorqueBar } from './TorqueBar'
 import { TowerPanel } from './tower/TowerPanel'
 import { UsbIndicator } from './UsbIndicator'
@@ -79,21 +74,6 @@ const STATE_LABEL: Record<HandState, string> = {
 // The bench's own config is named this; any other model is a whole hand.
 const BENCH_MODEL = 'orca-bench'
 
-const HAND_TABS: { mode: BenchMode; label: string; title: string; kind: string }[] = [
-  {
-    mode: 'setup',
-    label: 'Setup',
-    title: 'get the hand ready: motors, slack, tension, calibration, ranges',
-    kind: 'calibrate',
-  },
-  {
-    mode: 'strength',
-    label: 'Strength',
-    title: 'finger strength campaign: weights at the fingertip, 300 mA and 1 A',
-    kind: 'strength_lift',
-  },
-]
-
 const MODES: { mode: BenchMode; label: string; title: string; kind: string }[] = [
   {
     mode: 'cycle',
@@ -108,12 +88,6 @@ const MODES: { mode: BenchMode; label: string; title: string; kind: string }[] =
     kind: 'motor_thermal',
   },
   {
-    mode: 'load',
-    label: 'Load',
-    title: 'load test: one motor cycles against a second one that loads it, with wear tracked per cycle',
-    kind: 'motor_load',
-  },
-  {
     mode: 'hang',
     label: 'Weight',
     title: 'hanging weight: each motor lifts its own weighed mass through the tubes, all together, for hours — friction and wear per cycle',
@@ -126,10 +100,10 @@ const MODES: { mode: BenchMode; label: string; title: string; kind: string }[] =
     kind: 'motor_bend',
   },
   {
-    mode: 'fingers',
-    label: 'Fingers',
-    title: 'fingers on the motors: name the joints, capture their ends, drive them from sliders',
-    kind: 'finger_control',
+    mode: 'hand',
+    label: 'Hand',
+    title: 'the whole hand: tension, calibrate, motor map and ranges, then the strength tests',
+    kind: 'calibrate',
   },
 ]
 
@@ -146,12 +120,28 @@ export function BenchApp() {
   const setMode = useBenchStore((s) => s.setMode)
   const adoptThermal = useThermalStore((s) => s.adopt)
   const adoptFingers = useFingerStore((s) => s.adopt)
-  const adoptLoad = useLoadStore((s) => s.adopt)
-  const loadRoles = useLoadStore((s) => s.roles)
   const thermalFree = useThermalStore((s) => s.settings.load === 'free')
   const setError = useAppStore((s) => s.setError)
   const [quitting, setQuitting] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  // Within the Hand tab: getting the hand ready, or the strength campaign.
+  const [handView, setHandViewState] = useState<'setup' | 'strength'>(() => {
+    if (window.location.hash === '#strength') return 'strength'
+    try {
+      return localStorage.getItem('orca-bench.hand-view') === 'strength' ? 'strength' : 'setup'
+    } catch {
+      return 'setup'
+    }
+  })
+  const setHandView = (next: 'setup' | 'strength') => {
+    setHandViewState(next)
+    try {
+      localStorage.setItem('orca-bench.hand-view', next)
+    } catch {
+      /* storage disabled: not remembered */
+    }
+  }
   const torqueOn = useAppStore((s) => s.status?.torque_enabled ?? false)
   const runningKind = useOperationStore((s) =>
     s.operation && s.operation.state !== 'done' && s.operation.state !== 'error'
@@ -167,17 +157,44 @@ export function BenchApp() {
     void refreshHandInfo()
   }, [])
 
-  // A whole hand gets the hand tabs, loose motors the motor ones; a mode
-  // remembered from the other kind falls back to the first tab.
+  // What the backend drives decides the tab whenever it changes: opening the
+  // page on a hand lands on Hand, on the loose motors never on Hand.
   const isHand = handInfo !== null && handInfo.model_name !== BENCH_MODEL
+  const modelName = handInfo?.model_name ?? null
   useEffect(() => {
-    if (handInfo === null) return
-    const handMode = HAND_MODES.includes(mode)
-    if (isHand && !handMode) setMode('setup')
-    else if (!isHand && handMode) setMode('cycle')
-  }, [handInfo, isHand, mode, setMode])
-  const tabs = isHand ? HAND_TABS : MODES
-  const ready = readiness(isHand ? handInfo : null)
+    if (modelName === null || switching) return
+    const { mode: current, setMode: set } = useBenchStore.getState()
+    if (isHand && current !== 'hand') set('hand')
+    else if (!isHand && current === 'hand') set('cycle')
+  }, [modelName, isHand, switching])
+  const confirmed = useHandConfirmed(isHand ? handInfo?.hand?.id : null)
+  const ready = readiness(isHand ? handInfo : null, confirmed)
+
+  // Hand and the motor tabs run on different configs: crossing over switches
+  // the backend, which drops the session and releases the motors.
+  const pickMode = (next: BenchMode) => {
+    const wantHand = next === 'hand'
+    if (handInfo === null || wantHand === isHand) {
+      setMode(next)
+      return
+    }
+    const what = wantHand ? 'the hand' : 'the bench motors'
+    if (torqueOn && !window.confirm(`Switch to ${what}? The motors are released.`)) return
+    setSwitching(true)
+    setMode(next)
+    api
+      .benchTarget(wantHand ? 'hand' : 'motors')
+      .then((r) => {
+        useAppStore.getState().setStatus(r.status)
+        setError(null)
+        return refreshHandInfo()
+      })
+      .catch((error) => {
+        setError(String((error as Error).message ?? error))
+        setMode(wantHand ? 'cycle' : 'hand')
+      })
+      .finally(() => setSwitching(false))
+  }
 
   useEffect(() => {
     if (handInfo) adoptHand(handInfo)
@@ -186,19 +203,20 @@ export function BenchApp() {
     if (model) {
       adoptThermal(model, motors)
       adoptFingers(model, motors)
-      void adoptLoad(model, motors)
     }
-  }, [model, motors, adoptThermal, adoptFingers, adoptLoad])
+  }, [model, motors, adoptThermal, adoptFingers])
 
   // A run in progress decides the mode: opening the page mid-run lands on
   // the panels that show it.
   useEffect(() => {
     if (runningKind === 'motor_thermal') setMode('thermal')
     else if (runningKind === 'motor_cycle') setMode('cycle')
-    else if (runningKind === 'finger_control') setMode('fingers')
-    else if (runningKind === 'motor_load' || runningKind === 'motor_noload') setMode('load')
     else if (runningKind === 'motor_hang') setMode('hang')
     else if (runningKind === 'motor_bend') setMode('bend')
+    else if (runningKind === 'strength_lift') {
+      setMode('hand')
+      setHandViewState('strength')
+    }
   }, [runningKind, setMode])
 
   // The console stops reading the motors once torque is on (commands and
@@ -238,14 +256,15 @@ export function BenchApp() {
             <span className="brand-sub">{isHand ? 'HAND BENCH' : 'MOTOR BENCH'}</span>
           </h1>
           <div className="bench-mode-switch" role="tablist" aria-label="bench mode">
-            {tabs.map(({ mode: m, label, title, kind }) => (
+            {MODES.map(({ mode: m, label, title, kind }) => (
               <button
                 key={m}
                 role="tab"
                 aria-selected={mode === m}
                 className={`bench-mode-tab ${mode === m ? 'on' : ''}`}
                 title={title}
-                onClick={() => setMode(m)}
+                disabled={switching || (runningKind !== null && (m === 'hand') !== isHand)}
+                onClick={() => pickMode(m)}
               >
                 {label}
                 {runningKind === kind && <i className="bench-mode-live" aria-label="running" />}
@@ -309,6 +328,7 @@ export function BenchApp() {
           >
             {quitting ? 'stopping…' : '⏻ Quit'}
           </button>
+          {isHand && <HandTorqueButton />}
           <EStopButton />
         </header>
         <ErrorBanner />
@@ -322,11 +342,7 @@ export function BenchApp() {
               ? thermalFree
                 ? 'all held — set the waveform, Start; the motors will turn'
                 : 'all held — clamp the shafts, set the waveform, Start'
-              : mode === 'fingers'
-                ? 'all held — in Control, Engage to drive the joints'
-                : mode === 'load'
-                  ? 'all held — set A and B on the moving motor, then Start'
-                : mode === 'hang' || mode === 'bend'
+              : mode === 'hang' || mode === 'bend'
                   ? 'held — set A (bottom) and B (top), then Start'
                 : 'all held — jog to tension, Start to cycle'
           }
@@ -335,45 +351,45 @@ export function BenchApp() {
       </div>
       <BoardRunBanner />
       {!isHand && <BusPanel connected={connected} />}
-      {!isHand && mode !== 'load' && mode !== 'hang' && mode !== 'bend' && <TowerPanel connected={connected} />}
+      {!isHand && (mode === 'cycle' || mode === 'thermal') && <TowerPanel connected={connected} />}
       {isHand && connected && <HandNotices />}
-      {isHand ? (
-        mode === 'strength' ? (
-          <section className="bench-locked">
-            <h2>Strength</h2>
-            <p>
-              {ready.strength
-                ? 'The strength campaign is the next step on this branch.'
-                : `Locked: ${ready.blocker}.`}
-            </p>
-          </section>
+      {mode === 'hand' ? (
+        isHand && !switching ? (
+          <>
+            <div className="bench-subbar">
+              <nav className="view-tabs bench-subtabs" aria-label="hand views">
+                <button
+                  className={`view-tab ${handView === 'setup' ? 'active' : ''}`}
+                  title="motors, slack, tension, calibration, ranges, joint control"
+                  onClick={() => setHandView('setup')}
+                >
+                  Setup
+                </button>
+                <button
+                  className={`view-tab ${handView === 'strength' ? 'active' : ''}`}
+                  title={ready.strength ? 'the strength campaign' : `locked: ${ready.blocker}`}
+                  onClick={() => setHandView('strength')}
+                >
+                  Strength
+                </button>
+              </nav>
+              <NeutralButton showConfigure />
+            </div>
+            {handView === 'setup' ? (
+              <BenchSetup />
+            ) : (
+              <StrengthPanel ready={ready.strength} blocker={ready.blocker} />
+            )}
+          </>
         ) : (
-          <BenchSetup />
+          <section className="panel panel-empty">
+            {switching
+              ? 'Switching to the hand…'
+              : `Looking for the hand… ${status?.message ?? ''}`}
+          </section>
         )
-      ) : mode === 'fingers' ? (
-        <FingerWorkflow connected={connected} />
-      ) : mode === 'load' ? (
-        <>
-          <LoadRoles />
-          <LoadPlan connected={connected} />
-          <div className="load-cards">
-            {(['dut', 'load'] as const).map((role) => {
-              const motor = motors.find((m) => m.id === loadRoles[role])
-              return motor ? (
-                <MotorCard key={role} motor={motor} connected={connected} role={role} />
-              ) : (
-                <section key={role} className="panel panel-empty">
-                  {role === 'dut' ? 'Pick the moving motor above.' : 'Pick the pulling motor above.'}
-                </section>
-              )
-            })}
-          </div>
-          <div className="bench-main load-main">
-            <LoadSetup connected={connected} />
-            <LoadRun />
-          </div>
-          <NoLoadPanel connected={connected} />
-        </>
+      ) : isHand ? (
+        <section className="panel panel-empty">Switching to the bench motors…</section>
       ) : mode === 'hang' ? (
         <HangPanel connected={connected} />
       ) : mode === 'bend' ? (

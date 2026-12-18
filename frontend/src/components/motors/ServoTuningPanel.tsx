@@ -32,6 +32,8 @@ const GAIN_MAX_FALLBACK = 16383
 // no such registers — so say which it is rather than showing an empty table.
 const CORE_WITH_FEETECH_GAINS = '0.5.1'
 
+import { servoPidPresetsFor, type ServoPidPreset } from './servoPidPresets'
+
 const GAIN_FIELDS: { key: GainField; label: string; title: string }[] = [
   { key: 'kp', label: 'Kp', title: 'Position P gain — stiffness against position error.' },
   { key: 'ki', label: 'Ki', title: 'Position I gain — removes steady-state droop, at the cost of windup.' },
@@ -157,6 +159,7 @@ export function ServoTuningPanel() {
 
   const [gains, setGains] = useState<ServoGainsMap | null>(null)
   const [gainMax, setGainMax] = useState<number | null>(null)
+  const [persisted, setPersisted] = useState(false)
   const [profile, setProfile] = useState<ServoProfileMap | null>(null)
   const [limits, setLimits] = useState<ServoLimits | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
@@ -165,9 +168,14 @@ export function ServoTuningPanel() {
   const [loading, setLoading] = useState(false)
 
   const jointOfMotor = new Map<string, string>()
+  const fingerMotorIds: number[] = []
   for (const joint of joints ?? []) {
     if (joint.motor_id !== null && joint.motor_id !== undefined) {
-      jointOfMotor.set(String(joint.motor_id), joint.id)
+      const absId = Math.abs(joint.motor_id)
+      jointOfMotor.set(String(absId), joint.id)
+      if (joint.id !== 'wrist' && !fingerMotorIds.includes(absId)) {
+        fingerMotorIds.push(absId)
+      }
     }
   }
 
@@ -178,6 +186,7 @@ export function ServoTuningPanel() {
       .then(([g, p]) => {
         setGains(g.gains)
         setGainMax(g.gain_max ?? null)
+        setPersisted(Boolean(g.persisted))
         setProfile(p.profile)
         setLimits(p.limits ?? null)
         setDrafts({})
@@ -228,11 +237,18 @@ export function ServoTuningPanel() {
       return
     }
     setBusy('all')
-    const send = (id: string) =>
-      integer
-        ? api.setServoGains(Number(id), { [key]: value })
-        : api.setServoProfile(Number(id), { [key]: value })
-    Promise.all(ids.map(send))
+    const promise = integer
+      ? api
+          .setBatchServoGains({
+            motor_ids: ids.map(Number),
+            [key]: value,
+          })
+          .then((r) => {
+            setGains(r.gains)
+            setPersisted(Boolean(r.persisted))
+          })
+      : Promise.all(ids.map((id) => api.setServoProfile(Number(id), { [key]: value })))
+    promise
       .then(() => {
         setColumnDrafts((d) => ({ ...d, [key]: '' }))
         setError(null)
@@ -240,8 +256,29 @@ export function ServoTuningPanel() {
       .catch((e) => setError(String((e as Error).message ?? e)))
       .finally(() => {
         setBusy(null)
-        refresh()
+        if (!integer) refresh()
       })
+  }
+
+  const applyPreset = (preset: ServoPidPreset) => {
+    const targetIds = fingerMotorIds.length > 0 ? fingerMotorIds : ids.map(Number)
+    if (targetIds.length === 0) return
+    setBusy('preset')
+    api
+      .setBatchServoGains({
+        motor_ids: targetIds,
+        kp: preset.kp,
+        ki: preset.ki,
+        kd: preset.kd,
+      })
+      .then((r) => {
+        setGains(r.gains)
+        setPersisted(Boolean(r.persisted))
+        setDrafts({})
+        setError(null)
+      })
+      .catch((e) => setError(String((e as Error).message ?? e)))
+      .finally(() => setBusy(null))
   }
 
   // One header cell: the label, a value for the whole column, and the button
@@ -332,7 +369,10 @@ export function ServoTuningPanel() {
     const calls: Promise<unknown>[] = []
     if (Object.keys(gainPayload).length) {
       calls.push(api.setServoGains(Number(id), gainPayload)
-        .then((r) => setGains(r.gains)))
+        .then((r) => {
+          setGains(r.gains)
+          setPersisted(Boolean(r.persisted))
+        }))
     }
     if (Object.keys(profilePayload).length) {
       calls.push(api.setServoProfile(Number(id), profilePayload)
@@ -349,10 +389,20 @@ export function ServoTuningPanel() {
 
   const ids = Object.keys(gains ?? {}).sort((a, b) => Number(a) - Number(b))
   const toolbar = (
-    <button className="btn btn-secondary" onClick={refresh} disabled={loading}
-            title="Re-read gains and profile from the motors">
-      {loading ? '…' : 'read'}
-    </button>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {persisted && (
+        <span
+          style={{ fontSize: 10, color: 'var(--ok, #2b8a3e)' }}
+          title="Custom PID gains are saved in this hand's setup.yaml and re-applied automatically on connect & torque-enable"
+        >
+          ✓ saved for hand
+        </span>
+      )}
+      <button className="btn btn-secondary" onClick={refresh} disabled={loading}
+              title="Re-read gains and profile from the motors">
+        {loading ? '…' : 'read'}
+      </button>
+    </div>
   )
 
   const cell = (
@@ -397,11 +447,38 @@ export function ServoTuningPanel() {
     <Panel title="Servo Tuning" toolbar={toolbar}>
       <div style={{ fontSize: 10, color: 'var(--dimmer)', marginBottom: 6 }}>
         the motor’s own PID and trajectory limits — separate from the host
-        Control Loop trim. RAM registers: a power cycle clears them, and what
-        you set here is re-applied on torque enable. VEL/ACC of 0 disables that
-        limit; non-zero also rate-limits streamed targets, so it shapes teleop
-        and replay, not just point-to-point moves.
+        Control Loop trim. RAM registers: saved per hand in <code>setup.yaml</code>{' '}
+        and re-applied automatically on connect &amp; torque-enable. VEL/ACC of 0
+        disables that limit; non-zero also rate-limits streamed targets.
       </div>
+      {ids.length > 0 && gainFields.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 8,
+            fontSize: 11,
+          }}
+        >
+          <span style={{ color: 'var(--dimmer)' }}>
+            Finger PID presets{fingerMotorIds.length > 0 ? ` (${fingerMotorIds.length} motors, excl. wrist)` : ''}:
+          </span>
+          {servoPidPresetsFor(maxGain).map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy !== null || loading}
+              title={p.title}
+              onClick={() => applyPreset(p)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
       {limits && <LimitsLegend limits={limits} maxGain={maxGain} />}
       {ids.length === 0 || nothingSettable ? (
         <div style={{ fontSize: 10, color: 'var(--dimmer)' }}>

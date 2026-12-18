@@ -158,6 +158,8 @@ export interface JointInfo {
   motor_id: number | null
   rom: [number, number] // degrees
   neutral: number
+  // false: the motor's model has no current register, so no ceiling applies to it.
+  current_limited?: boolean
   encoder_backed: boolean
   // null: unknown (no session yet) or not an encoder joint. false: the joint
   // has an encoder but no calibration anchor — raw counts can't be decoded.
@@ -331,6 +333,7 @@ export interface HandInfo {
   // Launched with --bench: the config is a few loose motors, not a hand.
   bench?: boolean
   joints: JointInfo[]
+  neutral_customized?: boolean
   calibration: CalibrationInfo
   control: ControlState
   core?: CoreSourceInfo

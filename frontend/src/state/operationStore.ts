@@ -37,6 +37,7 @@ const OPERATION_LABELS: Record<string, string> = {
   finger_control: 'finger control',
   bus_scan: 'bus scan',
   motor_reprogram: 're-programming IDs',
+  strength_lift: 'strength lift',
 }
 
 export function operationLabel(kind: string): string {

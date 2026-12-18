@@ -13,6 +13,10 @@ class JointTargets(BaseModel):
     angles: dict[str, float]
 
 
+class NeutralPoseUpdate(BaseModel):
+    angles: Optional[dict[str, float]] = None
+
+
 class ChangelogSeenRequest(BaseModel):
     """Whether this release's notes should stay shut until the next one."""
 
@@ -156,6 +160,13 @@ class ServoGainsRequest(BaseModel):
     kd: int | None = Field(default=None, ge=0, le=16383)
     ff_1st: int | None = Field(default=None, ge=0, le=16383)
     ff_2nd: int | None = Field(default=None, ge=0, le=16383)
+
+
+class BatchServoGainsRequest(ServoGainsRequest):
+    """Write the same servo PID/feedforward fields to ``motor_ids`` (or every
+    motor on the hand when ``motor_ids`` is omitted) in one sync transaction."""
+
+    motor_ids: list[int] | None = None
 
 
 class ServoProfileRequest(BaseModel):
@@ -327,3 +338,9 @@ class BaselineActivateRequest(BaseModel):
     """Which baseline guided tensioning scores against; null = the shared v2.1 block."""
 
     name: Optional[str] = Field(default=None, max_length=40)
+
+
+class BenchTargetRequest(BaseModel):
+    """What the bench drives: its loose motors or the whole hand."""
+
+    target: str

@@ -505,6 +505,85 @@ def build_router(service: HandService) -> APIRouter:
         """End the cycle; the joints stay where they are."""
         return guard(_finger_run().stop_cycle)
 
+    # ----- strength campaign -----------------------------------------------------
+
+    def _sguard(fn, *args):
+        """guard() for the campaign files: a bad id or value is the caller's."""
+        try:
+            return guard(fn, *args)
+        except ValueError as e:
+            raise HTTPException(status_code=404 if str(e).startswith("no such") else 400,
+                                detail=str(e))
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"campaign files: {e}")
+
+    def _strength_hand() -> dict | None:
+        info = service.hand_info() if service.session is not None else None
+        hand = (info or {}).get("hand") or {}
+        if not hand.get("id"):
+            return None
+        return {"id": hand["id"], "nickname": hand.get("nickname"),
+                "model": (info or {}).get("model_name")}
+
+    @router.get("/strength/campaigns")
+    def strength_campaigns():
+        from orca_ui.hand.operations import strength
+
+        return {"campaigns": strength.list_campaigns(service.settings)}
+
+    @router.post("/strength/campaigns")
+    def strength_campaign_create(body: dict):
+        from orca_ui.hand.operations import strength
+
+        campaign = _sguard(strength.create_campaign, service.settings, body, _strength_hand())
+        return _sguard(strength.campaign_view, service.settings, campaign["id"])
+
+    @router.get("/strength/campaigns/{campaign_id}")
+    def strength_campaign(campaign_id: str):
+        """The campaign, every attempt, and each card's state and next weight."""
+        from orca_ui.hand.operations import strength
+
+        return _sguard(strength.campaign_view, service.settings, campaign_id)
+
+    @router.put("/strength/campaigns/{campaign_id}")
+    def strength_campaign_update(campaign_id: str, body: dict):
+        from orca_ui.hand.operations import strength
+
+        _sguard(strength.update_campaign, service.settings, campaign_id, body)
+        return _sguard(strength.campaign_view, service.settings, campaign_id)
+
+    @router.patch("/strength/campaigns/{campaign_id}/attempts/{attempt_id}")
+    def strength_attempt_update(campaign_id: str, attempt_id: str, body: dict):
+        """Confirm or overrule the console's call, annotate, or leave out."""
+        from orca_ui.hand.operations import strength
+
+        _sguard(strength.update_attempt, service.settings, campaign_id, attempt_id, body)
+        return _sguard(strength.campaign_view, service.settings, campaign_id)
+
+    @router.get("/strength/campaigns/{campaign_id}/traces/{name}")
+    def strength_trace(campaign_id: str, name: str):
+        from fastapi.responses import FileResponse
+
+        from orca_ui.hand.operations import strength
+
+        path = _sguard(strength.trace_path, service.settings, campaign_id, name)
+        return FileResponse(path, media_type="text/csv", filename=name)
+
+    @router.get("/strength/campaigns/{campaign_id}/summary.csv")
+    def strength_summary(campaign_id: str):
+        from fastapi.responses import Response
+
+        from orca_ui.hand.operations import strength
+
+        text = _sguard(strength.summary_csv, service.settings, campaign_id)
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{campaign_id}-strength.csv"'})
+
+    @router.post("/bench/target")
+    def bench_target(body: schemas.BenchTargetRequest):
+        """Switch the bench between its loose motors and the whole hand."""
+        return guard(service.set_bench_target, body.target)
+
     @router.post("/bench/motors")
     def bench_motors(body: schemas.BenchMotorsRequest):
         """Adopt a motor set into the bench config and reconnect on it —
@@ -647,6 +726,14 @@ def build_router(service: HandService) -> APIRouter:
         guard(service.go_neutral)
         return {"ok": True}
 
+    @router.put("/joints/neutral")
+    def joints_neutral_save(body: schemas.NeutralPoseUpdate | None = None):
+        return guard(service.set_neutral_position, body.angles if body else None)
+
+    @router.delete("/joints/neutral")
+    def joints_neutral_reset():
+        return guard(service.reset_neutral_position)
+
     @router.post("/joints/zero")
     def joints_zero():
         guard(service.go_zero)
@@ -702,12 +789,36 @@ def build_router(service: HandService) -> APIRouter:
             "ok": True,
             "gains": guard(service.read_servo_gains),
             "gain_max": service.servo_gain_max(),
+            "persisted": service.has_saved_servo_gains(),
+        }
+
+    @router.post("/motors/gains")
+    def motors_set_batch_gains(body: schemas.BatchServoGainsRequest):
+        fields = body.model_dump(exclude={"motor_ids"})
+        gains = guard(service.set_batch_servo_gains, body.motor_ids, fields)
+        return {
+            "ok": True,
+            "gains": gains,
+            "gain_max": service.servo_gain_max(),
+            "persisted": service.has_saved_servo_gains(),
+        }
+
+    @router.delete("/motors/gains")
+    def motors_clear_saved_gains():
+        guard(service.clear_saved_servo_gains)
+        return {
+            "ok": True,
+            "persisted": False,
         }
 
     @router.post("/motors/{motor_id}/gains")
     def motors_set_gains(motor_id: int, body: schemas.ServoGainsRequest):
         gains = guard(service.set_servo_gains, motor_id, body.model_dump())
-        return {"ok": True, "gains": gains}
+        return {
+            "ok": True,
+            "gains": gains,
+            "persisted": service.has_saved_servo_gains(),
+        }
 
     @router.get("/motors/profile")
     def motors_profile():

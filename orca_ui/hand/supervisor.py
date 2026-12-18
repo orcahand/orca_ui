@@ -43,7 +43,11 @@ from orca_core.hardware.sensing.serial_discovery import (
 
 from orca_ui.hand import boardrun
 from orca_ui.hand.boards import detect_pinned_board
-from orca_ui.hand.hand_store import hardware_version_in_force, settled_config
+from orca_ui.hand.hand_store import (
+    apply_saved_neutral,
+    hardware_version_in_force,
+    settled_config,
+)
 from orca_ui.hand.detection import (
     HardwarePresence,
     names_a_hand,
@@ -518,6 +522,29 @@ class HandSupervisor(threading.Thread):
         self._wake.set()
         return self.model_name
 
+    def switch_config(self, config_path: str, pinned: bool) -> None:
+        """Put another config in force by path and reconnect on it.
+
+        The bench swaps between its loose motors and the whole hand this way.
+        ``pinned=False`` leaves the model to detection, as ``orca-ui`` started
+        without a model does, so the hand that answers decides it.
+        """
+        with self._lock:
+            if self._maintenance_kind is not None or self._in_maintenance:
+                raise HandBusyError(
+                    "an operation holds the hand — stop it before switching")
+        config = load_config(config_path)
+        logger.info("config switched to %s (%s)", config_path,
+                    "pinned" if pinned else "detected")
+        self._model_pinned = pinned
+        self._model_probes_left = 0
+        self._install_config(config)
+        self._released = False
+        self._teardown_session("switching — reconnecting")
+        self._backoff = DETECT_BACKOFF_START_S
+        self._publish()
+        self._wake.set()
+
     def reload_config(self) -> None:
         """Re-read the config in force from disk and reconnect on it.
 
@@ -977,6 +1004,7 @@ class HandSupervisor(threading.Thread):
         if board is not None:
             self._board_hardware_version = board
         version, _fresh = self._version_in_force(self._board_hardware_version, config)
+        apply_saved_neutral(hand.config)
         return settled_config(config, hand.config), version == hand.config.hardware_version
 
     def _close_stale_session(self, session: HandSession) -> None:

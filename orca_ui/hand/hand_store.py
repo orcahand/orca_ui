@@ -57,11 +57,12 @@ def hardware_version_in_force(*, override: int | None, board: int | None,
 
 
 # What a hand settles at connect: the version in force, the map and ranges it
-# selects (with the ranges measured on this hand), and the hand's folder.
+# selects (with the ranges measured on this hand), the hand's folder, and any
+# custom neutral pose saved for this hand.
 SETTLED_FIELDS = (
     "hardware_version", "joint_to_motor_map", "joint_inversion_dict", "joint_roms_dict",
     "measured_joint_roms_dict", "base_joint_to_motor_map", "base_joint_roms_dict",
-    "hand_dir", "calibration_path",
+    "hand_dir", "calibration_path", "neutral_position",
 )
 
 
@@ -162,3 +163,123 @@ def legacy_files(hand) -> list[str]:
 
 def dismiss_legacy_files(hand) -> None:
     hand.dismiss_legacy_files()
+
+
+# --- per-hand custom neutral position (in setup.yaml) -------------------------
+
+NEUTRAL_SECTION = "neutral_position"
+
+
+def read_saved_neutral(config) -> dict[str, float] | None:
+    """Custom neutral pose saved for this hand in ``setup.yaml``, or None."""
+    raw = read_records(config, NEUTRAL_SECTION)
+    if not isinstance(raw, dict) or not raw:
+        return None
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        try:
+            out[str(k)] = float(v)
+        except (TypeError, ValueError):
+            continue
+    return out or None
+
+
+def apply_saved_neutral(config) -> bool:
+    """Overlay this hand's saved neutral pose onto ``config.neutral_position``."""
+    saved = read_saved_neutral(config)
+    if not saved:
+        return False
+    roms = config.joint_roms_dict
+    merged = {j: float(v) for j, v in config.neutral_position.items()}
+    for j in config.joint_ids:
+        if j in saved:
+            val = float(saved[j])
+            rom = roms.get(j)
+            if rom is not None:
+                val = max(float(rom[0]), min(float(rom[1]), val))
+            merged[j] = round(val, 2)
+    config.neutral_position.clear()
+    config.neutral_position.update(merged)
+    return True
+
+
+def save_neutral_position(config, angles: dict[str, float]) -> dict[str, float]:
+    """Persist ``angles`` as this hand's neutral pose in ``setup.yaml`` (when a
+    hand folder exists) and update ``config.neutral_position`` in place."""
+    roms = config.joint_roms_dict
+    clean: dict[str, float] = {}
+    for j in config.joint_ids:
+        val = float(angles.get(j, config.neutral_position.get(j, 0.0)))
+        rom = roms.get(j)
+        if rom is not None:
+            val = max(float(rom[0]), min(float(rom[1]), val))
+        clean[j] = round(val, 2)
+    if has_folder(config):
+        setup_file.write_section(config, NEUTRAL_SECTION, clean)
+    config.neutral_position.clear()
+    config.neutral_position.update(clean)
+    return clean
+
+
+def clear_neutral_position(config, factory_neutral: dict[str, float]) -> dict[str, float]:
+    """Remove the custom neutral pose from ``setup.yaml`` and restore ``factory_neutral``."""
+    if has_folder(config):
+        setup_file.write_section(config, NEUTRAL_SECTION, None)
+    restored = {j: float(factory_neutral.get(j, 0.0)) for j in config.joint_ids}
+    config.neutral_position.clear()
+    config.neutral_position.update(restored)
+    return restored
+
+
+# --- per-hand custom servo PID gains (in setup.yaml) --------------------------
+
+SERVO_GAINS_SECTION = "servo_gains"
+SERVO_GAIN_KEYS = ("kp", "ki", "kd", "ff_1st", "ff_2nd")
+
+
+def read_saved_servo_gains(config) -> dict[int, dict[str, int]] | None:
+    """Custom per-motor servo PID gains saved for this hand in ``setup.yaml``, or None."""
+    raw = read_records(config, SERVO_GAINS_SECTION)
+    if not isinstance(raw, dict) or not raw:
+        return None
+    out: dict[int, dict[str, int]] = {}
+    for raw_mid, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            mid = int(raw_mid)
+        except (TypeError, ValueError):
+            continue
+        fields: dict[str, int] = {}
+        for k in SERVO_GAIN_KEYS:
+            val = entry.get(k)
+            if val is not None:
+                try:
+                    fields[k] = int(val)
+                except (TypeError, ValueError):
+                    continue
+        if fields:
+            out[mid] = fields
+    return out or None
+
+
+def save_servo_gains(config, gains_by_motor: dict[int, dict[str, int]]) -> None:
+    """Persist per-motor servo PID gains in ``setup.yaml`` when a hand folder exists."""
+    if not has_folder(config):
+        return
+    serializable: dict[str, dict[str, int]] = {}
+    for mid in sorted(gains_by_motor):
+        fields = {
+            k: int(v)
+            for k, v in gains_by_motor[mid].items()
+            if k in SERVO_GAIN_KEYS and v is not None
+        }
+        if fields:
+            serializable[str(int(mid))] = fields
+    setup_file.write_section(config, SERVO_GAINS_SECTION, serializable or None)
+
+
+def clear_servo_gains(config) -> None:
+    """Remove persisted servo PID gains from ``setup.yaml``."""
+    if has_folder(config):
+        setup_file.write_section(config, SERVO_GAINS_SECTION, None)
